@@ -43,11 +43,13 @@ python3 -m http.server 8080
 2. open and validate a PR;
 3. merge after exact-head review;
 4. enable GitHub Pages with the Actions publishing source;
-5. set the custom domain to `ox0.uk`;
-6. verify the default Pages deployment;
-7. move apex DNS from the current target to GitHub Pages;
-8. verify HTTPS/canonical behavior;
-9. verify `npm.ox0.uk` remains independent.
+5. manually dispatch the `Pages` workflow on current `main` and require that run to succeed;
+6. verify the deployed candidate at the default Pages URL before configuring the custom domain;
+7. set the custom domain to `ox0.uk`;
+8. verify custom-domain readiness before changing DNS;
+9. move apex DNS from the current target to GitHub Pages;
+10. verify HTTPS/canonical behavior;
+11. verify `npm.ox0.uk` remains independent.
 
 ## Explicit exclusions
 

@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ox0-pages
+  group: ${{ github.event_name == 'pull_request' && format('ox0-pages-pr-{0}', github.event.pull_request.number) || 'ox0-pages-publish' }}
   cancel-in-progress: true
 
 jobs:
