@@ -37,6 +37,12 @@ GitHub Pages supports apex custom domains. With an Actions publishing source, a 
 python3 -m http.server 8080
 ```
 
+## Validation and publication
+
+Run `python3 scripts/validate_site.py` before review. To inspect the exact deployment artifact, run `python3 scripts/validate_site.py --stage /tmp/ox0-public` using a new directory.
+
+Only index.html, styles.css, robots.txt and sitemap.xml are published. Repository documentation, tests and workflow files are excluded by construction. PRs validate but never publish; deployment is restricted to main. The validator checks the static contract, not live external link availability or rendered layout. Before launch, verify navigation and browser rendering at narrow mobile, tablet and desktop widths, including 1180/1181 px.
+
 ## Deployment boundary
 
 1. review this candidate on a feature branch;
@@ -44,9 +50,9 @@ python3 -m http.server 8080
 3. merge after exact-head review;
 4. enable GitHub Pages with the Actions publishing source;
 5. manually dispatch the `Pages` workflow on current `main` and require that run to succeed;
-6. verify the deployed candidate at the default Pages URL before configuring the custom domain;
+6. verify the deployed candidate at the default Pages URL before configuring the custom domain (check response status, rendered content and stylesheet; record the deployment SHA);
 7. set the custom domain to `ox0.uk`;
-8. verify custom-domain readiness before changing DNS;
+8. verify custom-domain readiness before changing DNS; do not treat a default-URL redirect to the existing apex as proof of candidate content;
 9. move apex DNS from the current target to GitHub Pages;
 10. verify HTTPS/canonical behavior;
 11. verify `npm.ox0.uk` remains independent.
