@@ -3,6 +3,7 @@ import argparse
 from html.parser import HTMLParser
 from pathlib import Path
 import shutil
+from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,8 +22,13 @@ def require(condition, message):
         raise SystemExit(f"FAIL: {message}")
 
 
+def check_public_text(value, context):
+    require(not any(host in value.casefold() for host in FORBIDDEN),
+            f"operations host in {context}")
+
+
 class Site(HTMLParser):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.ids = set()
         self.links = set()
@@ -30,9 +36,19 @@ class Site(HTMLParser):
         self.stylesheets = []
         self.h1 = 0
         self.main = 0
+        self.text = []
+
+    def handle_data(self, data):
+        check_public_text(data, "HTML text")
+        self.text.append(data)
 
     def handle_starttag(self, tag, attrs):
+        require(len(attrs) == len({key for key, _ in attrs}),
+                f"duplicate attribute on {tag}")
         attrs = dict(attrs)
+        for value in attrs.values():
+            if value is not None:
+                check_public_text(unquote(value), f"HTML attribute on {tag}")
         require(tag not in {"script", "iframe", "object", "embed"},
                 f"runtime content: {tag}")
         require(not any(key.startswith("on") for key in attrs),
@@ -48,7 +64,7 @@ class Site(HTMLParser):
         if tag == "main":
             self.main += 1
         if tag == "a":
-            href = attrs.get("href", "")
+            href = attrs.get("href") or ""
             require(href.startswith(("#", "https://")) or href == "./",
                     f"unsupported navigation: {href}")
             self.links.add(href)
@@ -63,22 +79,24 @@ def validate():
         path = ROOT / name
         require(path.is_file() and not path.is_symlink() and path.stat().st_size,
                 f"missing, empty or symlinked public file: {name}")
-        content = path.read_text(encoding="utf-8").casefold()
-        require(not any(host in content for host in FORBIDDEN),
-                f"operations host in {name}")
+        check_public_text(path.read_text(encoding="utf-8"), name)
 
     site = Site()
     site.feed((ROOT / "index.html").read_text(encoding="utf-8"))
     site.close()
+    check_public_text("".join(site.text), "HTML text")
     require(site.canonicals == [CANONICAL], "canonical mismatch")
     require(site.stylesheets == ["./styles.css"], "stylesheet contract mismatch")
     require(site.h1 == 1 and site.main == 1, "expected one h1 and one main")
-    require(REQUIRED_LINKS <= site.links, f"missing links: {REQUIRED_LINKS - site.links}")
+    require(site.links >= REQUIRED_LINKS, f"missing links: {REQUIRED_LINKS - site.links}")
     require(all(link[1:] in site.ids for link in site.links if link.startswith("#")),
             "broken fragment link")
     ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
-    sitemap = ET.parse(ROOT / "sitemap.xml")
-    require(sitemap.getroot().tag == "{" + ns["s"] + "}urlset", "invalid sitemap root")
+    xml = (ROOT / "sitemap.xml").read_text(encoding="utf-8")
+    # This fixed-format sitemap never needs a DTD or entity declarations.
+    require("<!DOCTYPE" not in xml and "<!ENTITY" not in xml, "sitemap DTD or entity declaration")
+    sitemap = ET.fromstring(xml)
+    require(sitemap.tag == "{" + ns["s"] + "}urlset", "invalid sitemap root")
     require([loc.text for loc in sitemap.findall("./s:url/s:loc", ns)] == [CANONICAL],
             "sitemap mismatch")
     robots = (ROOT / "robots.txt").read_text(encoding="utf-8").splitlines()

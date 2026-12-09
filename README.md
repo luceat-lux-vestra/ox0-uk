@@ -39,7 +39,7 @@ python3 -m http.server 8080
 
 ## Validation and publication
 
-Run `python3 scripts/validate_site.py` before review. To inspect the exact deployment artifact, run `python3 scripts/validate_site.py --stage /tmp/ox0-public` using a new directory.
+Run `python3 -m unittest discover -s scripts -v` and `python3 scripts/validate_site.py` before review. To inspect the exact deployment artifact, run `python3 scripts/validate_site.py --stage /tmp/ox0-public` using a new directory.
 
 Only index.html, styles.css, robots.txt and sitemap.xml are published. Repository documentation, tests and workflow files are excluded by construction. PRs validate but never publish; deployment is restricted to main. The validator checks the static contract, not live external link availability or rendered layout. Before launch, verify navigation and browser rendering at narrow mobile, tablet and desktop widths, including 1180/1181 px.
 
