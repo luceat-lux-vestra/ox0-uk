@@ -1,5 +1,54 @@
 # ox0.uk
 
-Personal Engineering Home for projects, knowledge, research, and writing.
+Static source for the `ox0.uk` Personal Engineering Home.
 
-Canonical domain: https://ox0.uk/
+## Purpose
+
+`ox0.uk` curates and connects four independent public surfaces:
+
+- Projects — selected public repositories
+- Knowledge — <https://ek.ox0.uk/>
+- Research — <https://r2a.ox0.uk/>
+- Writing — <https://blog.ox0.uk/>
+
+It does not duplicate those systems and must not expose operations/admin surfaces.
+
+## Implementation
+
+v1 is intentionally plain static HTML/CSS:
+
+- no application framework;
+- no runtime JavaScript;
+- no CMS;
+- no API dependency;
+- no build step;
+- responsive layout;
+- GitHub Pages deployment via Actions.
+
+## Canonical domain
+
+Canonical URL: `https://ox0.uk/`.
+
+GitHub Pages supports apex custom domains. With an Actions publishing source, a repository `CNAME` file is not required. DNS mutation is deliberately outside this implementation candidate.
+
+## Local preview
+
+```bash
+python3 -m http.server 8080
+```
+
+## Deployment boundary
+
+1. review this candidate on a feature branch;
+2. open and validate a PR;
+3. merge after exact-head review;
+4. enable GitHub Pages with the Actions publishing source;
+5. set the custom domain to `ox0.uk`;
+6. verify the default Pages deployment;
+7. move apex DNS from the current target to GitHub Pages;
+8. verify HTTPS/canonical behavior;
+9. verify `npm.ox0.uk` remains independent.
+
+## Explicit exclusions
+
+The public site must not advertise or link `npm.ox0.uk`, `stats.ox0.uk`, or `syncthing.ox0.uk`.

@@ -1,0 +1,71 @@
+name: Pages
+
+on:
+  pull_request:
+    paths:
+      - "index.html"
+      - "styles.css"
+      - "robots.txt"
+      - "sitemap.xml"
+      - ".github/workflows/pages.yml"
+  push:
+    branches: [main]
+    paths:
+      - "index.html"
+      - "styles.css"
+      - "robots.txt"
+      - "sitemap.xml"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ox0-pages
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate static site
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate required files and public links
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s index.html
+          test -s styles.css
+          grep -q 'https://ox0.uk/' index.html
+          grep -q 'https://ek.ox0.uk/' index.html
+          grep -q 'https://r2a.ox0.uk/' index.html
+          grep -q 'https://blog.ox0.uk/' index.html
+          ! grep -R -E 'npm\.ox0\.uk|stats\.ox0\.uk|syncthing\.ox0\.uk' -- index.html styles.css robots.txt sitemap.xml
+
+      - name: Upload GitHub Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          path: .
+
+  deploy:
+    name: Deploy
+    if: github.event_name != 'pull_request'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5.0.1
