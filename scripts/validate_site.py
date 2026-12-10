@@ -1,0 +1,123 @@
+"""Validate the public contract and optionally stage an explicit Pages artifact."""
+import argparse
+from html.parser import HTMLParser
+from pathlib import Path
+import shutil
+from urllib.parse import unquote
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+PUBLIC = ("index.html", "styles.css", "robots.txt", "sitemap.xml")
+CANONICAL = "https://ox0.uk/"
+REQUIRED_LINKS = {
+    "#main", "#projects", "#about", "./",
+    "https://ek.ox0.uk/", "https://r2a.ox0.uk/", "https://blog.ox0.uk/",
+    "https://github.com/luceat-lux-vestra",
+}
+FORBIDDEN = ("npm.ox0.uk", "stats.ox0.uk", "syncthing.ox0.uk")
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(f"FAIL: {message}")
+
+
+def check_public_text(value, context):
+    require(not any(host in value.casefold() for host in FORBIDDEN),
+            f"operations host in {context}")
+
+
+class Site(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.ids = set()
+        self.links = set()
+        self.canonicals = []
+        self.stylesheets = []
+        self.h1 = 0
+        self.main = 0
+        self.text = []
+
+    def handle_data(self, data):
+        check_public_text(data, "HTML text")
+        self.text.append(data)
+
+    def handle_starttag(self, tag, attrs):
+        require(len(attrs) == len({key for key, _ in attrs}),
+                f"duplicate attribute on {tag}")
+        attrs = dict(attrs)
+        for value in attrs.values():
+            if value is not None:
+                check_public_text(unquote(value), f"HTML attribute on {tag}")
+        require(tag not in {"script", "iframe", "object", "embed"},
+                f"runtime content: {tag}")
+        require(not any(key.startswith("on") for key in attrs),
+                f"inline event handler on {tag}")
+        if "id" in attrs:
+            ident = attrs["id"]
+            require(ident and ident not in self.ids, f"duplicate or empty id: {ident}")
+            self.ids.add(ident)
+        if tag == "html":
+            require(attrs.get("lang"), "missing document language")
+        if tag == "h1":
+            self.h1 += 1
+        if tag == "main":
+            self.main += 1
+        if tag == "a":
+            href = attrs.get("href") or ""
+            require(href.startswith(("#", "https://")) or href == "./",
+                    f"unsupported navigation: {href}")
+            self.links.add(href)
+        if tag == "link" and attrs.get("rel") == "canonical":
+            self.canonicals.append(attrs.get("href"))
+        if tag == "link" and attrs.get("rel") == "stylesheet":
+            self.stylesheets.append(attrs.get("href"))
+
+
+def validate():
+    for name in PUBLIC:
+        path = ROOT / name
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size,
+                f"missing, empty or symlinked public file: {name}")
+        check_public_text(path.read_text(encoding="utf-8"), name)
+
+    site = Site()
+    site.feed((ROOT / "index.html").read_text(encoding="utf-8"))
+    site.close()
+    check_public_text("".join(site.text), "HTML text")
+    require(site.canonicals == [CANONICAL], "canonical mismatch")
+    require(site.stylesheets == ["./styles.css"], "stylesheet contract mismatch")
+    require(site.h1 == 1 and site.main == 1, "expected one h1 and one main")
+    require(site.links >= REQUIRED_LINKS, f"missing links: {REQUIRED_LINKS - site.links}")
+    require(all(link[1:] in site.ids for link in site.links if link.startswith("#")),
+            "broken fragment link")
+    ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    xml = (ROOT / "sitemap.xml").read_text(encoding="utf-8")
+    # This fixed-format sitemap never needs a DTD or entity declarations.
+    require("<!DOCTYPE" not in xml and "<!ENTITY" not in xml, "sitemap DTD or entity declaration")
+    sitemap = ET.fromstring(xml)
+    require(sitemap.tag == "{" + ns["s"] + "}urlset", "invalid sitemap root")
+    require([loc.text for loc in sitemap.findall("./s:url/s:loc", ns)] == [CANONICAL],
+            "sitemap mismatch")
+    robots = (ROOT / "robots.txt").read_text(encoding="utf-8").splitlines()
+    require([line for line in robots if line.startswith("Sitemap:")] ==
+            [f"Sitemap: {CANONICAL}sitemap.xml"], "robots sitemap mismatch")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", type=Path)
+    args = parser.parse_args()
+    validate()
+    if args.stage:
+        # Refuse pre-existing directories rather than accidentally publishing extra files.
+        args.stage.mkdir(parents=True, exist_ok=False)
+        for name in PUBLIC:
+            shutil.copyfile(ROOT / name, args.stage / name)
+        require({path.name for path in args.stage.iterdir()} == set(PUBLIC),
+                "unexpected artifact contents")
+    print("PASS: public site contract")
+
+
+if __name__ == "__main__":
+    main()
