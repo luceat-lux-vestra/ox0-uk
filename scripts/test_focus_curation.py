@@ -158,8 +158,8 @@ class CollectorFixture:
     def get(self, path, **query):
         self.calls.append(path)
         if path == "/repos/example/alpha":
-            if query != {"public": True}:
-                raise AssertionError("metadata must be fetched without credentials")
+            if query:
+                raise AssertionError("metadata must use the scoped collector transport")
             self.meta_count += 1
             private = self.private or (self.revoke and self.meta_count > 1)
             return {"id": 101, "full_name": "example/alpha",
