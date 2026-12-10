@@ -99,3 +99,62 @@ English-only rendering, fail-closed HTML validation, scheduled no-change
 behavior, and recovery. Keep the existing four-file Pages allowlist and no
 runtime JavaScript. The existing site remains authoritative until the complete
 reviewed implementation is deployed.
+
+## Advanced curation candidate
+
+The advanced dry-run module adds independently configured selection policies.
+Use a public-read token with no private-repository access and invoke:
+
+    python3 scripts/advanced_curation.py --section featured
+    python3 scripts/advanced_curation.py --section latest
+    python3 scripts/advanced_curation.py --section notable
+
+Featured uses editorial eligibility and reviewed English descriptions, anonymous
+repository identity and visibility before/after collection, nonempty README
+presence, stable published releases, and bounded star bands. Stars are a public
+adoption signal, not actual usage or measured product quality; unknown stars
+remain null. The initial rubric is intentionally conservative; a verified
+release is worth more than an individual adoption band, Focus overlap breaks
+ties only. Package registry/download metrics and objective proof of technical
+depth are not implemented. Arkst is not admitted to Featured in this initial
+editorial configuration; the policy permits reviewed later changes.
+
+Latest consumes only public same-origin RSS and canonical HTML pages. HTTPS
+host and path restrictions, no redirects, size/time caps, DTD/entity rejection,
+English title screening and English page metadata are mandatory. Title script
+screening is a heuristic rather than language identification. EK's inspected
+Quartz configuration declares ko-KR and enables RSS; Quartz feed dates can
+represent configured created/modified dates rather than true first publication.
+Therefore EK/R2A require explicit page publication-date metadata and English
+page language; do not fabricate translation or publication timestamps. Ghost
+publisher RSS pubDate is allowed for verified Blog pages. Blog's public
+Article manifest locale/slug map is collected at a pinned public revision,
+intersected with actual published RSS URLs, and only explicit en variants are
+eligible. A manifest alone never confers publication authority; legacy posts
+without managed English locale evidence are omitted. This leaves open the
+possibility that Knowledge and Research have no eligible English publications:
+the dry-run reports exclusions rather than silently substituting Korean
+articles. If English-only target content proves impractical, separately decide
+whether English titles with an explicit Korean-content label are acceptable.
+
+Notable searches owner-authored public external issues and PRs (complete
+API-reported pagination or failure). Public repo identity/visibility, fork and
+archive flags are checked; actual authorship and canonical thread URLs must
+match. Configured technical evidence signals are scored once, not by frequency;
+this is a reproducibility/evidence heuristic rather than a verified impact
+measurement. One recent verified outcome plus up to three evidence-rich
+reports are selected, at most one per upstream repository. Verified outcome:
+authored merged PR or closed/completed report with same-repo timeline
+cross-reference, actual merged PR and explicit closing keyword in PR prose,
+with coherent dates. Closed status, generic mentions and fenced code alone
+are not sufficient. Distinct labels prevent claiming another author's PR.
+No raw issue body, patch, private content or unverified impact claim is emitted.
+Comment/review-only contributions are not admitted by this initial policy.
+
+Highlights is omitted until distinct milestone evidence and provenance can
+justify it. These are dry-run collectors and pure rankers, not a production
+snapshot or fallback system. Feed endpoints, live metadata compatibility,
+coverage, actual selections, availability/locale constraints, rate budget and
+ranking calibration still require isolated runner diagnostics. An unavailable
+source fails the affected collection; no partial snapshot may be deployed.
+Existing Pages output and all canonical/admin boundaries remain unchanged.
