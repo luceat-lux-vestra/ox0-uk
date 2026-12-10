@@ -13,6 +13,7 @@ from urllib.request import Request, build_opener
 import xml.etree.ElementTree as ET
 
 import focus_curation as fc
+from blog_locale import collect_locales
 
 
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.ASCII)
@@ -37,6 +38,8 @@ def english_title(value, limit):
 
 def public_url(value, host, *, root=False):
     try:
+        if not isinstance(value, str) or any(ord(c) <= 32 or ord(c) == 127 for c in value):
+            return None
         u = urlsplit(value)
         path = unquote(u.path, errors="strict")
         valid = (u.scheme == "https" and u.netloc == host and
@@ -76,6 +79,13 @@ def load():
         fc.need(host in {"ek.ox0.uk", "r2a.ox0.uk", "blog.ox0.uk"} and
                 public_url("https://" + host + source["path"], host) and
                 source["date_authority"] in {"page", "feed"}, "invalid feed policy")
+        if "locale_catalogue" in source:
+            c = source["locale_catalogue"]
+            fc.need(host == "blog.ox0.uk" and fc.positive(c["id"]) and
+                    all(fc.SLUG.fullmatch(c[k]) and c[k] not in {".", ".."}
+                        for k in ("repo", "directory", "manifest")) and
+                    fc.positive(c["max_entries"]) and c["max_entries"] <= 1000,
+                    "invalid public locale catalogue")
     for signal in a["impact"]["signals"].values():
         re.compile(signal["pattern"], re.I)
         fc.need(fc.positive(signal["points"]), "invalid evidence weight")
@@ -279,7 +289,7 @@ def latest_rank(rows, limit):
     return selected
 
 
-def collect_latest(client, p, now):
+def collect_latest(client, p, now, api=None):
     cfg = p["advanced"]["publications"]
     verified, coverage = [], {}
     for source in cfg["sources"]:
@@ -287,8 +297,14 @@ def collect_latest(client, p, now):
         data = client.get("https://" + host + source["path"], host,
                           cfg["max_feed_bytes"], "application/rss+xml, application/xml")
         candidates = parse_feed(data, source, cfg, now)
+        locales = collect_locales(api, p, source, repo_meta) if "locale_catalogue" in source else None
         reasons, admitted = {}, 0
         for row in candidates:
+            if locales is not None:
+                slug = unquote(urlsplit(row["url"]).path.rstrip("/").rsplit("/", 1)[-1])
+                if locales.get(slug) != "en":
+                    reasons["english_manifest_not_confirmed"] = reasons.get("english_manifest_not_confirmed", 0) + 1
+                    continue
             result, reason = verify_publication(client, row, source, cfg, now)
             if result:
                 verified.append(result)
@@ -454,7 +470,7 @@ def main():
         if args.section == "featured":
             rows, coverage = collect_featured(api, p, now, args.focus), {}
         elif args.section == "latest":
-            rows, coverage = collect_latest(FeedClient(p), p, now)
+            rows, coverage = collect_latest(FeedClient(p), p, now, api)
         else:
             rows, coverage = collect_impact(api, p, now)
         print(json.dumps({"section": args.section, "as_of": now.isoformat(),
