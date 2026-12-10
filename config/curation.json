@@ -246,5 +246,12 @@
   "snapshot": {
     "state_max_age_days": 7,
     "render_max_age_hours": 24
+  },
+  "publication": {
+    "retain_max_age_hours": 48,
+    "max_live_file_bytes": 4194304,
+    "verification_attempts": 5,
+    "verification_interval_seconds": 10,
+    "max_state_bytes": 262144
   }
 }
