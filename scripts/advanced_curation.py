@@ -430,16 +430,22 @@ def evidence_score(body, cfg):
     return sum(cfg["signals"][name]["points"] for name in reasons), reasons
 
 
+def recent_outcome(at, now, cfg):
+    return now - timedelta(days=cfg["recent_fix_days"]) <= at <= now
+
+
 def verified_fix(api, repo, issue, now, cfg):
     if issue.get("state") != "closed" or issue.get("state_reason") != "completed":
         return None
     closed = fc.utc(issue.get("closed_at"))
-    if not now - timedelta(days=cfg["recent_fix_days"]) <= closed <= now:
+    if not recent_outcome(closed, now, cfg):
         return None
     number = issue["number"]
     target = (r"(?:" + re.escape(repo) + r")?#" + str(number) +
-              r"\b|https://github\.com/" + re.escape(repo) + "/issues/" + str(number) + r"\b")
-    closing = re.compile(CLOSING + "(?:" + target + ")", re.I | re.M)
+              r"|https://github\.com/" + re.escape(repo) + "/issues/" + str(number))
+    # Match the entire reference token; permit ordinary terminal punctuation
+    # only when followed by whitespace or end of input, not a URL suffix.
+    closing = re.compile(CLOSING + "(?:" + target + r")(?=[.,;:!?]?(?:\s|$))", re.I | re.M)
     root = "/repos/" + repo
     fixes = {}
     for event in api.pages(root + "/issues/" + str(number) + "/timeline"):
@@ -517,7 +523,7 @@ def collect_impact(api, p, now):
             score, reasons = evidence_score(item.get("body"), cfg)
             closed = item.get("closed_at")
             recent_closed = (item.get("state") == "closed" and closed and
-                             now - timedelta(days=cfg["recent_fix_days"]) <= fc.utc(closed) <= now)
+                             recent_outcome(fc.utc(closed), now, cfg))
             if score < cfg["min_score"] and not recent_closed:
                 continue
             if repo not in states:
@@ -546,7 +552,7 @@ def collect_impact(api, p, now):
                 if raw.get("merged") is not True or not raw.get("merged_at"):
                     continue
                 merged = fc.utc(raw["merged_at"])
-                if not now - timedelta(days=cfg["recent_fix_days"]) <= merged <= now:
+                if not recent_outcome(merged, now, cfg):
                     continue
                 row.update(kind="merged_pr", outcome_at=merged.isoformat())
             else:
