@@ -157,7 +157,14 @@
           "name": "Writing",
           "host": "blog.ox0.uk",
           "path": "/rss/",
-          "date_authority": "feed"
+          "date_authority": "feed",
+          "locale_catalogue": {
+            "repo": "ox0-blog",
+            "id": 1359376622,
+            "directory": "posts",
+            "manifest": "article.json",
+            "max_entries": 1000
+          }
         }
       ]
     },
