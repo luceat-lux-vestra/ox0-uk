@@ -111,19 +111,22 @@ Use a public-read token with no private-repository access and invoke:
 Featured uses editorial eligibility and reviewed English descriptions, public
 repository identity and visibility before/after collection, nonempty README
 presence, stable published releases, and bounded star bands. For the
-catalogued JetBrains plugins, the official Marketplace Maven Stable channel
-is evaluated as a distribution signal on equal terms with a GitHub stable
-release. The adapter requests Maven metadata only (no plugin downloads), checks
-group/artifact identity and a listed non-snapshot release; both channels
-together award maturity points once. The official Maven interface documents
-the default Stable channel and its group/artifact coordinates:
-https://plugins.jetbrains.com/docs/marketplace/maven-interface.html
-Actual metadata availability and schema for the three configured plugin IDs
-remain subject to the live gate; a missing/invalid response is not a fabricated
-zero or a positive distribution assertion. Stars remain a bounded public
-adoption signal, not actual usage or measured product quality; unknown stars
-remain null. Marketplace download metrics, Zed registry evidence, and objective
-proof of technical depth are not implemented. Focus overlap breaks ties only.
+catalogued JetBrains plugins, the public Plugin API verifies the configured
+XML ID and immutable numeric ID, visible/unblocked metadata before and after
+the stable update request, and approved, listed, non-hidden updates from the
+default channel. The bounded latest-update response is checked for valid IDs,
+versions and non-future timestamps. Plugin-level approve is not used as an
+update approval flag. The previous Maven metadata route returned HTTP 404
+for all three plugins; it is no longer used. The live contract probe verified
+the JSON plugin/update endpoints with HTTP 200 on 2026-12-10; these public
+endpoints remain external compatibility dependencies, not guaranteed APIs.
+Both GitHub releases and verified Marketplace stable distribution earn the
+same maturity points once. Marketplace cumulative downloads are not unique
+users; stars and downloads use independent configured bands and only their
+maximum contributes to adoption. Unknown is null, not zero. Band thresholds
+are initial editorial heuristics, not equivalent measured adoption or quality.
+Zed registry evidence and objective proof of technical depth are not implemented.
+Focus overlap breaks ties only.
 Arkst is not admitted to Featured in the initial editorial configuration.
 
 Latest consumes only public same-origin RSS and canonical HTML pages. HTTPS
@@ -132,7 +135,14 @@ English title screening and recognized page language metadata are mandatory.
 Title script screening is a heuristic, not language identification. EK/R2A
 admit English-titled pages declaring en or ko; Korean pages carry the explicit
 "Article in Korean" label, never imply an English body, and retain verified
-canonical URLs. This aligns with the English homepage's original treatment of
+canonical URLs when available. The exact public contract probe found no canonical
+tag on 14 EK/R2A pages, but matching og:url, successful same-origin HTTP
+response, and exact public sitemap membership on every page. For these two
+sources only, a missing canonical permits a unique matching og:url plus exact
+RSS/sitemap URL agreement. A present but conflicting/multiple canonical is
+never overridden. Blog still requires explicit canonical metadata. Sitemap
+parsing is bounded, same-origin, rejects unsafe XML and duplicate URLs.
+This aligns with the English homepage's original treatment of
 Korean articles. A Quartz feed timestamp can represent configured created or
 modified dates rather than verified first publication: if explicit page
 publication metadata is missing, use RSS timestamp only for ordering, set
@@ -144,7 +154,7 @@ intersected with actual published RSS URLs, and only explicit en variants are
 eligible. A manifest alone never confers publication authority. Legacy posts
 without managed English locale evidence are omitted. All source endpoints
 were fetched successfully in the first live diagnostic; the revised admission
-policy, Quartz canonical metadata and final results still require revalidation.
+policy and final results still require revalidation after the contract adapter change.
 
 Notable searches owner-authored public external issues and PRs (complete
 API-reported pagination or failure). Public repo identity/visibility, fork and
@@ -186,3 +196,13 @@ The earlier Notable anonymous metadata 403 cause is not proven; the subsequent F
 ## Source-contract probe follow-up
 
 Live run 48504645233: Notable passed (99 public threads, 18 candidates); Focus failed with confirmed anonymous core quota exhaustion. Latest fetched all feeds but EK/R2A canonical checks rejected all 14 candidates. Marketplace metadata request failed with no HTTP status preserved. Before changing the latter two adapters again, inspect the exact public response metadata, including HTTP status, redirects, canonical/OG URL and sitemap intersection, and documented Plugin Details API. No inference of success from README links or mere reachability. Preserve the raw-feed/HTML trust boundary and distinguish missing metadata from contradictory metadata.
+
+Live contract probe 48506359542, jobs 149013146636 and 149013147053: both
+passed. Authenticated Focus collected 148 events, selected MarkFlow and
+oxide-batch. Marketplace plugin IDs 31121/30447/31576 match configured XML
+IDs; observed stable versions 26.09.02.055932, 26.04.02.052614, 1.1.0 and
+cumulative downloads 1632, 162, 278 respectively (observation only). EK sitemap
+26 entries and R2A sitemap 6 entries; all 10+4 RSS candidates were HTTP 200,
+ko, canonical absent, one exact og:url and sitemap membership, publication
+metadata absent. The revised adapters now consume the observed contracts;
+actual integrated collector selection and CI remain separate acceptance gates.
