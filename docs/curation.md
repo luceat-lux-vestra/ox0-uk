@@ -263,3 +263,59 @@ bounded stale-deployment handling. A failed collection must not republish
 stale rows; existing live Pages content does not disappear automatically on
 failure, so visibility revocation and operational recovery require explicit
 workflow design. No existing production deployment is modified by the preview.
+
+## Production automation candidate
+
+The existing Pages workflow is the single deployment authority. Main pushes,
+daily 03:27 UTC (12:27 KST) and manual dispatch refresh the curation;
+pull requests run offline tests only. Main executions share a concurrency
+group and do not cancel in-flight deployments. Before collecting and again
+before deploying, the workflow checks the current main ref; a superseded
+run cannot intentionally deploy. There is still an unavoidable race after
+the final ref check; the next main run reconciles the output.
+
+The optional Actions cache stores one bounded JSON file of normalized public
+observation state and four file digests. Only trusted main runs restore/save
+this state. It is not a database, durable deployment ledger or authority for
+public content; eviction/invalid data resets selection, and the policy hash
+guards compatibility. Each successful observation receives a unique cache key.
+Even when deployment fails, successful observations may advance hysteresis;
+a cached snapshot is never treated as successfully deployed. No repository
+write token, generated commit, extra deployment workflow or client-side API.
+No cache, raw issue bodies, tokens or diagnostics are included in Pages.
+Cache actions v6: https://github.com/actions/cache.
+
+Publication decisions:
+
+- Fresh collection: validate the generated four files. Compare all four exact
+  SHA-256 values with HTTPS responses at the canonical production origin
+  (redirects rejected). Skip deployment only if every byte matches; otherwise
+  deploy changed content, including static CSS changes. Cache fresh observation.
+- Collection failure: no state advance. A prior compatible observation at most
+  48 hours old may be retained in place (never re-rendered for deployment)
+  only if its manifest matches a deterministic reconstruction, the live
+  bytes match and its Focus family repos, Featured distributions, Latest
+  entries and selected upstream reports/fixes pass fresh public checks.
+  Explicit visibility errors bypass retention. Missing or contradictory
+  evidence, mismatched bytes, changed policy/template, cache loss or expired
+  state produces a safe shell with all four dynamic regions unavailable.
+  The fixed navigation, hero, topics and About remain. An identical already
+  deployed safe shell needs no redeployment.
+- Verify the actual public file digests after deployment or a no-change
+  decision, with bounded retries; a failure is visible in Actions. Even
+  successful retention or safe-shell publication marks refresh degraded and
+  fails the workflow after byte verification. A future successful refresh
+  replaces the safe shell automatically. If a deployment fails, the next
+  execution compares the actual site, not cache history, to retry as needed.
+
+This is a conservative scheduled revocation strategy, not an immediate
+revocation guarantee. GitHub schedule delays, runner cancellation, network
+outages or deployment failure can leave existing static Pages content online
+beyond the intended bound; manual dispatch and operator intervention remain
+necessary for urgent takedowns. Public history, third-party caches and old
+diagnostic logs cannot be recalled by this workflow. Cache state contains
+only previously public normalized fields; it must never contain secrets.
+The cache save service and actual Pages environment are external dependencies.
+The new workflow, full browser layout, retention path and no-change behavior
+must be verified before final acceptance; unit fixtures alone do not prove
+the production schedule or deployment permissions.
