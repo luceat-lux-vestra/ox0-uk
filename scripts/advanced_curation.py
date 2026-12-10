@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 import focus_curation as fc
 from blog_locale import collect_locales
+from marketplace import collect_marketplace
 
 
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.ASCII)
@@ -71,6 +72,9 @@ def load():
             all(fc.positive(x) for x in v["star_thresholds"]) and
             sorted(set(v["star_thresholds"])) == v["star_thresholds"],
             "invalid portfolio policy")
+    market = v["marketplace"]
+    fc.need(market["host"] == "plugins.jetbrains.com" and market["group"] == "com.jetbrains.plugins" and
+            fc.positive(market["max_bytes"]), "invalid Marketplace policy")
     sources = a["publications"]["sources"]
     fc.need(len({x["name"] for x in sources}) == len(sources) and
             len({x["host"] for x in sources}) == len(sources), "duplicate feed source")
@@ -78,7 +82,9 @@ def load():
         host = source["host"]
         fc.need(host in {"ek.ox0.uk", "r2a.ox0.uk", "blog.ox0.uk"} and
                 public_url("https://" + host + source["path"], host) and
-                source["date_authority"] in {"page", "feed"}, "invalid feed policy")
+                source["date_authority"] in {"page", "feed", "page_or_feed_order"} and
+                source["allowed_languages"] == (["en"] if host == "blog.ox0.uk" else ["en", "ko"]),
+                "invalid feed policy")
         if "locale_catalogue" in source:
             c = source["locale_catalogue"]
             fc.need(host == "blog.ox0.uk" and fc.positive(c["id"]) and
@@ -91,6 +97,9 @@ def load():
         fc.need(fc.positive(signal["points"]), "invalid evidence weight")
     for row in p["projects"]:
         fc.need(type(row["featured"]) is bool, "invalid featured eligibility")
+        if "marketplace_xml_id" in row:
+            fc.need(fc.SLUG.fullmatch(row["marketplace_xml_id"]) and row["marketplace_xml_id"] not in {".", ".."},
+                    "invalid Marketplace plugin identity")
         if row["featured"]:
             fc.need(row["role"] == "product" and
                     english_title(row["display_name"], a["publications"]["max_title_chars"]) and
@@ -102,7 +111,9 @@ def load():
 def repo_meta(api, repo, expected=None):
     fc.need(REPO.fullmatch(repo) and all(s not in {".", ".."} for s in repo.split("/")),
             "invalid repository slug")
-    data = api.get("/repos/" + repo, public=True)
+    # The caller supplies only a site-scoped read-only/public-read credential.
+    # Public eligibility is checked on the actual metadata before any detail reads.
+    data = api.get("/repos/" + repo)
     fc.need(isinstance(data, dict) and fc.positive(data.get("id")) and
             data.get("full_name", "").casefold() == repo.casefold(), "repository identity mismatch")
     fc.need(expected is None or data["id"] == expected, "repository ID changed")
@@ -123,9 +134,9 @@ def featured_rank(p, candidates, focus=()):
             continue
         reasons = ["reviewable documentation"]
         score = w["documented"]
-        if row["stable_release"]:
+        if row["stable_release"] or row.get("marketplace"):
             score += w["stable_release"]
-            reasons.append("stable release")
+            reasons.append("stable distribution")
         stars = row.get("stars")
         if type(stars) is int and stars >= 0:
             band = min(cfg["max_adoption_band"], sum(stars >= t for t in cfg["star_thresholds"]))
@@ -142,8 +153,9 @@ def featured_rank(p, candidates, focus=()):
                                            row["id"]))[:cfg["slots"]]
 
 
-def collect_featured(api, p, now, focus=()):
+def collect_featured(api, p, now, focus=(), marketplace_client=None):
     candidates = []
+    marketplace_client = marketplace_client or FeedClient(p)
     for row in p["projects"]:
         if not row["featured"]:
             continue
@@ -169,12 +181,13 @@ def collect_featured(api, p, now, focus=()):
                 at = fc.utc(release.get("published_at"))
                 if at <= now:
                     stable.append(at)
+        marketplace = collect_marketplace(marketplace_client, p, row["marketplace_xml_id"]) if row.get("marketplace_xml_id") else None
         final = repo_meta(api, repo, row["id"])
         if final["fork"] != meta["fork"] or final["archived"] != meta["archived"]:
             raise fc.VisibilityError("portfolio eligibility changed")
         candidates.append({"id": row["id"], "name": row["display_name"],
                            "description": row["description"], "url": "https://github.com/" + repo,
-                           "documented": True, "stable_release": bool(stable),
+                           "documented": True, "stable_release": bool(stable), "marketplace": marketplace,
                            "stars": final.get("stargazers_count"),
                            "latest_release": max(stable).isoformat() if stable else None})
     return featured_rank(p, candidates, focus)
@@ -254,8 +267,11 @@ def verify_publication(client, row, source, cfg, now):
     meta.feed(client.get(row["url"], source["host"], cfg["max_page_bytes"],
                          "text/html").decode("utf-8"))
     meta.close()
-    if len(meta.langs) != 1 or not re.fullmatch(r"en(?:-[A-Za-z0-9]+)*", meta.langs[0], re.I):
-        return None, "english_page_not_confirmed"
+    if len(meta.langs) != 1 or not re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]+)*", meta.langs[0]):
+        return None, "page_language_not_confirmed"
+    lang = meta.langs[0].split("-")[0].lower()
+    if lang not in source["allowed_languages"]:
+        return None, "page_language_not_allowed"
     if len(meta.canonicals) != 1 or public_url(meta.canonicals[0], source["host"]) != row["url"]:
         return None, "canonical_not_confirmed"
     dates = {fc.utc(value) for value in meta.published if value}
@@ -267,17 +283,22 @@ def verify_publication(client, row, source, cfg, now):
     elif source["date_authority"] == "feed":
         published = fc.utc(row["feed_date"])
         date_source = "publisher_rss_pubdate"
+    elif source["date_authority"] == "page_or_feed_order":
+        published = None
+        date_source = "feed_order_only"
     else:
         return None, "publication_date_not_confirmed"
-    if published > now:
+    sort_at = published or fc.utc(row["feed_date"])
+    if sort_at > now:
         return None, "future_publication"
-    return {**row, "published": published.isoformat(), "date_source": date_source,
-            "language": meta.langs[0]}, None
+    return {**row, "published": published.isoformat() if published else None,
+            "sort_at": sort_at.isoformat(), "date_source": date_source,
+            "language": meta.langs[0], "language_label": "Article in Korean" if lang == "ko" else None}, None
 
 
 def latest_rank(rows, limit):
     selected, sources, urls = [], set(), set()
-    for row in sorted(rows, key=lambda x: (-fc.utc(x["published"]).timestamp(),
+    for row in sorted(rows, key=lambda x: (-fc.utc(x.get("sort_at") or x["published"]).timestamp(),
                                           x["source"], x["url"])):
         if row["source"] in sources or row["url"] in urls:
             continue
