@@ -67,7 +67,8 @@
       "featured": true,
       "display_name": "MarkFlow",
       "description": "WYSIWYG Markdown editing for JetBrains IDEs.",
-      "marketplace_xml_id": "com.algorist.markflow"
+      "marketplace_xml_id": "com.algorist.markflow",
+      "marketplace_id": 31121
     },
     {
       "id": 1169294894,
@@ -78,7 +79,8 @@
       "featured": true,
       "display_name": "zMyBatis",
       "description": "MyBatis dynamic SQL evaluation and native database execution.",
-      "marketplace_xml_id": "com.algorist.zMyBatis"
+      "marketplace_xml_id": "com.algorist.zMyBatis",
+      "marketplace_id": 30447
     },
     {
       "id": 1214528659,
@@ -89,7 +91,8 @@
       "featured": true,
       "display_name": "erdMaid",
       "description": "Database metadata export as Mermaid ER diagrams.",
-      "marketplace_xml_id": "com.algorist.erdmaid"
+      "marketplace_xml_id": "com.algorist.erdmaid",
+      "marketplace_id": 31576
     },
     {
       "id": 1320678688,
@@ -140,8 +143,14 @@
       "max_adoption_band": 4,
       "marketplace": {
         "host": "plugins.jetbrains.com",
-        "group": "com.jetbrains.plugins",
-        "max_bytes": 1048576
+        "max_bytes": 1048576,
+        "updates_page_size": 5,
+        "download_thresholds": [
+          100,
+          500,
+          1000,
+          5000
+        ]
       }
     },
     "publications": {
@@ -159,7 +168,9 @@
           "allowed_languages": [
             "en",
             "ko"
-          ]
+          ],
+          "url_authority": "canonical_or_og_sitemap",
+          "sitemap_path": "/sitemap.xml"
         },
         {
           "name": "Research",
@@ -169,7 +180,9 @@
           "allowed_languages": [
             "en",
             "ko"
-          ]
+          ],
+          "url_authority": "canonical_or_og_sitemap",
+          "sitemap_path": "/sitemap.xml"
         },
         {
           "name": "Writing",
@@ -185,9 +198,11 @@
           },
           "allowed_languages": [
             "en"
-          ]
+          ],
+          "url_authority": "canonical"
         }
-      ]
+      ],
+      "max_sitemap_urls": 10000
     },
     "impact": {
       "report_slots": 3,
