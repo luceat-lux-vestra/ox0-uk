@@ -255,6 +255,17 @@ class ImpactTest(unittest.TestCase):
                 self.assertIsNone(ac.verified_fix(api, "upstream/product", self.issue,
                                                   NOW, self.cfg))
 
+    def test_closing_reference_requires_complete_token(self):
+        for ref in ("#12", "upstream/product#12", "https://github.com/upstream/product/issues/12"):
+            for suffix in ("", ".", ", then", " next"):
+                with self.subTest(ref=ref, suffix=suffix):
+                    self.assertIsNotNone(ac.verified_fix(FixAPI("Fixes " + ref + suffix),
+                                                         "upstream/product", self.issue, NOW, self.cfg))
+            for suffix in ("3", "-extra", "/comments", ".extra", "?foo=bar", "#comment", "%2f"):
+                with self.subTest(ref=ref, suffix=suffix):
+                    self.assertIsNone(ac.verified_fix(FixAPI("Related to #12\nFixes " + ref + suffix),
+                                                      "upstream/product", self.issue, NOW, self.cfg))
+
     def test_unclosed_fence_does_not_prove_fix(self):
         for body in ("~~~\nFixes #12", "\x60\x60\x60\x60\n\x60\x60\x60\nFixes #12",
                      "~~~\n\x60\x60\x60\nFixes #12", "<!--\nFixes #12"):
