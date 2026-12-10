@@ -1,0 +1,166 @@
+# Temporary source-contract probe. Never merge.
+name: Curation source contract probe
+on:
+  push:
+    branches: [diagnostics/curation-contract-probe]
+    paths: [.github/workflows/curation-contract-probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Inspect public source contracts without credentials or raw response logs
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          import sys
+          from datetime import datetime, timezone
+          from html.parser import HTMLParser
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import quote, urlsplit
+          from urllib.request import Request, build_opener
+          import xml.etree.ElementTree as ET
+          sys.path.insert(0, "scripts")
+          import advanced_curation as ac
+          import focus_curation as fc
+
+          p = ac.load()
+          opener = build_opener(fc.NoRedirect())
+          cfg = p["advanced"]["publications"]
+          def fetch(url, limit):
+              try:
+                  with opener.open(Request(url, headers={"User-Agent": "ox0-public-curation-probe"}), timeout=15) as res:
+                      data = res.read(limit + 1)
+                      if len(data) > limit:
+                          return {"status": res.status, "error": "size_limit"}, None
+                      return {"status": res.status, "type": res.headers.get_content_type()}, data
+              except HTTPError as exc:
+                  result = {"status": exc.code}
+                  location = exc.headers.get("Location")
+                  if location:
+                      u = urlsplit(location)
+                      result["redirect_host"] = u.hostname
+                      result["redirect_path"] = u.path if u.hostname in {"plugins.jetbrains.com", "downloads.marketplace.jetbrains.com", "ek.ox0.uk", "r2a.ox0.uk"} or not u.hostname else None
+                  return result, None
+              except (URLError, OSError, ValueError) as exc:
+                  return {"error": type(exc).__name__}, None
+          def xml(data):
+              if data is None or b"\x00" in data or re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", data, re.I):
+                  return None
+              try:
+                  return ET.fromstring(data)
+              except ET.ParseError:
+                  return None
+          class Meta(ac.PageMeta):
+              def __init__(self):
+                  super().__init__()
+                  self.og = []
+              def handle_starttag(self, tag, attrs):
+                  super().handle_starttag(tag, attrs)
+                  a = dict(attrs)
+                  if tag == "meta" and a.get("property") == "og:url":
+                      self.og.append(a.get("content"))
+          def safe_urls(values, host):
+              return [ac.public_url(x, host) or "[non-matching or absent]" for x in values]
+          publications = {}
+          for source in cfg["sources"]:
+              if source["name"] == "Writing":
+                  continue
+              host = source["host"]
+              origin = "https://" + host
+              feed_status, raw = fetch(origin + source["path"], cfg["max_feed_bytes"])
+              map_status, sitemap = fetch(origin + "/sitemap.xml", cfg["max_feed_bytes"])
+              root = xml(sitemap)
+              sitemap_urls = set(root.findall(".//{*}loc")[i].text for i in range(len(root.findall(".//{*}loc")))) if root is not None else set()
+              result = {"feed": feed_status, "sitemap": map_status, "sitemap_count": len(sitemap_urls), "pages": []}
+              if raw is not None:
+                  rows = ac.parse_feed(raw, source, cfg, datetime.now(timezone.utc))
+                  for row in rows:
+                      status, page = fetch(row["url"], cfg["max_page_bytes"])
+                      item = {"url": row["url"], "http": status, "sitemap_exact": row["url"] in sitemap_urls}
+                      if page:
+                          meta = Meta()
+                          meta.feed(page.decode("utf-8"))
+                          meta.close()
+                          item.update(language=meta.langs, canonical=safe_urls(meta.canonicals, host),
+                                      og_url=safe_urls(meta.og, host), published_count=len(meta.published))
+                      result["pages"].append(item)
+              publications[source["name"]] = result
+          marketplace = {}
+          for row in p["projects"]:
+              identity = row.get("marketplace_xml_id")
+              if not identity:
+                  continue
+              root = "https://plugins.jetbrains.com"
+              paths = {
+                  "maven_metadata": "/maven/com/jetbrains/plugins/" + quote(identity) + "/maven-metadata.xml",
+                  "documented_details": "/plugins/list?pluginId=" + quote(identity),
+                  "public_plugin_metadata": "/api/plugins/intellij/" + quote(identity),
+              }
+              results = {}
+              for kind, path in paths.items():
+                  status, data = fetch(root + path, 1048576)
+                  result = dict(status)
+                  if data:
+                      tree = xml(data)
+                      if tree is not None:
+                          result["xml_root"] = tree.tag
+                          result["identity_matches"] = any((node.text or "").strip() == identity for node in tree.iter())
+                          result["tags"] = sorted({node.tag for node in tree.iter()})[:40]
+                      else:
+                          try:
+                              obj = json.loads(data)
+                          except (ValueError, UnicodeError):
+                              obj = None
+                          if isinstance(obj, dict):
+                              result["keys"] = sorted(obj)[:50]
+                              for key in ("id", "xmlId", "approve", "isHidden", "isBlocked", "downloads"):
+                                  if key in obj and isinstance(obj[key], (str, bool, int)):
+                                      result[key] = obj[key]
+                              if isinstance(obj.get("id"), int) and obj.get("xmlId") == identity:
+                                  stat, updates = fetch(root + "/api/plugins/" + str(obj["id"]) + "/updates?channel=&size=5", 1048576)
+                                  result["updates_http"] = stat
+                                  if updates:
+                                      try:
+                                          arr = json.loads(updates)
+                                          if isinstance(arr, list):
+                                              result["updates"] = [{k: x.get(k) for k in ("id", "version", "channel", "approve", "listed", "hidden", "cdate") if k in x} for x in arr[:5] if isinstance(x, dict)]
+                                      except (ValueError, UnicodeError):
+                                          pass
+                  results[kind] = result
+              marketplace[identity] = results
+          print("CURATION_CONTRACT_PROBE=" + json.dumps({"publications": publications, "marketplace": marketplace}, sort_keys=True, ensure_ascii=True))
+          PY
+  focus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Revalidate Focus with scoped credential
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          from datetime import datetime, timezone
+          sys.path.insert(0, "scripts")
+          import focus_curation as fc
+          p = fc.policy_load()
+          now = datetime.now(timezone.utc)
+          eligible, events, coverage = fc.collect(fc.GitHub(p, os.environ["GITHUB_TOKEN"]), p, now)
+          rank = fc.rank(p, eligible, events, now)
+          names = {r["id"]: r["name"] for r in p["projects"]}
+          print("FOCUS_REVALIDATION=" + json.dumps({"events": len(events), "coverage": coverage, "selected": [names[x] for x in fc.select(p, rank, now)["selected"]]}, sort_keys=True))
+          PY
