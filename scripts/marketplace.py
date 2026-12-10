@@ -41,6 +41,9 @@ def stable_update(data, cfg, now):
         fc.need(isinstance(row, dict) and fc.positive(row.get("id")) and row["id"] not in ids,
                 "invalid Marketplace update identity")
         ids.add(row["id"])
+        fc.need(isinstance(row.get("channel"), str) and
+                all(type(row.get(key)) is bool for key in ("approve", "listed", "hidden")),
+                "invalid Marketplace update eligibility")
         if (row.get("channel") != "" or row.get("approve") is not True or
                 row.get("listed") is not True or row.get("hidden") is not False):
             continue
@@ -53,8 +56,7 @@ def stable_update(data, cfg, now):
         date = datetime.fromtimestamp(int(stamp) / 1000, timezone.utc)
         if date <= now:
             candidates.append((date, row["id"], version))
-    fc.need(candidates, "Marketplace stable update not verified in bounded response")
-    return max(candidates)
+    return max(candidates, default=None)
 
 
 def collect_marketplace(client, policy, xml_id, plugin_id, now):
@@ -65,8 +67,11 @@ def collect_marketplace(client, policy, xml_id, plugin_id, now):
     url = origin + "/api/plugins/intellij/" + quote(xml_id, safe="")
     updates_url = origin + "/api/plugins/" + str(plugin_id) + "/updates?channel=&size=" + str(cfg["updates_page_size"])
     project_metadata(read_json(client, url, cfg), xml_id, plugin_id)
-    date, update_id, version = stable_update(read_json(client, updates_url, cfg), cfg, now)
+    update = stable_update(read_json(client, updates_url, cfg), cfg, now)
     downloads = project_metadata(read_json(client, url, cfg), xml_id, plugin_id)
+    if update is None:
+        return None
+    date, update_id, version = update
     return {"channel": "JetBrains Marketplace", "version": version,
             "published": date.isoformat(), "update_id": update_id,
             "downloads": downloads, "evidence_url": updates_url,
