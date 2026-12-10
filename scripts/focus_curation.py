@@ -4,6 +4,7 @@ Dry-run only. No renderer, write token, workflow, or publication side effect.
 """
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 import argparse
 import json
 import math
@@ -99,12 +100,13 @@ class GitHub:
         if token:
             self.headers["Authorization"] = "Bearer " + token
 
-    def get(self, path, **query):
+    def get(self, path, *, public=False, **query):
         need(path.startswith("/") and not path.startswith("//"), "invalid API path")
         url = API + path + ("?" + urlencode(query) if query else "")
+        headers = {k: v for k, v in self.headers.items() if not public or k != "Authorization"}
         for attempt in range(self.limits["max_retries"] + 1):
             try:
-                with self.opener.open(Request(url, headers=self.headers),
+                with self.opener.open(Request(url, headers=headers),
                                       timeout=self.limits["timeout_seconds"]) as response:
                     raw = response.read(self.limits["max_response_bytes"] + 1)
                     need(len(raw) <= self.limits["max_response_bytes"], "response too large")
@@ -117,7 +119,7 @@ class GitHub:
                     raise CollectionError("GitHub HTTP " + str(exc.code)) from None
                 delay = exc.headers.get("Retry-After", "")
                 time.sleep(min(5, int(delay)) if delay.isdigit() else 2 ** attempt)
-            except (URLError, TimeoutError, OSError) as exc:
+            except (URLError, TimeoutError, OSError, HTTPException):
                 if attempt == self.limits["max_retries"]:
                     raise CollectionError("GitHub transport failure") from None
                 time.sleep(2 ** attempt)
@@ -195,7 +197,11 @@ def classify(title, paths, policy, role):
 
 
 def metadata(api, policy, row):
-    data = api.get("/repos/" + policy["owner"] + "/" + row["name"])
+    # Anonymous visibility checks prevent privileged metadata from proving public access.
+    try:
+        data = api.get("/repos/" + policy["owner"] + "/" + row["name"], public=True)
+    except CollectionError as exc:
+        raise VisibilityError("public repository visibility could not be verified") from exc
     need(isinstance(data, dict) and data.get("id") == row["id"] and
          data.get("full_name", "").casefold() ==
          (policy["owner"] + "/" + row["name"]).casefold(), "repository identity changed")
@@ -295,9 +301,11 @@ def collect(api, policy, as_of):
 def rank(policy, eligible, events, as_of):
     f = policy["focus"]
     start = as_of - timedelta(days=f["lookback_days"])
+    catalogue = {row["id"]: row for row in policy["projects"] if row["focus"]}
+    need(eligible <= {identity for identity, row in catalogue.items()
+                      if row["role"] == "product"}, "invalid eligible family")
     grouped = {identity: [] for identity in eligible}
     seen = {}
-    catalogue = {row["id"]: row for row in policy["projects"] if row["focus"]}
     for event in events:
         row = catalogue.get(event.repo)
         need(row and row["family"] == event.family and event.kind in f["weights"] and
@@ -364,7 +372,8 @@ def select(policy, ranked, as_of, previous=None):
             count = 1
             if isinstance(prior, dict) and prior.get("challenger") == challenger and \
                     prior.get("incumbent") == weak:
-                need(positive(prior.get("count")), "invalid challenge state")
+                need(positive(prior.get("count")) and prior["count"] < f["confirm_days"] and
+                     old_date is not None, "invalid challenge state")
                 count = prior["count"] + int(old_date != today)
             if count >= f["confirm_days"]:
                 chosen.remove(weak)
@@ -392,7 +401,8 @@ def main():
         ranked = rank(p, eligible, events, now)
         selection = select(p, ranked, now, previous)
         print(json.dumps({"schema": p["schema"], "as_of": now.isoformat(),
-                          "coverage": coverage, "ranked": ranked, "selection": selection},
+                          "eligible_families": sorted(eligible), "coverage": coverage,
+                          "ranked": ranked, "selection": selection},
                          indent=2, sort_keys=True, allow_nan=False))
     except (CollectionError, ValueError, TypeError, KeyError, AttributeError, OSError, re.error) as exc:
         raise SystemExit("Curation dry-run failed: " + str(exc) if isinstance(exc, CollectionError)
