@@ -63,6 +63,8 @@ class LocaleTest(unittest.TestCase):
                     <pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate></item>
                     <item><title>English title Korean body</title><link>https://blog.ox0.uk/korean/</link>
                     <pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate></item>
+                    <item><title>RSS only</title><link>https://blog.ox0.uk/rss-only/</link>
+                    <pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate></item>
                     </channel></rss>"""
         with patch.object(ac, "collect_locales", return_value={"english": "en",
                           "korean": "ko-KR", "unpublished": "en"}), \
@@ -71,7 +73,7 @@ class LocaleTest(unittest.TestCase):
             rows, coverage = ac.collect_latest(Feed(), self.p, NOW, self.api)
         self.assertEqual([x["url"] for x in rows], ["https://blog.ox0.uk/english/"])
         self.assertEqual(verify.call_count, 1)
-        self.assertEqual(coverage["Writing"]["rejections"], {"english_manifest_not_confirmed": 1})
+        self.assertEqual(coverage["Writing"]["rejections"], {"english_manifest_not_confirmed": 2})
 
 
 if __name__ == "__main__":
