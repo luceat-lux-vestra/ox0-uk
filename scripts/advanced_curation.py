@@ -20,13 +20,14 @@ from marketplace import collect_marketplace, update_url_allowed
 
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.ASCII)
 FORBIDDEN = ("npm.ox0.uk", "stats.ox0.uk", "syncthing.ox0.uk")
-CLOSING = r"(?im)^[ \t]{0,3}(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)[ \t]+"
+CLOSING = r"(?im)^ {0,3}(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)[ \t]+"
 FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
 
 
 def closing_prose(body):
-    # Ignore fenced blocks (including unclosed fences) and comments.
-    fence = None
+    # Track comments and fences in source order. Mask comments without
+    # joining words or shifting the indentation of any remaining prose.
+    fence, comment = None, False
     prose = []
     for line in body.splitlines():
         match = FENCE.match(line)
@@ -34,11 +35,27 @@ def closing_prose(body):
             if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
                 fence = None
             continue
-        if match:
+        if not comment and match:
             fence = match[1]
             continue
-        prose.append(line)
-    return re.sub(r"(?s)<!--.*?(?:-->|$)", "", "\n".join(prose))
+        pos, parts = 0, []
+        while pos < len(line):
+            if comment:
+                end = line.find("-->", pos)
+                stop = len(line) if end < 0 else end + 3
+                parts.append(" " * (stop - pos))
+                pos = stop
+                comment = end < 0
+            else:
+                begin = line.find("<!--", pos)
+                if begin < 0:
+                    parts.append(line[pos:])
+                    break
+                parts.append(line[pos:begin])
+                pos = begin
+                comment = True
+        prose.append("".join(parts))
+    return "\n".join(prose)
 
 
 def english_title(value, limit):
@@ -235,8 +252,21 @@ class PageMeta(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.langs, self.canonicals, self.published, self.og_urls = [], [], [], []
         self.ambiguous = False
+        self.template_depth = 0
+
+    def handle_endtag(self, tag):
+        if tag == "template" and self.template_depth:
+            self.template_depth -= 1
+
+    def handle_startendtag(self, tag, attrs):
+        # HTML template is non-void: a trailing slash does not close it.
+        self.handle_starttag(tag, attrs)
 
     def handle_starttag(self, tag, attrs):
+        if tag == "template":
+            self.template_depth += 1
+        if self.template_depth:
+            return
         relevant = {"html": {"lang"}, "link": {"rel", "href"},
                     "meta": {"property", "itemprop", "content"}, "time": {"itemprop", "datetime"}}
         names = [key for key, _ in attrs if key in relevant.get(tag, set())]
@@ -274,7 +304,9 @@ class FeedClient:
                 data = fc.read_bounded(response, limit)
                 return data
         except HTTPError as exc:
-            raise fc.CollectionError("public source HTTP " + str(exc.code) + ": " + host + urlsplit(url).path) from None
+            code = exc.code
+            exc.close()
+            raise fc.CollectionError("public source HTTP " + str(code) + ": " + host + urlsplit(url).path) from None
         except (URLError, OSError, TimeoutError, HTTPException):
             raise fc.CollectionError("public source transport unavailable: " + host + urlsplit(url).path) from None
 
@@ -466,7 +498,7 @@ def verified_fix(api, repo, issue, now, cfg):
         merged = fc.utc(pr["merged_at"])
         # Closing keyword in real PR prose; code examples do not prove resolution.
         body = closing_prose(pr.get("body") or "")
-        if fc.utc(issue.get("created_at")) <= merged <= closed and closing.search(body):
+        if recent_outcome(merged, now, cfg) and fc.utc(issue.get("created_at")) <= merged <= closed and closing.search(body):
             fixes[pr_num] = {"fix_url": "https://github.com/" + repo + "/pull/" + str(pr_num),
                              "merged": merged.isoformat()}
     return max(fixes.values(), key=lambda x: (x["merged"], x["fix_url"]), default=None)
