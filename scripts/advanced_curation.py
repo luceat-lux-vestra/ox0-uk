@@ -1,5 +1,6 @@
 """Advanced public-only curation. Read-only; no publication or retained snapshot."""
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 import argparse
@@ -20,7 +21,24 @@ from marketplace import collect_marketplace, update_url_allowed
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.ASCII)
 FORBIDDEN = ("npm.ox0.uk", "stats.ox0.uk", "syncthing.ox0.uk")
 CLOSING = r"(?im)^[ \t]{0,3}(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)[ \t]+"
-FENCES = re.compile(r"(?ms)^[ \t]*(?:\x60{3,}|~{3,}).*?^[ \t]*(?:\x60{3,}|~{3,})[ \t]*$")
+FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
+
+
+def closing_prose(body):
+    # Ignore fenced blocks (including unclosed fences) and comments.
+    fence = None
+    prose = []
+    for line in body.splitlines():
+        match = FENCE.match(line)
+        if fence:
+            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+                fence = None
+            continue
+        if match:
+            fence = match[1]
+            continue
+        prose.append(line)
+    return re.sub(r"(?s)<!--.*?(?:-->|$)", "", "\n".join(prose))
 
 
 def english_title(value, limit):
@@ -91,6 +109,8 @@ def load():
         fc.need(source["url_authority"] == ("canonical" if host == "blog.ox0.uk" else "canonical_or_og_sitemap") and
                 (host == "blog.ox0.uk" or source.get("sitemap_path") == "/sitemap.xml"),
                 "invalid public URL evidence policy")
+        fc.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
+                "Writing requires public locale catalogue")
         if "locale_catalogue" in source:
             c = source["locale_catalogue"]
             fc.need(host == "blog.ox0.uk" and fc.positive(c["id"]) and
@@ -202,15 +222,27 @@ def collect_featured(api, p, now, focus=(), marketplace_client=None):
                            "documented": True, "stable_release": bool(stable), "marketplace": marketplace,
                            "stars": final.get("stargazers_count"),
                            "latest_release": max(stable).isoformat() if stable else None})
-    return featured_rank(p, candidates, focus)
+    selected = featured_rank(p, candidates, focus)
+    for row in selected:
+        meta = repo_meta(api, row["url"].removeprefix("https://github.com/"), row["id"])
+        if meta["fork"] or meta["archived"]:
+            raise fc.VisibilityError("selected portfolio eligibility changed")
+    return selected
 
 
 class PageMeta(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.langs, self.canonicals, self.published, self.og_urls = [], [], [], []
+        self.ambiguous = False
 
     def handle_starttag(self, tag, attrs):
+        relevant = {"html": {"lang"}, "link": {"rel", "href"},
+                    "meta": {"property", "itemprop", "content"}, "time": {"itemprop", "datetime"}}
+        names = [key for key, _ in attrs if key in relevant.get(tag, set())]
+        if len(names) != len(set(names)):
+            self.ambiguous = True
+            return
         data = dict(attrs)
         if tag == "html":
             self.langs.append(data.get("lang") or "")
@@ -239,12 +271,11 @@ class FeedClient:
                                                         "Accept": accept}),
                                   timeout=self.timeout) as response:
                 fc.need(response.geturl() == url, "publication redirect rejected")
-                data = response.read(limit + 1)
-                fc.need(len(data) <= limit, "publication response too large")
+                data = fc.read_bounded(response, limit)
                 return data
         except HTTPError as exc:
             raise fc.CollectionError("public source HTTP " + str(exc.code) + ": " + host + urlsplit(url).path) from None
-        except (URLError, OSError, TimeoutError):
+        except (URLError, OSError, TimeoutError, HTTPException):
             raise fc.CollectionError("public source transport unavailable: " + host + urlsplit(url).path) from None
 
 
@@ -304,6 +335,8 @@ def verify_publication(client, row, source, cfg, now, sitemap=None):
     meta.feed(client.get(row["url"], source["host"], cfg["max_page_bytes"],
                          "text/html").decode("utf-8"))
     meta.close()
+    if meta.ambiguous:
+        return None, "ambiguous_page_metadata"
     if len(meta.langs) != 1 or not re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]+)*", meta.langs[0]):
         return None, "page_language_not_confirmed"
     lang = meta.langs[0].split("-")[0].lower()
@@ -368,6 +401,8 @@ def collect_latest(client, p, now, api=None):
         sitemap = (parse_sitemap(client.get("https://" + host + source["sitemap_path"], host,
                                             cfg["max_feed_bytes"], "application/xml"), host, cfg)
                    if source["url_authority"] == "canonical_or_og_sitemap" else None)
+        fc.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
+                "Writing requires public locale catalogue")
         locales = collect_locales(api, p, source, repo_meta) if "locale_catalogue" in source else None
         reasons, admitted = {}, 0
         for row in candidates:
@@ -424,7 +459,7 @@ def verified_fix(api, repo, issue, now, cfg):
             continue
         merged = fc.utc(pr["merged_at"])
         # Closing keyword in real PR prose; code examples do not prove resolution.
-        body = re.sub(r"(?s)<!--.*?-->", "", FENCES.sub("", pr.get("body") or ""))
+        body = closing_prose(pr.get("body") or "")
         if fc.utc(issue.get("created_at")) <= merged <= closed and closing.search(body):
             fixes[pr_num] = {"fix_url": "https://github.com/" + repo + "/pull/" + str(pr_num),
                              "merged": merged.isoformat()}
