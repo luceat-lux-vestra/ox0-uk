@@ -242,5 +242,9 @@
         }
       }
     }
+  },
+  "snapshot": {
+    "state_max_age_days": 7,
+    "render_max_age_hours": 24
   }
 }
