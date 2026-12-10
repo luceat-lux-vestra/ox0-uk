@@ -1,0 +1,80 @@
+# Temporary one-shot experiment. Never merge this branch or workflow.
+name: Focus public-data diagnostic
+
+on:
+  push:
+    branches: [diagnostics/curation-focus-live]
+    paths: [.github/workflows/focus-public-diagnostic.yml]
+
+permissions: {}
+
+jobs:
+  collect:
+    name: Collect and calibrate public Focus evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout diagnostic candidate
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Collect once and compare scoring sensitivity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          from copy import deepcopy
+          from collections import Counter
+          from datetime import datetime, timezone
+          import json
+          import os
+          import sys
+
+          sys.path.insert(0, "scripts")
+          import focus_curation as fc
+
+          p = fc.policy_load()
+          now = datetime.now(timezone.utc)
+          eligible, events, coverage = fc.collect(fc.GitHub(p, os.environ["GITHUB_TOKEN"]), p, now)
+          names = {row["id"]: row["name"] for row in p["projects"]}
+          baseline = p["focus"]
+          variants = {
+              "baseline": {},
+              "shorter_half_life": {"half_life_days": max(1, baseline["half_life_days"] // 2)},
+              "longer_half_life": {"half_life_days": baseline["half_life_days"] * 2},
+              "stronger_daily_cap": {"daily_cap": max(1, baseline["daily_cap"] // 2)},
+              "weaker_daily_cap": {"daily_cap": baseline["daily_cap"] * 2},
+              "lower_proof_weight": {"weights": {**baseline["weights"], "proof": max(1, baseline["weights"]["proof"] - 1)}},
+              "higher_proof_weight": {"weights": {**baseline["weights"], "proof": baseline["weights"]["proof"] + 1}},
+          }
+          results = {}
+          for label, changes in variants.items():
+              variant = deepcopy(p)
+              variant["focus"].update(changes)
+              ranked = fc.rank(variant, eligible, events, now)
+              selection = fc.select(variant, ranked, now)
+              results[label] = {
+                  "settings": changes,
+                  "selected": [names[x] for x in selection["selected"]],
+                  "ranking": [
+                      {"project": names[row["family"]], "score": round(row["score"], 6),
+                       "completed": row["completed"], "active_days": row["active_days"],
+                       "kinds": dict(Counter(e["kind"] for e in row["evidence"]))}
+                      for row in ranked
+                  ],
+              }
+          report = {
+              "diagnostic_sha": os.environ["GITHUB_SHA"],
+              "as_of": now.isoformat(),
+              "eligible": sorted(names[x] for x in eligible),
+              "coverage": {names[int(k)]: v for k, v in coverage.items()},
+              "events": len(events),
+              "variants": results,
+          }
+          print("FOCUS_DIAGNOSTIC_REPORT=" + json.dumps(report, sort_keys=True, allow_nan=False))
+          print("FOCUS_DIAGNOSTIC=PASS")
+          PY
