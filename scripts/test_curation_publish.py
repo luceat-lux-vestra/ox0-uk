@@ -134,6 +134,37 @@ class PublicationTest(unittest.TestCase):
                 self.assertEqual(pub.revalidate_prior(self.p, API(), None, state, NOW), expected)
                 self.assertEqual(live.call_count, len(matches))
 
+    def test_retention_reapplies_merged_pr_recency(self):
+        # Valid snapshot just inside the contribution-age boundary, independent
+        # of the much shorter snapshot retention window.
+        row = self.s["sections"]["notable"][0]
+        days = self.p["advanced"]["impact"]["recent_fix_days"]
+        merged = NOW - timedelta(days=days) + timedelta(hours=1)
+        row.update(kind="merged_pr", url="https://github.com/upstream/project/pull/12",
+                   fix_url=None, created=(merged - timedelta(days=1)).isoformat(),
+                   outcome_at=merged.isoformat())
+        self.s["content_sha256"] = cp.digest(self.s["sections"])
+        self.fresh(False)
+        state = pub.load_state(self.p, self.state, NOW)
+        sections = self.s["sections"]
+        item = {"number": row["number"], "html_url": row["url"],
+                "user": {"login": self.p["owner"]}, "title": row["title"],
+                "created_at": row["created"], "merged": True, "merged_at": merged.isoformat()}
+        class API:
+            def get(self, path):
+                return item
+        for age, expected in ((timedelta(0), True), (timedelta(hours=1), True),
+                              (timedelta(hours=1, seconds=1), False)):
+            with self.subTest(age=age), \
+                 patch.object(pub, "live_matches", return_value=True), \
+                 patch.object(fc, "metadata", return_value=(True, {})), \
+                 patch.object(ac, "collect_featured", return_value=[]), \
+                 patch.object(cp, "featured_cards", return_value=sections["featured"]), \
+                 patch.object(ac, "collect_latest", return_value=([], {})), \
+                 patch.object(cp, "latest_cards", return_value=sections["latest"]), \
+                 patch.object(ac, "repo_meta", return_value={"id": 123, "fork": False, "archived": False}):
+                self.assertEqual(pub.revalidate_prior(self.p, API(), None, state, NOW + age), expected)
+
     def test_invalid_cache_is_not_authority(self):
         self.state.parent.mkdir()
         self.state.write_text(json.dumps({"snapshot": self.s, "files": {"index.html": "bad"}}))
