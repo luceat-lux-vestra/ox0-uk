@@ -1,0 +1,89 @@
+# Isolated one-shot diagnostics; never merge this branch.
+name: Verified source-contract diagnostic
+on:
+  push:
+    branches: [diagnostics/curation-verified-sources]
+    paths: [.github/workflows/verified-sources-diagnostic.yml]
+permissions: {}
+jobs:
+  diagnose:
+    name: Diagnose ${{ matrix.section }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        section: [featured, latest]
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Collect public evidence and report selection
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SECTION: ${{ matrix.section }}
+        run: |
+          python3 - <<'PY'
+          from datetime import datetime, timezone
+          import json
+          import os
+          import sys
+          from urllib.parse import urlsplit
+          sys.path.insert(0, "scripts")
+          import advanced_curation as ac
+          import focus_curation as fc
+
+          p = ac.load()
+          now = datetime.now(timezone.utc)
+          api = fc.GitHub(p, os.environ["GITHUB_TOKEN"])
+          section = os.environ["SECTION"]
+          if section == "focus":
+              eligible, events, coverage = fc.collect(api, p, now)
+              ranked = fc.rank(p, eligible, events, now)
+              names = {row["id"]: row["name"] for row in p["projects"]}
+              rows = [{"project": names[x["family"]], "score": round(x["score"], 6),
+                       "completed": x["completed"], "active_days": x["active_days"]} for x in ranked]
+              coverage = {"normalized_events": len(events), "eligible": sorted(names[x] for x in eligible),
+                          "selected": [names[x] for x in fc.select(p, ranked, now)["selected"]],
+                          "repositories": {names[int(k)]: v for k, v in coverage.items()}}
+          elif section == "featured":
+              rows, coverage = ac.collect_featured(api, p, now), {}
+          elif section == "notable":
+              rows, coverage = ac.collect_impact(api, p, now)
+          elif section == "latest":
+              # Report each source independently. An unavailable source must
+              # still fail this job; do not equate partial results with success.
+              client = ac.FeedClient(p)
+              sources = p["advanced"]["publications"]["sources"]
+              rows, coverage = [], {}
+              errors = []
+              for source in sources:
+                  from copy import deepcopy
+                  policy = deepcopy(p)
+                  policy["advanced"]["publications"]["sources"] = [source]
+                  try:
+                      items, detail = ac.collect_latest(client, policy, now, api)
+                      rows.extend(items)
+                      coverage.update(detail)
+                  except Exception as exc:
+                      errors.append(source["name"])
+                      # Only controlled exception messages; never raw bodies or tokens.
+                      message = str(exc) if isinstance(exc, fc.CollectionError) else type(exc).__name__
+                      coverage[source["name"]] = {"status": "ERROR", "reason": message}
+              rows = ac.latest_rank(rows, p["advanced"]["publications"]["max_items"])
+              print("ADVANCED_SOURCE_DIAGNOSTIC=" + json.dumps({"coverage": coverage, "errors": errors}, sort_keys=True))
+          else:
+              raise RuntimeError("unknown diagnostic section")
+
+          # These are normalized public records, not raw source responses.
+          report = {"section": section, "diagnostic_sha": os.environ["GITHUB_SHA"],
+                    "as_of": now.isoformat(), "items": rows, "coverage": coverage}
+          print("ADVANCED_DIAGNOSTIC_REPORT=" + json.dumps(report, sort_keys=True, ensure_ascii=True, allow_nan=False))
+          if section == "latest" and errors:
+              raise SystemExit("Public source diagnostic failed; no complete publication selection")
+          print("ADVANCED_DIAGNOSTIC=PASS")
+          PY
