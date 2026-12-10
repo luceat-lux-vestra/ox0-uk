@@ -17,7 +17,7 @@ import focus_curation as fc
 
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.ASCII)
 FORBIDDEN = ("npm.ox0.uk", "stats.ox0.uk", "syncthing.ox0.uk")
-CLOSING = r"(?im)^\s*(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+"
+CLOSING = r"(?im)^[ \t]{0,3}(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)[ \t]+"
 FENCES = re.compile(r"(?ms)^[ \t]*(?:\x60{3,}|~{3,}).*?^[ \t]*(?:\x60{3,}|~{3,})[ \t]*$")
 
 
@@ -337,8 +337,8 @@ def verified_fix(api, repo, issue, now, cfg):
             continue
         merged = fc.utc(pr["merged_at"])
         # Closing keyword in real PR prose; code examples do not prove resolution.
-        body = FENCES.sub("", pr.get("body") or "")
-        if merged <= closed and closing.search(body):
+        body = re.sub(r"(?s)<!--.*?-->", "", FENCES.sub("", pr.get("body") or ""))
+        if fc.utc(issue.get("created_at")) <= merged <= closed and closing.search(body):
             fixes[pr_num] = {"fix_url": "https://github.com/" + repo + "/pull/" + str(pr_num),
                              "merged": merged.isoformat()}
     return max(fixes.values(), key=lambda x: (x["merged"], x["fix_url"]), default=None)
@@ -378,8 +378,11 @@ def collect_impact(api, p, now):
     for kind in ("issue", "pr"):
         query = "author:" + owner + " is:" + kind + " is:public -user:" + owner
         for item in api.search(query):
-            repo = (item.get("repository_url") or "").removeprefix(fc.API + "/repos/")
-            fc.need(REPO.fullmatch(repo), "invalid external repository source")
+            repo_url = item.get("repository_url") or ""
+            fc.need(repo_url.startswith(fc.API + "/repos/"), "invalid external source host")
+            repo = repo_url.removeprefix(fc.API + "/repos/")
+            fc.need(REPO.fullmatch(repo) and all(s not in {".", ".."} for s in repo.split("/")),
+                    "invalid external repository source")
             if repo.split("/")[0].casefold() == owner.casefold():
                 continue
             number = item.get("number")
@@ -402,8 +405,10 @@ def collect_impact(api, p, now):
                 continue
             route = "pulls" if kind == "pr" else "issues"
             raw = api.get("/repos/" + repo + "/" + route + "/" + str(number))
-            fc.need(raw.get("number") == number and (raw.get("user") or {}).get("login") == owner,
-                    "external contribution identity mismatch")
+            fc.need(raw.get("number") == number and (raw.get("user") or {}).get("login") == owner and
+                    (raw.get("html_url") or "").casefold() ==
+                    ("https://github.com/" + repo + ("/pull/" if kind == "pr" else "/issues/") +
+                     str(number)).casefold(), "external contribution identity mismatch")
             title = english_title(raw.get("title"), cfg["max_title_chars"])
             if not title:
                 continue
