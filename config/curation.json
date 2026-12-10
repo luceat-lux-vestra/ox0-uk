@@ -26,7 +26,9 @@
     "max_pr_files": 3000,
     "timeout_seconds": 20,
     "max_response_bytes": 16777216,
-    "max_retries": 2
+    "max_retries": 2,
+    "max_rate_wait_seconds": 90,
+    "secondary_backoff_seconds": 60
   },
   "classification": {
     "noise_title": "^(?:ci|build|chore|governance)(?:\\([^)]*\\))?:|\\((?:ci|deps|governance|qodana|codeql|workflow|security|release)[^)]*\\):",
@@ -64,7 +66,8 @@
       "focus": true,
       "featured": true,
       "display_name": "MarkFlow",
-      "description": "WYSIWYG Markdown editing for JetBrains IDEs."
+      "description": "WYSIWYG Markdown editing for JetBrains IDEs.",
+      "marketplace_xml_id": "com.algorist.markflow"
     },
     {
       "id": 1169294894,
@@ -74,7 +77,8 @@
       "focus": true,
       "featured": true,
       "display_name": "zMyBatis",
-      "description": "MyBatis dynamic SQL evaluation and native database execution."
+      "description": "MyBatis dynamic SQL evaluation and native database execution.",
+      "marketplace_xml_id": "com.algorist.zMyBatis"
     },
     {
       "id": 1214528659,
@@ -84,7 +88,8 @@
       "focus": true,
       "featured": true,
       "display_name": "erdMaid",
-      "description": "Database metadata export as Mermaid ER diagrams."
+      "description": "Database metadata export as Mermaid ER diagrams.",
+      "marketplace_xml_id": "com.algorist.erdmaid"
     },
     {
       "id": 1320678688,
@@ -132,7 +137,12 @@
         50,
         100
       ],
-      "max_adoption_band": 4
+      "max_adoption_band": 4,
+      "marketplace": {
+        "host": "plugins.jetbrains.com",
+        "group": "com.jetbrains.plugins",
+        "max_bytes": 1048576
+      }
     },
     "publications": {
       "max_items": 3,
@@ -145,13 +155,21 @@
           "name": "Knowledge",
           "host": "ek.ox0.uk",
           "path": "/index.xml",
-          "date_authority": "page"
+          "date_authority": "page_or_feed_order",
+          "allowed_languages": [
+            "en",
+            "ko"
+          ]
         },
         {
           "name": "Research",
           "host": "r2a.ox0.uk",
           "path": "/index.xml",
-          "date_authority": "page"
+          "date_authority": "page_or_feed_order",
+          "allowed_languages": [
+            "en",
+            "ko"
+          ]
         },
         {
           "name": "Writing",
@@ -164,7 +182,10 @@
             "directory": "posts",
             "manifest": "article.json",
             "max_entries": 1000
-          }
+          },
+          "allowed_languages": [
+            "en"
+          ]
         }
       ]
     },
