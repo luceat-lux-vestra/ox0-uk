@@ -2,6 +2,7 @@
 from email.message import Message
 from datetime import datetime, timezone
 import unittest
+import json
 
 import advanced_curation as ac
 import focus_curation as fc
@@ -65,43 +66,59 @@ class PublicMetadataTest(unittest.TestCase):
 
 
 class MarketplaceTest(unittest.TestCase):
-    GROUP = "com.jetbrains.plugins"
     ID = "com.example.plugin"
-    XML = b"""<metadata><groupId>com.jetbrains.plugins</groupId>
-      <artifactId>com.example.plugin</artifactId><versioning>
-      <release>1.2.3</release><versions><version>1.1</version>
-      <version>1.2.3</version></versions></versioning></metadata>"""
+    NOW = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    META = {"id": 123, "xmlId": ID, "isHidden": False, "isBlocked": False,
+            "approve": False, "downloads": 278}
+    UPDATE = {"id": 456, "channel": "", "approve": True, "listed": True,
+              "hidden": False, "version": "1.2.3", "cdate": "1795231656000"}
 
-    def test_stable_release_identity(self):
-        self.assertEqual(mp.stable_version(self.XML, self.GROUP, self.ID, 4096), "1.2.3")
+    def setUp(self):
+        self.policy = ac.load()
+        self.cfg = self.policy["advanced"]["portfolio"]["marketplace"]
 
-    def test_identity_and_release_must_match(self):
-        for data in (self.XML.replace(b"com.example.plugin", b"other.plugin"),
-                     self.XML.replace(b"<release>1.2.3", b"<release>9.9"),
-                     self.XML.replace(b"1.2.3", b"1.2.3-SNAPSHOT")):
-            with self.subTest(data=data):
-                with self.assertRaises(fc.CollectionError):
-                    mp.stable_version(data, self.GROUP, self.ID, 4096)
+    def test_metadata_identity_and_visibility(self):
+        self.assertEqual(mp.project_metadata(self.META, self.ID, 123), 278)
+        with self.assertRaises(fc.CollectionError):
+            mp.project_metadata(self.META, self.ID, 321)
+        for flag in ("isHidden", "isBlocked"):
+            with self.assertRaises(fc.VisibilityError):
+                mp.project_metadata(dict(self.META, **{flag: True}), self.ID, 123)
+        self.assertIsNone(mp.project_metadata(dict(self.META, downloads=None), self.ID, 123))
 
-    def test_xml_boundary(self):
-        with self.assertRaisesRegex(fc.CollectionError, "unsafe Marketplace XML"):
-            mp.stable_version(b'<!DOCTYPE metadata [<!ENTITY x SYSTEM "file:///tmp/x">]>'
-                              + self.XML, self.GROUP, self.ID, 4096)
-        with self.assertRaisesRegex(fc.CollectionError, "invalid Marketplace metadata"):
-            mp.stable_version(self.XML, self.GROUP, self.ID, 10)
+    def test_stable_update_approval_and_channel(self):
+        self.assertEqual(mp.stable_update([self.UPDATE], self.cfg, self.NOW)[2], "1.2.3")
+        for key, value in (("approve", False), ("listed", False), ("hidden", True),
+                           ("channel", "eap"), ("version", "1.0-SNAPSHOT")):
+            with self.subTest(key=key), self.assertRaises(fc.CollectionError):
+                mp.stable_update([dict(self.UPDATE, **{key: value})], self.cfg, self.NOW)
+        with self.assertRaises(fc.CollectionError):
+            mp.stable_update([self.UPDATE, self.UPDATE], self.cfg, self.NOW)
 
-    def test_default_stable_channel_endpoint(self):
-        p = ac.load()
+    def test_update_query_boundary(self):
+        url = "https://plugins.jetbrains.com/api/plugins/123/updates?channel=&size=5"
+        self.assertTrue(mp.update_url_allowed(url, self.cfg))
+        for bad in (url + "&other=1", url + "#x", url.replace("123", "../123"),
+                    url.replace("https:", "http:"), url.replace("size=5", "size=100")):
+            self.assertFalse(mp.update_url_allowed(bad, self.cfg))
+
+    def test_public_plugin_and_updates_identity(self):
+        calls = []
         class Client:
             def get(self, url, host, limit, accept):
-                if url != ("https://plugins.jetbrains.com/maven/com/jetbrains/plugins/"
-                           "com.example.plugin/maven-metadata.xml") or host != "plugins.jetbrains.com":
+                calls.append(url)
+                if url == "https://plugins.jetbrains.com/api/plugins/intellij/com.example.plugin":
+                    data = MarketplaceTest.META
+                elif url == "https://plugins.jetbrains.com/api/plugins/123/updates?channel=&size=5":
+                    data = [MarketplaceTest.UPDATE]
+                else:
                     raise AssertionError("unexpected Marketplace endpoint")
-                return MarketplaceTest.XML
-        result = mp.collect_marketplace(Client(), p, self.ID)
+                return json.dumps(data).encode()
+        result = mp.collect_marketplace(Client(), self.policy, self.ID, 123, self.NOW)
         self.assertEqual(result["version"], "1.2.3")
-        self.assertEqual(result["channel"], "JetBrains Marketplace")
-
+        self.assertEqual(result["downloads"], 278)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0], calls[2])
 
 if __name__ == "__main__":
     unittest.main()
