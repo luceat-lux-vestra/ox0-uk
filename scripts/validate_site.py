@@ -74,15 +74,16 @@ class Site(HTMLParser):
             self.stylesheets.append(attrs.get("href"))
 
 
-def validate():
+def validate(root=None):
+    root = ROOT if root is None else root
     for name in PUBLIC:
-        path = ROOT / name
+        path = root / name
         require(path.is_file() and not path.is_symlink() and path.stat().st_size,
                 f"missing, empty or symlinked public file: {name}")
         check_public_text(path.read_text(encoding="utf-8"), name)
 
     site = Site()
-    site.feed((ROOT / "index.html").read_text(encoding="utf-8"))
+    site.feed((root / "index.html").read_text(encoding="utf-8"))
     site.close()
     check_public_text("".join(site.text), "HTML text")
     require(site.canonicals == [CANONICAL], "canonical mismatch")
@@ -92,14 +93,14 @@ def validate():
     require(all(link[1:] in site.ids for link in site.links if link.startswith("#")),
             "broken fragment link")
     ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
-    xml = (ROOT / "sitemap.xml").read_text(encoding="utf-8")
+    xml = (root / "sitemap.xml").read_text(encoding="utf-8")
     # This fixed-format sitemap never needs a DTD or entity declarations.
     require("<!DOCTYPE" not in xml and "<!ENTITY" not in xml, "sitemap DTD or entity declaration")
     sitemap = ET.fromstring(xml)
     require(sitemap.tag == "{" + ns["s"] + "}urlset", "invalid sitemap root")
     require([loc.text for loc in sitemap.findall("./s:url/s:loc", ns)] == [CANONICAL],
             "sitemap mismatch")
-    robots = (ROOT / "robots.txt").read_text(encoding="utf-8").splitlines()
+    robots = (root / "robots.txt").read_text(encoding="utf-8").splitlines()
     require([line for line in robots if line.startswith("Sitemap:")] ==
             [f"Sitemap: {CANONICAL}sitemap.xml"], "robots sitemap mismatch")
 
