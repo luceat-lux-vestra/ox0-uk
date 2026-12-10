@@ -1,0 +1,231 @@
+"""Main-only publication decision. Cache is observation state, never publication authority."""
+import argparse
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, build_opener
+import xml.etree.ElementTree as ET
+
+import advanced_curation as ac
+import curation_preview as cp
+import focus_curation as fc
+import validate_site as vs
+
+
+def settings(p):
+    cfg = p["publication"]
+    fc.need(set(cfg) == {"retain_max_age_hours", "max_live_file_bytes",
+                        "verification_attempts", "verification_interval_seconds", "max_state_bytes"}
+            and all(fc.positive(x) for x in cfg.values()), "invalid publication policy")
+    return cfg
+
+
+def manifest(public):
+    fc.need({x.name for x in public.iterdir()} == set(vs.PUBLIC), "unexpected public files")
+    result = {}
+    for name in vs.PUBLIC:
+        path = public / name
+        fc.need(path.is_file() and not path.is_symlink(), "invalid public artifact")
+        result[name] = sha256(path.read_bytes()).hexdigest()
+    return result
+
+
+def valid_manifest(value):
+    return (isinstance(value, dict) and set(value) == set(vs.PUBLIC) and
+            all(isinstance(x, str) and re.fullmatch(r"[0-9a-f]{64}", x) for x in value.values()))
+
+
+def live_matches(p, expected):
+    fc.need(valid_manifest(expected), "invalid public file manifest")
+    opener = build_opener(fc.NoRedirect())
+    limit = settings(p)["max_live_file_bytes"]
+    try:
+        for name, digest in expected.items():
+            url = vs.CANONICAL + ("" if name == "index.html" else name)
+            request = Request(url, headers={"User-Agent": "ox0-public-verification",
+                                           "Cache-Control": "no-cache", "Accept-Encoding": "identity"})
+            with opener.open(request, timeout=p["collection"]["timeout_seconds"]) as response:
+                data = response.read(limit + 1)
+                if response.geturl() != url or len(data) > limit or sha256(data).hexdigest() != digest:
+                    return False
+    except (HTTPError, URLError, OSError, TimeoutError):
+        return False
+    return True
+
+
+def load_state(p, state_path, now):
+    if not state_path.exists():
+        return None
+    try:
+        fc.need(state_path.is_file() and not state_path.is_symlink() and
+                state_path.stat().st_size <= settings(p)["max_state_bytes"], "invalid cached state")
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        cp.keys(state, "snapshot files")
+        fc.need(valid_manifest(state["files"]), "invalid cached file manifest")
+        if cp.previous_selection(p, state["snapshot"], now) is None:
+            return None
+        return state
+    except (fc.CollectionError, ValueError, TypeError, KeyError, AttributeError, OSError):
+        print("CURATION_STATE=discarded_invalid")
+        return None
+
+
+def revalidate_prior(p, api, client, state, now):
+    """Conservative retention gate: no previous data is rendered or republished."""
+    snapshot = state["snapshot"]
+    if now - fc.utc(snapshot["as_of"]) > timedelta(hours=settings(p)["retain_max_age_hours"]):
+        return False
+    if not live_matches(p, state["files"]):
+        return False
+    sections = snapshot["sections"]
+    # A Focus aggregate may include a supporting repository; check every
+    # enabled family member, not just the selected card's repository.
+    families = set(snapshot["selection"]["selected"])
+    for row in p["projects"]:
+        if row["focus"] and row["family"] in families:
+            if not fc.metadata(api, p, row)[0]:
+                return False
+    if sections["featured"]:
+        current = cp.featured_cards(p, ac.collect_featured(api, p, now, families, client))
+        if any(row not in current for row in sections["featured"]):
+            return False
+    if sections["latest"]:
+        rows, _ = ac.collect_latest(client, p, now, api)
+        current = cp.latest_cards(p, rows)
+        if any(row not in current for row in sections["latest"]):
+            return False
+    # Recheck exact selected upstream thread identities, title and fix.
+    for row in sections["notable"]:
+        meta = ac.repo_meta(api, row["repo"])
+        if meta["fork"] or meta["archived"]:
+            return False
+        route = "pulls" if row["kind"] == "merged_pr" else "issues"
+        item = api.get("/repos/" + row["repo"] + "/" + route + "/" + str(row["number"]))
+        title = ac.english_title(item.get("title"), p["advanced"]["impact"]["max_title_chars"])
+        if (item.get("number") != row["number"] or
+                item.get("html_url", "").casefold() != row["url"].casefold() or
+                (item.get("user") or {}).get("login") != p["owner"] or
+                title != row["title"] or fc.utc(item["created_at"]) != fc.utc(row["created"])):
+            return False
+        if row["kind"] == "upstream_fix":
+            fix = ac.verified_fix(api, row["repo"], item, now, p["advanced"]["impact"])
+            if (not fix or fix["fix_url"] != row["fix_url"] or
+                    fc.utc(fix["merged"]) != fc.utc(row["outcome_at"])):
+                return False
+        elif row["kind"] == "merged_pr":
+            if item.get("merged") is not True or fc.utc(item["merged_at"]) != fc.utc(row["outcome_at"]):
+                return False
+        else:
+            score, _ = ac.evidence_score(item.get("body"), p["advanced"]["impact"])
+            if score < p["advanced"]["impact"]["min_score"]:
+                return False
+        final = ac.repo_meta(api, row["repo"], meta["id"])
+        if final["fork"] or final["archived"]:
+            return False
+    return live_matches(p, state["files"])
+
+
+def safe_shell(p, now, public):
+    """Publish no dynamic cards when old public evidence cannot be verified."""
+    sections = {name: [] for name in cp.SECTIONS}
+    snapshot = {"schema": cp.SCHEMA, "policy_sha256": cp.digest(p), "as_of": now.isoformat(),
+                "selection": {"selected": [], "challenge": None, "date": now.date().isoformat()},
+                "sections": sections, "content_sha256": cp.digest(sections)}
+    html = cp.render(p, snapshot, now, cp.TEMPLATE.read_text(encoding="utf-8"))
+    html = html.replace(cp.empty(), '<p class="curation-empty">Automatic updates are temporarily unavailable.</p>')
+    public.mkdir(parents=True, exist_ok=False)
+    for name in vs.PUBLIC:
+        if name == "index.html":
+            (public / name).write_text(html, encoding="utf-8")
+        else:
+            shutil.copyfile(cp.ROOT / name, public / name)
+
+
+def validate_public(public):
+    old = vs.ROOT
+    try:
+        vs.ROOT = public
+        vs.validate()
+    finally:
+        vs.ROOT = old
+
+
+def refresh(p, api, client, now, target, state_path):
+    settings(p)
+    fc.need(not target.exists() and not target.is_symlink(), "refresh destination already exists")
+    state = load_state(p, state_path, now)
+    try:
+        snapshot = cp.build(p, api, client, now, target, state["snapshot"] if state else None)
+    except (fc.CollectionError, ValueError, TypeError, KeyError, AttributeError, OSError,
+            ET.ParseError, SystemExit) as exc:
+        print("CURATION_REFRESH_ERROR=" + type(exc).__name__)
+        retained = False
+        if state is not None and not isinstance(exc, fc.VisibilityError):
+            try:
+                retained = revalidate_prior(p, api, client, state, now)
+            except (fc.CollectionError, ValueError, TypeError, KeyError, AttributeError,
+                    OSError, ET.ParseError, SystemExit):
+                retained = False
+        if retained:
+            return {"mode": "retained", "deploy": False, "fresh": False, "files": state["files"]}
+        safe_shell(p, now, target / "public")
+        validate_public(target / "public")
+        files = manifest(target / "public")
+        return {"mode": "safe_shell", "deploy": not live_matches(p, files),
+                "fresh": False, "files": files}
+
+    public = target / "public"
+    validate_public(public)
+    files = manifest(public)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    # The restored cache is data only. It is never executed or copied to Pages.
+    state_path.write_text(json.dumps({"snapshot": snapshot, "files": files},
+                          sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
+                          encoding="utf-8")
+    return {"mode": "fresh", "deploy": not live_matches(p, files), "fresh": True, "files": files}
+
+
+def verify(p, files):
+    fc.need(valid_manifest(files), "invalid verification manifest")
+    cfg = settings(p)
+    for attempt in range(cfg["verification_attempts"]):
+        if live_matches(p, files):
+            print("CURATION_PUBLIC_VERIFICATION=PASS")
+            return
+        if attempt + 1 < cfg["verification_attempts"]:
+            time.sleep(cfg["verification_interval_seconds"])
+    raise SystemExit("CURATION_PUBLIC_VERIFICATION=FAIL")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    build = sub.add_parser("refresh")
+    build.add_argument("--output", type=Path, required=True)
+    build.add_argument("--state", type=Path, required=True)
+    sub.add_parser("verify")
+    args = parser.parse_args()
+    p = ac.load()
+    if args.command == "verify":
+        verify(p, json.loads(os.environ["CURATION_FILE_MANIFEST"]))
+        return
+    now = datetime.now(timezone.utc)
+    decision = refresh(p, fc.GitHub(p, os.getenv("GITHUB_TOKEN")), ac.FeedClient(p),
+                       now, args.output, args.state)
+    print("CURATION_PUBLICATION=" + json.dumps(decision, sort_keys=True))
+    if os.getenv("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            for key in ("deploy", "fresh"):
+                out.write(key + "=" + str(decision[key]).lower() + "\n")
+            out.write("mode=" + decision["mode"] + "\n")
+            out.write("manifest=" + json.dumps(decision["files"], sort_keys=True) + "\n")
+
+
+if __name__ == "__main__":
+    main()
