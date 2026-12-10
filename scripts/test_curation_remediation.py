@@ -89,7 +89,11 @@ class MarketplaceTest(unittest.TestCase):
     def test_stable_update_approval_and_channel(self):
         self.assertEqual(mp.stable_update([self.UPDATE], self.cfg, self.NOW)[2], "1.2.3")
         for key, value in (("approve", False), ("listed", False), ("hidden", True),
-                           ("channel", "eap"), ("version", "1.0-SNAPSHOT")):
+                           ("channel", "eap")):
+            with self.subTest(key=key):
+                self.assertIsNone(mp.stable_update([dict(self.UPDATE, **{key: value})], self.cfg, self.NOW))
+        self.assertIsNone(mp.stable_update([], self.cfg, self.NOW))
+        for key, value in (("version", "1.0-SNAPSHOT"), ("approve", None), ("channel", None)):
             with self.subTest(key=key), self.assertRaises(fc.CollectionError):
                 mp.stable_update([dict(self.UPDATE, **{key: value})], self.cfg, self.NOW)
         with self.assertRaises(fc.CollectionError):
