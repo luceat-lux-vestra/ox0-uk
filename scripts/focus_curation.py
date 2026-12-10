@@ -26,6 +26,47 @@ class CollectionError(RuntimeError):
     """Incomplete or inconsistent source; do not publish."""
 
 
+class GitHubHTTPError(CollectionError):
+    """Sanitized HTTP failure; never include response bodies or credentials."""
+
+    def __init__(self, status, path, headers):
+        self.status = status
+        self.remaining = self._number(headers.get("X-RateLimit-Remaining"))
+        self.reset = self._number(headers.get("X-RateLimit-Reset"))
+        self.retry_after = self._number(headers.get("Retry-After"))
+        resource = headers.get("X-RateLimit-Resource", "")
+        self.resource = resource if resource in {"core", "search", "graphql", "code_search"} else "unknown"
+        self.category = (
+            "primary_rate_limit" if status in {403, 429} and self.remaining == 0 else
+            "secondary_or_throttled" if status == 429 or (status == 403 and self.retry_after is not None) else
+            "forbidden_unknown" if status == 403 else
+            "not_found_or_inaccessible" if status == 404 else
+            "authentication" if status == 401 else "http"
+        )
+        super().__init__(f"GitHub HTTP {status} category={self.category} path={path} "
+                         f"resource={self.resource} remaining={self.remaining} "
+                         f"reset={self.reset} retry_after={self.retry_after}")
+
+    @staticmethod
+    def _number(value):
+        return int(value) if isinstance(value, str) and value.isdecimal() and len(value) <= 12 else None
+
+    def delay(self, limits, now, attempt):
+        if self.category == "primary_rate_limit":
+            if self.reset is None:
+                return None
+            wait = max(1, math.ceil(self.reset - now) + 1)
+            if self.retry_after is not None:
+                wait = max(wait, self.retry_after)
+        elif self.category == "secondary_or_throttled":
+            wait = self.retry_after if self.retry_after is not None else limits["secondary_backoff_seconds"] * 2 ** attempt
+        elif self.status in {500, 502, 503, 504}:
+            wait = 2 ** attempt
+        else:
+            return None
+        return wait if wait <= limits["max_rate_wait_seconds"] else None
+
+
 class VisibilityError(CollectionError):
     """Eligibility changed during collection; never reuse that content blindly."""
 
@@ -62,7 +103,8 @@ def policy_load(path=POLICY):
     need(set(f["weights"]) == {"merged", "proof", "release", "open"} and
          all(positive(v) for v in f["weights"].values()), "invalid activity weights")
     for key in ("page_size", "max_pages", "max_search_results", "max_pr_files",
-                "timeout_seconds", "max_response_bytes", "max_retries"):
+                "timeout_seconds", "max_response_bytes", "max_retries",
+                "max_rate_wait_seconds", "secondary_backoff_seconds"):
         need(positive(c[key]), "invalid collection setting: " + key)
     need(c["page_size"] <= 100 and c["max_search_results"] <= 1000 and
          c["max_pr_files"] <= 3000, "GitHub pagination bounds exceeded")
@@ -104,6 +146,7 @@ class GitHub:
         need(path.startswith("/") and not path.startswith("//"), "invalid API path")
         url = API + path + ("?" + urlencode(query) if query else "")
         headers = {k: v for k, v in self.headers.items() if not public or k != "Authorization"}
+        waited = 0
         for attempt in range(self.limits["max_retries"] + 1):
             try:
                 with self.opener.open(Request(url, headers=headers),
@@ -112,13 +155,13 @@ class GitHub:
                     need(len(raw) <= self.limits["max_response_bytes"], "response too large")
                     return json.loads(raw)
             except HTTPError as exc:
-                transient = exc.code in {429, 500, 502, 503, 504} or (
-                    exc.code == 403 and (exc.headers.get("Retry-After") or
-                                         exc.headers.get("X-RateLimit-Remaining") == "0"))
-                if not transient or attempt == self.limits["max_retries"]:
-                    raise CollectionError("GitHub HTTP " + str(exc.code)) from None
-                delay = exc.headers.get("Retry-After", "")
-                time.sleep(min(5, int(delay)) if delay.isdigit() else 2 ** attempt)
+                failure = GitHubHTTPError(exc.code, path, exc.headers)
+                delay = failure.delay(self.limits, time.time(), attempt)
+                if (delay is None or attempt == self.limits["max_retries"] or
+                        waited + delay > self.limits["max_rate_wait_seconds"]):
+                    raise failure from None
+                time.sleep(delay)
+                waited += delay
             except (URLError, TimeoutError, OSError, HTTPException):
                 if attempt == self.limits["max_retries"]:
                     raise CollectionError("GitHub transport failure") from None
