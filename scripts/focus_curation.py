@@ -49,7 +49,8 @@ def positive(value):
 
 def policy_load(path=POLICY):
     p = json.loads(Path(path).read_text(encoding="utf-8"))
-    need(p["schema"] == 1 and SLUG.fullmatch(p["owner"]), "unsupported policy")
+    need(p["schema"] == 1 and SLUG.fullmatch(p["owner"]) and
+         p["owner"] not in {".", ".."}, "unsupported policy")
     f, c = p["focus"], p["collection"]
     for key in ("slots", "lookback_days", "half_life_days", "recent_days",
                 "minimum_completed", "daily_cap", "open_limit", "confirm_days"):
@@ -195,7 +196,7 @@ def classify(title, paths, policy, role):
 
 def metadata(api, policy, row):
     data = api.get("/repos/" + policy["owner"] + "/" + row["name"])
-    need(data.get("id") == row["id"] and
+    need(isinstance(data, dict) and data.get("id") == row["id"] and
          data.get("full_name", "").casefold() ==
          (policy["owner"] + "/" + row["name"]).casefold(), "repository identity changed")
     if data.get("visibility") != "public" or data.get("private") is not False:
@@ -234,11 +235,13 @@ def collect(api, policy, as_of):
                 seen.add(number)
                 need("pull_request" in item, "search returned non-PR")
                 pr = api.get(root + "/pulls/" + str(number))
-                need(pr.get("id") == item.get("id") and pr.get("number") == number and
+                need(item.get("repository_url") == API + root and positive(pr.get("id")) and
+                     pr.get("number") == number and
                      pr.get("base", {}).get("repo", {}).get("id") == identity and
                      pr.get("user", {}).get("login") == owner, "PR identity mismatch")
                 stamp = pr.get("merged_at") if mode == "merged" else pr.get("created_at")
-                need(bool(stamp) and (mode == "merged" or
+                need(bool(stamp) and ((mode == "merged" and pr.get("state") == "closed" and
+                     pr.get("merged") is True) or
                      (pr.get("state") == "open" and not pr.get("merged_at"))),
                      "PR state changed during collection")
                 at = utc(stamp)
@@ -335,6 +338,7 @@ def rank(policy, eligible, events, as_of):
 
 def select(policy, ranked, as_of, previous=None):
     f = policy["focus"]
+    need(previous is None or isinstance(previous, dict), "invalid previous state")
     scores = {row["family"]: row["score"] for row in ranked}
     order = list(scores)
     today = as_of.date().isoformat()
@@ -381,13 +385,16 @@ def main():
         p = policy_load(args.policy)
         now = utc(args.as_of) if args.as_of else datetime.now(timezone.utc)
         previous = json.loads(args.previous.read_text(encoding="utf-8")) if args.previous else None
+        if isinstance(previous, dict) and "selection" in previous:
+            need(previous.get("schema") == p["schema"], "prior snapshot schema mismatch")
+            previous = previous["selection"]
         eligible, events, coverage = collect(GitHub(p, os.getenv("GITHUB_TOKEN")), p, now)
         ranked = rank(p, eligible, events, now)
         selection = select(p, ranked, now, previous)
         print(json.dumps({"schema": p["schema"], "as_of": now.isoformat(),
                           "coverage": coverage, "ranked": ranked, "selection": selection},
                          indent=2, sort_keys=True, allow_nan=False))
-    except (CollectionError, ValueError, TypeError, KeyError, OSError) as exc:
+    except (CollectionError, ValueError, TypeError, KeyError, AttributeError, OSError, re.error) as exc:
         raise SystemExit("Curation dry-run failed: " + str(exc) if isinstance(exc, CollectionError)
                          else "Curation dry-run failed: invalid configuration or source data") from None
 
