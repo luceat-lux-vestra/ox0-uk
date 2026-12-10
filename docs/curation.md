@@ -14,13 +14,12 @@ The oxide-batch support repository contributes qualified proof to its parent,
 not an independent card; arkst is currently ineligible for Focus. New projects
 or changes in focus eligibility require a reviewed catalogue change.
 
-For admitted repositories, the collector anonymously confirms ID, public
+For admitted repositories, the collector confirms ID, public
 visibility, fork/archive state and default branch before and after the
 collection. An unconfirmed public identity is a visibility failure, not a
 successful empty feed. No private Projects API or private research repository
 is queried. Only use a site-scoped read-only Actions token or a public-read
-credential; never a broad private-repository token. Public visibility checks
-are anonymous even if an activity token is supplied.
+credential; never a broad private-repository token. Public identity and visibility checks use the same narrowly scoped read-only transport as activity collection.
 
 The collector searches owner-authored merged and recent open PRs per repository.
 It consumes all search pages up to the documented 1,000-result limit; changing
@@ -153,7 +152,7 @@ archive flags are checked before details and again before output; advanced
 metadata uses the same site-scoped read-only or public-read credential as the
 collector rather than a separate anonymous IP quota. Only explicitly public
 metadata and public search candidates are eligible; no broad private credential
-may be supplied. The original Focus anonymous metadata checks are retained.
+may be supplied. Focus now uses the same scoped authenticated metadata checks; the explicit public/private flags and pre/post immutable identity gates remain mandatory.
  actual authorship and canonical thread URLs must
 match. Configured technical evidence signals are scored once, not by frequency;
 this is a reproducibility/evidence heuristic rather than a verified impact
@@ -182,6 +181,8 @@ Unknown 403 and 404 fail closed rather than being reclassified as private or
 successfully empty. Per-request waits are capped at the configured 90-second
 budget, and runner timeout remains the outer bound. Reference:
 https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
-The earlier anonymous metadata 403 cause is not proven; this change removes the
-separate anonymous quota for advanced metadata and makes subsequent failures
-actionable without weakening explicit public eligibility checks.
+The earlier Notable anonymous metadata 403 cause is not proven; the subsequent Focus diagnostic explicitly reported primary_rate_limit, core remaining=0. The separate anonymous quota is removed for Focus as well. Subsequent failures remain actionable without weakening public eligibility checks.
+
+## Source-contract probe follow-up
+
+Live run 48504645233: Notable passed (99 public threads, 18 candidates); Focus failed with confirmed anonymous core quota exhaustion. Latest fetched all feeds but EK/R2A canonical checks rejected all 14 candidates. Marketplace metadata request failed with no HTTP status preserved. Before changing the latter two adapters again, inspect the exact public response metadata, including HTTP status, redirects, canonical/OG URL and sitemap intersection, and documented Plugin Details API. No inference of success from README links or mere reachability. Preserve the raw-feed/HTML trust boundary and distinguish missing metadata from contradictory metadata.
