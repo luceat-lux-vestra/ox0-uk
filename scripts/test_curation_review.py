@@ -1,0 +1,135 @@
+"""Regression fixtures for final review findings, using no network."""
+from email.message import Message
+from http.client import IncompleteRead
+from urllib.error import HTTPError
+from hashlib import sha256
+from datetime import datetime, timezone
+from copy import deepcopy
+import unittest
+from unittest.mock import patch, MagicMock
+
+import focus_curation as fc
+import advanced_curation as ac
+import curation_publish as pub
+from test_focus_curation import Scripted
+import validate_site as vs
+
+NOW = datetime(2026, 12, 10, tzinfo=timezone.utc)
+
+
+def response(data=b"{}", length=None, error=None, url="https://ek.ox0.uk/test"):
+    res = MagicMock()
+    res.__enter__.return_value = res
+    res.headers = Message()
+    if length is not None:
+        res.headers["Content-Length"] = str(length)
+    res.geturl.return_value = url
+    res.read.return_value = data
+    if error is not None:
+        res.read.side_effect = error
+    return res
+
+
+class TransportTest(unittest.TestCase):
+    def setUp(self):
+        self.p = ac.load()
+
+    def test_bounded_read_requires_complete_declared_length(self):
+        self.assertEqual(fc.read_bounded(response(length=2), 10), b"{}")
+        self.assertEqual(fc.read_bounded(response(), 10), b"{}")
+        for res in (response(length=3), response(length=11), response(length="invalid"),
+                    response(data=b"01234567890")):
+            with self.assertRaises(fc.CollectionError):
+                fc.read_bounded(res, 10)
+
+    def test_feed_incomplete_chunk_and_length_route_to_collection_error(self):
+        client = ac.FeedClient(self.p)
+        url = "https://ek.ox0.uk/test"
+        for res in (response(error=IncompleteRead(b"{}")), response(length=3)):
+            with patch.object(client.opener, "open", return_value=res), \
+                 self.assertRaises(fc.CollectionError):
+                client.get(url, "ek.ox0.uk", 10, "application/json")
+        with patch.object(client.opener, "open", return_value=response(length=2)):
+            self.assertEqual(client.get(url, "ek.ox0.uk", 10, "application/json"), b"{}")
+
+    def test_live_matches_incomplete_response_is_false(self):
+        files = {name: sha256(b"{}").hexdigest() for name in vs.PUBLIC}
+        for res in (response(error=IncompleteRead(b"{}"), url=vs.CANONICAL),
+                    response(length=3, url=vs.CANONICAL)):
+            with patch.object(pub, "build_opener") as opener:
+                opener.return_value.open.return_value = res
+                self.assertFalse(pub.live_matches(self.p, files))
+        with patch.object(pub, "build_opener") as opener:
+            opener.return_value.open.side_effect = lambda req, **kw: response(length=2, url=req.full_url)
+            self.assertTrue(pub.live_matches(self.p, files))
+
+    def test_retry_transport_and_rate_limit_share_budget(self):
+        api = fc.GitHub(self.p)
+        headers = Message()
+        headers["Retry-After"] = str(self.p["collection"]["max_rate_wait_seconds"])
+        error = HTTPError(fc.API + "/test", 429, "rate limited", headers, None)
+        with patch.object(api.opener, "open", side_effect=[error, TimeoutError()]) as opened, \
+             patch.object(fc.time, "sleep") as sleep, self.assertRaises(fc.CollectionError):
+            api.get("/test")
+        sleep.assert_called_once_with(self.p["collection"]["max_rate_wait_seconds"])
+        self.assertEqual(opened.call_count, 2)
+
+    def test_pr_file_budget_separate_and_covers_configured_limit(self):
+        limits = self.p["collection"]
+        self.assertGreaterEqual(limits["max_pr_file_pages"] * limits["page_size"], limits["max_pr_files"])
+        api = Scripted([[i, i+1] for i in range(0, 60, 2)])
+        self.assertEqual(len(api.pages("/repos/example/product/pulls/7/files", expected=60)), 60)
+        self.assertEqual(len(api.calls), 30)
+        with self.assertRaisesRegex(fc.CollectionError, "pagination cap"):
+            Scripted([[1, 2], [3, 4], [5]]).pages("/repos/example/product/releases")
+
+
+class SourcePolicyTest(unittest.TestCase):
+    def test_writing_locale_cannot_be_removed(self):
+        p = ac.load()
+        writing = next(x for x in p["advanced"]["publications"]["sources"] if x["name"] == "Writing")
+        locale = writing.pop("locale_catalogue")
+        with patch.object(fc, "policy_load", return_value=p), \
+             self.assertRaisesRegex(fc.CollectionError, "requires public locale"):
+            ac.load()
+        writing["locale_catalogue"] = locale
+        p["advanced"]["publications"]["sources"][0]["locale_catalogue"] = locale
+        with patch.object(fc, "policy_load", return_value=p), \
+             self.assertRaisesRegex(fc.CollectionError, "requires public locale"):
+            ac.load()
+
+    def test_selected_featured_rechecked_after_other_candidates(self):
+        p = ac.load()
+        rows = [deepcopy(row) for row in p["projects"] if row["featured"]][:2]
+        for row in rows:
+            row.pop("marketplace_xml_id", None)
+            row.pop("marketplace_id", None)
+        p["projects"] = rows
+        calls = []
+        ids = {p["owner"] + "/" + row["name"]: row["id"] for row in rows}
+        class API:
+            def get(self, path):
+                return {"size": 1}
+            def pages(self, path):
+                return []
+        def meta(api, repo, expected):
+            calls.append(repo)
+            return {"id": ids[repo], "fork": False, "archived": False, "stargazers_count": 1}
+        with patch.object(ac, "repo_meta", side_effect=meta):
+            selected = ac.collect_featured(API(), p, NOW)
+        self.assertEqual(len(selected), 2)
+        self.assertEqual(calls[:4], [repo for repo in ids for _ in range(2)])
+        self.assertCountEqual(calls[4:], list(ids))
+        def revoked(api, repo, expected):
+            value = meta(api, repo, expected)
+            if len(calls) > 4:
+                value["archived"] = True
+            return value
+        calls.clear()
+        with patch.object(ac, "repo_meta", side_effect=revoked), \
+             self.assertRaises(fc.VisibilityError):
+            ac.collect_featured(API(), p, NOW)
+
+
+if __name__ == "__main__":
+    unittest.main()
