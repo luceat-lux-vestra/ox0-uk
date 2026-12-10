@@ -240,11 +240,9 @@ def classify(title, paths, policy, role):
 
 
 def metadata(api, policy, row):
-    # Anonymous visibility checks prevent privileged metadata from proving public access.
-    try:
-        data = api.get("/repos/" + policy["owner"] + "/" + row["name"], public=True)
-    except CollectionError as exc:
-        raise VisibilityError("public repository visibility could not be verified") from exc
+    # Same narrowly scoped public-read credential as the activity collector.
+    # Explicit visibility and immutable identity, not anonymous transport, gate access.
+    data = api.get("/repos/" + policy["owner"] + "/" + row["name"])
     need(isinstance(data, dict) and data.get("id") == row["id"] and
          data.get("full_name", "").casefold() ==
          (policy["owner"] + "/" + row["name"]).casefold(), "repository identity changed")
@@ -276,7 +274,7 @@ def collect(api, policy, as_of):
         counts = {"merged_search": 0, "open_search": 0, "releases": 0, "classified": 0}
         for mode, query in (("merged", "is:merged merged:>=" + since),
                             ("open", "is:open created:>=" + since)):
-            items = api.search("repo:" + repo + " is:pr author:" + owner + " " + query)
+            items = api.search("repo:" + repo + " is:pr is:public author:" + owner + " " + query)
             counts[mode + "_search"] = len(items)
             for item in items:
                 number = item.get("number")
