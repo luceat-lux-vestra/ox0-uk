@@ -16,7 +16,7 @@ import focus_curation as fc
 import marketplace as mp
 from test_advanced_curation import FixAPI, NOW, PAST
 from test_curation_preview import fixture
-from test_curation_remediation import MarketplaceTest
+import test_curation_remediation as fixtures
 
 
 class BoundaryTest(unittest.TestCase):
@@ -110,9 +110,9 @@ class BoundaryTest(unittest.TestCase):
         class Client:
             def get(self, url, host, limit, accept):
                 calls.append(url)
-                data = [dict(MarketplaceTest.UPDATE, channel="eap")] if "/updates?" in url else MarketplaceTest.META
+                data = [dict(fixtures.MarketplaceTest.UPDATE, channel="eap")] if "/updates?" in url else fixtures.MarketplaceTest.META
                 return json.dumps(data).encode()
-        self.assertIsNone(mp.collect_marketplace(Client(), self.p, MarketplaceTest.ID, 123, NOW))
+        self.assertIsNone(mp.collect_marketplace(Client(), self.p, fixtures.MarketplaceTest.ID, 123, NOW))
         self.assertEqual(len(calls), 3)
         self.assertEqual(calls[0], calls[-1])
         rows = [{"id": 1, "documented": True, "stable_release": True, "stars": 0, "marketplace": None},
