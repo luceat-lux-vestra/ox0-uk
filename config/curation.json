@@ -28,7 +28,8 @@
     "max_response_bytes": 16777216,
     "max_retries": 2,
     "max_rate_wait_seconds": 90,
-    "secondary_backoff_seconds": 60
+    "secondary_backoff_seconds": 60,
+    "max_pr_file_pages": 30
   },
   "classification": {
     "noise_title": "^(?:ci|build|chore|governance)(?:\\([^)]*\\))?:|\\((?:ci|deps|governance|qodana|codeql|workflow|security|release)[^)]*\\):",
