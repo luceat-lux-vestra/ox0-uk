@@ -338,6 +338,7 @@ def build(p, api, client, now, target, previous=None):
                 shutil.copyfile(ROOT / name, public / name)
         fc.need({path.name for path in public.iterdir()} == set(vs.PUBLIC),
                 "unexpected preview files")
+        vs.validate(public)
         (tmp / "snapshot.json").write_text(json.dumps(snapshot, indent=2, sort_keys=True,
                                       ensure_ascii=True, allow_nan=False) + "\n", encoding="utf-8")
         (tmp / "coverage.json").write_text(json.dumps(coverage, indent=2, sort_keys=True,
