@@ -108,6 +108,44 @@ class PublicationTest(unittest.TestCase):
         self.assertIsNone(row)
         self.assertEqual(reason, "canonical_not_confirmed")
 
+    def test_quartz_og_and_sitemap_agreement(self):
+        html = '<html lang="ko"><head><meta property="og:url" content="' + self.url + '"></head></html>'
+        row, reason = ac.verify_publication(Client(html), self.row, self.source, self.cfg, NOW, {self.url})
+        self.assertIsNone(reason)
+        self.assertEqual(row["url_evidence"], "og_url_and_public_sitemap")
+        self.assertEqual(row["language_label"], "Article in Korean")
+        self.assertIsNone(row["published"])
+        for sitemap in (None, set(), {"https://ek.ox0.uk/other"}):
+            row, reason = ac.verify_publication(Client(html), self.row, self.source, self.cfg, NOW, sitemap)
+            self.assertIsNone(row)
+            self.assertEqual(reason, "canonical_not_confirmed")
+
+    def test_explicit_conflicting_canonical_never_overridden(self):
+        html = self.html(canonical="https://ek.ox0.uk/other").replace(
+            "</head>", '<meta property="og:url" content="' + self.url + '"></head>')
+        row, reason = ac.verify_publication(Client(html), self.row, self.source, self.cfg, NOW, {self.url})
+        self.assertIsNone(row)
+        self.assertEqual(reason, "canonical_not_confirmed")
+
+    def test_blog_never_uses_og_sitemap_fallback(self):
+        url = "https://blog.ox0.uk/test/"
+        html = '<html lang="en"><meta property="og:url" content="' + url + '"></html>'
+        row, reason = ac.verify_publication(Client(html), dict(self.row, url=url),
+                                            self.cfg["sources"][2], self.cfg, NOW, {url})
+        self.assertIsNone(row)
+        self.assertEqual(reason, "canonical_not_confirmed")
+
+    def test_sitemap_is_bounded_same_origin_xml(self):
+        start = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        entry = '<url><loc>' + self.url + '</loc></url>'
+        data = (start + entry + '</urlset>').encode()
+        self.assertEqual(ac.parse_sitemap(data, "ek.ox0.uk", self.cfg), {self.url})
+        for invalid in ((start + entry + entry + '</urlset>').encode(),
+                        data.replace(b"ek.ox0.uk", b"evil.example"),
+                        b'<!DOCTYPE urlset>' + data):
+            with self.assertRaises(fc.CollectionError):
+                ac.parse_sitemap(invalid, "ek.ox0.uk", self.cfg)
+
     def test_quartz_feed_date_is_not_publication_proof(self):
         row, reason = ac.verify_publication(Client(self.html(date=None)), self.row,
                                             self.source, self.cfg, NOW)
@@ -161,6 +199,13 @@ class PortfolioTest(unittest.TestCase):
             {"id": 3, "documented": True, "stable_release": True, "marketplace": m, "stars": 0},
         ]
         self.assertEqual([x["score"] for x in ac.featured_rank(p, rows)], [6, 6, 6])
+
+    def test_adoption_uses_max_band_not_sum(self):
+        p = ac.load()
+        row = {"id": 1, "documented": True, "stable_release": True,
+               "stars": 10, "marketplace": {"downloads": 1632}}
+        result = ac.featured_rank(p, [row])[0]
+        self.assertEqual(result["score"], 9)  # 2 documentation + 4 maturity + max(2, 3)
 
     def test_focus_only_breaks_ties(self):
         p = ac.load()
