@@ -102,6 +102,13 @@ class PublicationTest(unittest.TestCase):
         self.assertIsNone(row)
         self.assertEqual(reason, "page_language_not_allowed")
 
+    def test_duplicate_page_evidence_rejected(self):
+        for html in (self.html().replace('lang="en"', 'lang="ko" lang="en"'),
+                     self.html().replace('rel="canonical"', 'rel="alternate" rel="canonical"')):
+            row, reason = ac.verify_publication(Client(html), self.row, self.source, self.cfg, NOW)
+            self.assertIsNone(row)
+            self.assertEqual(reason, "ambiguous_page_metadata")
+
     def test_canonical_not_guessed(self):
         row, reason = ac.verify_publication(Client(self.html(canonical="https://ek.ox0.uk/other")),
                                             self.row, self.source, self.cfg, NOW)
@@ -247,6 +254,13 @@ class ImpactTest(unittest.TestCase):
             with self.subTest(api=api.body):
                 self.assertIsNone(ac.verified_fix(api, "upstream/product", self.issue,
                                                   NOW, self.cfg))
+
+    def test_unclosed_fence_does_not_prove_fix(self):
+        for body in ("~~~\nFixes #12", "\x60\x60\x60\x60\n\x60\x60\x60\nFixes #12",
+                     "~~~\n\x60\x60\x60\nFixes #12", "<!--\nFixes #12"):
+            self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product", self.issue, NOW, self.cfg))
+        self.assertIsNotNone(ac.verified_fix(FixAPI("~~~\nexample\n~~~\nFixes #12"),
+                                             "upstream/product", self.issue, NOW, self.cfg))
 
     def test_closed_not_planned_not_fix(self):
         self.issue["state_reason"] = "not_planned"
