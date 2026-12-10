@@ -1,0 +1,46 @@
+# Isolated one-shot preview, never merge or deploy.
+name: Curation integrated preview
+on:
+  push:
+    branches: [diagnostics/curation-preview]
+    paths: [.github/workflows/curation-preview-diagnostic.yml]
+permissions: {}
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run regression tests
+        run: python3 -m unittest discover -s scripts -v
+      - name: Build and inspect real public preview
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/curation_preview.py --output "$RUNNER_TEMP/ox0-preview"
+          python3 - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          from hashlib import sha256
+          sys.path.insert(0, "scripts")
+          import validate_site as vs
+          root = Path(os.environ["RUNNER_TEMP"]) / "ox0-preview"
+          public = root / "public"
+          assert {x.name for x in public.iterdir()} == set(vs.PUBLIC)
+          snapshot = json.loads((root / "snapshot.json").read_text())
+          coverage = json.loads((root / "coverage.json").read_text())
+          vs.ROOT = public
+          vs.validate()
+          print("CURATION_PREVIEW_REPORT=" + json.dumps({
+              "diagnostic_sha": os.environ["GITHUB_SHA"], "snapshot": snapshot,
+              "coverage": coverage,
+              "public_sha256": {f.name: sha256(f.read_bytes()).hexdigest() for f in public.iterdir()}
+          }, sort_keys=True, ensure_ascii=True, allow_nan=False))
+          print("CURATION_PREVIEW=PASS")
+          PY
