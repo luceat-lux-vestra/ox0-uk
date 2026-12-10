@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -52,10 +53,10 @@ def live_matches(p, expected):
             request = Request(url, headers={"User-Agent": "ox0-public-verification",
                                            "Cache-Control": "no-cache", "Accept-Encoding": "identity"})
             with opener.open(request, timeout=p["collection"]["timeout_seconds"]) as response:
-                data = response.read(limit + 1)
+                data = fc.read_bounded(response, limit)
                 if response.geturl() != url or len(data) > limit or sha256(data).hexdigest() != digest:
                     return False
-    except (HTTPError, URLError, OSError, TimeoutError):
+    except (HTTPError, URLError, OSError, TimeoutError, HTTPException, fc.CollectionError):
         return False
     return True
 
