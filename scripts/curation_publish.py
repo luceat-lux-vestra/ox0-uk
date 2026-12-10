@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import time
+import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
 import xml.etree.ElementTree as ET
@@ -81,7 +82,14 @@ def revalidate_prior(p, api, client, state, now):
     snapshot = state["snapshot"]
     if now - fc.utc(snapshot["as_of"]) > timedelta(hours=settings(p)["retain_max_age_hours"]):
         return False
-    if not live_matches(p, state["files"]):
+    # Bind the cached manifest to the validated snapshot and current template.
+    # Rendering at its original timestamp is only a hash check, never a publish.
+    stamp = fc.utc(snapshot["as_of"])
+    html = cp.render(p, snapshot, stamp, cp.TEMPLATE.read_text(encoding="utf-8"))
+    expected = {"index.html": sha256(html.encode("utf-8")).hexdigest()}
+    expected.update({name: sha256((cp.ROOT / name).read_bytes()).hexdigest()
+                     for name in vs.PUBLIC if name != "index.html"})
+    if expected != state["files"] or not live_matches(p, state["files"]):
         return False
     sections = snapshot["sections"]
     # A Focus aggregate may include a supporting repository; check every
@@ -184,10 +192,19 @@ def refresh(p, api, client, now, target, state_path):
     validate_public(public)
     files = manifest(public)
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    # The restored cache is data only. It is never executed or copied to Pages.
-    state_path.write_text(json.dumps({"snapshot": snapshot, "files": files},
-                          sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
-                          encoding="utf-8")
+    fc.need(not state_path.parent.is_symlink(), "invalid state parent")
+    # The restored cache is data only. Atomically replace, never follow a restored symlink.
+    data = json.dumps({"snapshot": snapshot, "files": files}, sort_keys=True,
+                      ensure_ascii=True, allow_nan=False) + "\n"
+    fc.need(len(data.encode("utf-8")) <= settings(p)["max_state_bytes"], "state size exceeded")
+    fd, name = tempfile.mkstemp(prefix=".state-", dir=state_path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(data)
+        os.replace(name, state_path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
     return {"mode": "fresh", "deploy": not live_matches(p, files), "fresh": True, "files": files}
 
 
