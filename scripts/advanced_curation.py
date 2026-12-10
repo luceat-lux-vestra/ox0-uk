@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 
 import focus_curation as fc
 from blog_locale import collect_locales
-from marketplace import collect_marketplace
+from marketplace import collect_marketplace, update_url_allowed
 
 
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.ASCII)
@@ -60,7 +60,7 @@ def load():
     for section, keys in (
         ("portfolio", ("slots", "min_score", "max_adoption_band")),
         ("publications", ("max_items", "max_feed_bytes", "max_page_bytes",
-                          "max_items_per_feed", "max_title_chars")),
+                          "max_items_per_feed", "max_title_chars", "max_sitemap_urls")),
         ("impact", ("report_slots", "outcome_slots", "recent_fix_days",
                     "min_body_chars", "min_score", "max_title_chars")),
     ):
@@ -73,8 +73,11 @@ def load():
             sorted(set(v["star_thresholds"])) == v["star_thresholds"],
             "invalid portfolio policy")
     market = v["marketplace"]
-    fc.need(market["host"] == "plugins.jetbrains.com" and market["group"] == "com.jetbrains.plugins" and
-            fc.positive(market["max_bytes"]), "invalid Marketplace policy")
+    fc.need(market["host"] == "plugins.jetbrains.com" and fc.positive(market["max_bytes"]) and
+            fc.positive(market["updates_page_size"]) and market["updates_page_size"] <= 20 and
+            all(fc.positive(x) for x in market["download_thresholds"]) and
+            sorted(set(market["download_thresholds"])) == market["download_thresholds"],
+            "invalid Marketplace policy")
     sources = a["publications"]["sources"]
     fc.need(len({x["name"] for x in sources}) == len(sources) and
             len({x["host"] for x in sources}) == len(sources), "duplicate feed source")
@@ -85,6 +88,9 @@ def load():
                 source["date_authority"] in {"page", "feed", "page_or_feed_order"} and
                 source["allowed_languages"] == (["en"] if host == "blog.ox0.uk" else ["en", "ko"]),
                 "invalid feed policy")
+        fc.need(source["url_authority"] == ("canonical" if host == "blog.ox0.uk" else "canonical_or_og_sitemap") and
+                (host == "blog.ox0.uk" or source.get("sitemap_path") == "/sitemap.xml"),
+                "invalid public URL evidence policy")
         if "locale_catalogue" in source:
             c = source["locale_catalogue"]
             fc.need(host == "blog.ox0.uk" and fc.positive(c["id"]) and
@@ -98,7 +104,8 @@ def load():
     for row in p["projects"]:
         fc.need(type(row["featured"]) is bool, "invalid featured eligibility")
         if "marketplace_xml_id" in row:
-            fc.need(fc.SLUG.fullmatch(row["marketplace_xml_id"]) and row["marketplace_xml_id"] not in {".", ".."},
+            fc.need(fc.SLUG.fullmatch(row["marketplace_xml_id"]) and row["marketplace_xml_id"] not in {".", ".."} and
+                    fc.positive(row["marketplace_id"]),
                     "invalid Marketplace plugin identity")
         if row["featured"]:
             fc.need(row["role"] == "product" and
@@ -138,13 +145,18 @@ def featured_rank(p, candidates, focus=()):
             score += w["stable_release"]
             reasons.append("stable distribution")
         stars = row.get("stars")
+        downloads = (row.get("marketplace") or {}).get("downloads")
+        bands = []
         if type(stars) is int and stars >= 0:
-            band = min(cfg["max_adoption_band"], sum(stars >= t for t in cfg["star_thresholds"]))
+            bands.append(sum(stars >= t for t in cfg["star_thresholds"]))
+        if type(downloads) is int and downloads >= 0:
+            bands.append(sum(downloads >= t for t in cfg["marketplace"]["download_thresholds"]))
+        if bands:
+            band = min(cfg["max_adoption_band"], max(bands))
             score += band * w["adoption"]
             if band:
                 reasons.append("public adoption signal")
         else:
-            # Unknown adoption is not a zero-star observation; no unsupported points.
             reasons.append("adoption unverified")
         if score >= cfg["min_score"]:
             ranked.append({**row, "score": score, "reasons": reasons})
@@ -181,7 +193,7 @@ def collect_featured(api, p, now, focus=(), marketplace_client=None):
                 at = fc.utc(release.get("published_at"))
                 if at <= now:
                     stable.append(at)
-        marketplace = collect_marketplace(marketplace_client, p, row["marketplace_xml_id"]) if row.get("marketplace_xml_id") else None
+        marketplace = collect_marketplace(marketplace_client, p, row["marketplace_xml_id"], row["marketplace_id"], now) if row.get("marketplace_xml_id") else None
         final = repo_meta(api, repo, row["id"])
         if final["fork"] != meta["fork"] or final["archived"] != meta["archived"]:
             raise fc.VisibilityError("portfolio eligibility changed")
@@ -196,7 +208,7 @@ def collect_featured(api, p, now, focus=(), marketplace_client=None):
 class PageMeta(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.langs, self.canonicals, self.published = [], [], []
+        self.langs, self.canonicals, self.published, self.og_urls = [], [], [], []
 
     def handle_starttag(self, tag, attrs):
         data = dict(attrs)
@@ -204,6 +216,8 @@ class PageMeta(HTMLParser):
             self.langs.append(data.get("lang") or "")
         if tag == "link" and "canonical" in (data.get("rel") or "").lower().split():
             self.canonicals.append(data.get("href"))
+        if tag == "meta" and data.get("property") == "og:url":
+            self.og_urls.append(data.get("content"))
         if tag == "meta" and (data.get("property") or data.get("itemprop")) in {
                 "article:published_time", "datePublished"}:
             self.published.append(data.get("content"))
@@ -214,10 +228,12 @@ class PageMeta(HTMLParser):
 class FeedClient:
     def __init__(self, p):
         self.timeout = p["collection"]["timeout_seconds"]
+        self.marketplace = p["advanced"]["portfolio"]["marketplace"]
         self.opener = build_opener(fc.NoRedirect())
 
     def get(self, url, host, limit, accept):
-        fc.need(public_url(url, host), "invalid publication source URL")
+        fc.need(public_url(url, host) or (host == self.marketplace["host"] and
+                update_url_allowed(url, self.marketplace)), "invalid publication source URL")
         try:
             with self.opener.open(Request(url, headers={"User-Agent": "ox0-public-curation",
                                                         "Accept": accept}),
@@ -226,8 +242,10 @@ class FeedClient:
                 data = response.read(limit + 1)
                 fc.need(len(data) <= limit, "publication response too large")
                 return data
-        except (HTTPError, URLError, OSError, TimeoutError):
-            raise fc.CollectionError("public publication source unavailable: " + host) from None
+        except HTTPError as exc:
+            raise fc.CollectionError("public source HTTP " + str(exc.code) + ": " + host + urlsplit(url).path) from None
+        except (URLError, OSError, TimeoutError):
+            raise fc.CollectionError("public source transport unavailable: " + host + urlsplit(url).path) from None
 
 
 def parse_feed(data, source, cfg, now):
@@ -262,7 +280,26 @@ def parse_feed(data, source, cfg, now):
     return result
 
 
-def verify_publication(client, row, source, cfg, now):
+def parse_sitemap(data, host, cfg):
+    fc.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data, "invalid sitemap encoding or size")
+    text = data.decode("utf-8-sig")
+    fc.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I), "unsafe sitemap XML")
+    root = ET.fromstring(text)
+    ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+    fc.need(root.tag == ns + "urlset", "unexpected sitemap structure")
+    items = list(root.findall(ns + "url"))
+    fc.need(len(items) <= cfg["max_sitemap_urls"], "sitemap URL cap")
+    urls = set()
+    for item in items:
+        locs = item.findall(ns + "loc")
+        fc.need(len(locs) == 1 and locs[0].text is not None, "invalid sitemap entry")
+        url = public_url(locs[0].text.strip(), host, root=True)
+        fc.need(url and url not in urls, "invalid or duplicate sitemap URL")
+        urls.add(url)
+    return urls
+
+
+def verify_publication(client, row, source, cfg, now, sitemap=None):
     meta = PageMeta()
     meta.feed(client.get(row["url"], source["host"], cfg["max_page_bytes"],
                          "text/html").decode("utf-8"))
@@ -272,7 +309,17 @@ def verify_publication(client, row, source, cfg, now):
     lang = meta.langs[0].split("-")[0].lower()
     if lang not in source["allowed_languages"]:
         return None, "page_language_not_allowed"
-    if len(meta.canonicals) != 1 or public_url(meta.canonicals[0], source["host"]) != row["url"]:
+    host, url = source["host"], row["url"]
+    # A contradictory explicit canonical is never overridden by fallback evidence.
+    if meta.canonicals:
+        if len(meta.canonicals) != 1 or public_url(meta.canonicals[0], host) != url:
+            return None, "canonical_not_confirmed"
+        url_evidence = "canonical"
+    elif (source["url_authority"] == "canonical_or_og_sitemap" and
+          len(meta.og_urls) == 1 and public_url(meta.og_urls[0], host) == url and
+          sitemap is not None and url in sitemap):
+        url_evidence = "og_url_and_public_sitemap"
+    else:
         return None, "canonical_not_confirmed"
     dates = {fc.utc(value) for value in meta.published if value}
     if len(dates) > 1:
@@ -292,7 +339,7 @@ def verify_publication(client, row, source, cfg, now):
     if sort_at > now:
         return None, "future_publication"
     return {**row, "published": published.isoformat() if published else None,
-            "sort_at": sort_at.isoformat(), "date_source": date_source,
+            "sort_at": sort_at.isoformat(), "date_source": date_source, "url_evidence": url_evidence,
             "language": meta.langs[0], "language_label": "Article in Korean" if lang == "ko" else None}, None
 
 
@@ -318,6 +365,9 @@ def collect_latest(client, p, now, api=None):
         data = client.get("https://" + host + source["path"], host,
                           cfg["max_feed_bytes"], "application/rss+xml, application/xml")
         candidates = parse_feed(data, source, cfg, now)
+        sitemap = (parse_sitemap(client.get("https://" + host + source["sitemap_path"], host,
+                                            cfg["max_feed_bytes"], "application/xml"), host, cfg)
+                   if source["url_authority"] == "canonical_or_og_sitemap" else None)
         locales = collect_locales(api, p, source, repo_meta) if "locale_catalogue" in source else None
         reasons, admitted = {}, 0
         for row in candidates:
@@ -326,7 +376,7 @@ def collect_latest(client, p, now, api=None):
                 if locales.get(slug) != "en":
                     reasons["english_manifest_not_confirmed"] = reasons.get("english_manifest_not_confirmed", 0) + 1
                     continue
-            result, reason = verify_publication(client, row, source, cfg, now)
+            result, reason = verify_publication(client, row, source, cfg, now, sitemap) if sitemap is not None else verify_publication(client, row, source, cfg, now)
             if result:
                 verified.append(result)
                 admitted += 1
