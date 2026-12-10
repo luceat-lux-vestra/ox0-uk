@@ -110,6 +110,30 @@ class PublicationTest(unittest.TestCase):
         self.assertFalse(result["deploy"])
         self.assertEqual(self.state.read_bytes(), old)
 
+    def test_real_retention_requires_both_live_checks(self):
+        self.fresh(False)
+        state = pub.load_state(self.p, self.state, NOW)
+        sections = self.s["sections"]
+        upstream = sections["notable"][0]
+        item = {"number": upstream["number"], "html_url": upstream["url"],
+                "user": {"login": self.p["owner"]}, "title": upstream["title"],
+                "created_at": upstream["created"]}
+        class API:
+            def get(self, path):
+                return item
+        for matches, expected in (([False], False), ([True, False], False), ([True, True], True)):
+            with self.subTest(matches=matches), \
+                 patch.object(pub, "live_matches", side_effect=matches) as live, \
+                 patch.object(fc, "metadata", return_value=(True, {})), \
+                 patch.object(ac, "collect_featured", return_value=[]), \
+                 patch.object(cp, "featured_cards", return_value=sections["featured"]), \
+                 patch.object(ac, "collect_latest", return_value=([], {})), \
+                 patch.object(cp, "latest_cards", return_value=sections["latest"]), \
+                 patch.object(ac, "repo_meta", return_value={"id": 123, "fork": False, "archived": False}), \
+                 patch.object(ac, "verified_fix", return_value={"fix_url": upstream["fix_url"], "merged": upstream["outcome_at"]}):
+                self.assertEqual(pub.revalidate_prior(self.p, API(), None, state, NOW), expected)
+                self.assertEqual(live.call_count, len(matches))
+
     def test_invalid_cache_is_not_authority(self):
         self.state.parent.mkdir()
         self.state.write_text(json.dumps({"snapshot": self.s, "files": {"index.html": "bad"}}))
