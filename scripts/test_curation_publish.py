@@ -1,0 +1,143 @@
+"""Independent publication-decision fixtures; never contact the live site."""
+from datetime import timedelta
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import advanced_curation as ac
+import curation_preview as cp
+import curation_publish as pub
+import focus_curation as fc
+from test_curation_preview import fixture, NOW
+import validate_site as vs
+
+
+class PublicationTest(unittest.TestCase):
+    def setUp(self):
+        self.p = ac.load()
+        self.s = fixture(self.p)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.target = self.root / "output"
+        self.state = self.root / "state" / "state.json"
+
+    def build(self, p, api, client, now, target, previous):
+        with patch.object(cp, "collect", return_value=(self.s, {})):
+            return self.real_build(p, api, client, now, target, previous)
+
+    def fresh(self, matches):
+        self.real_build = cp.build
+        with patch.object(cp, "build", side_effect=self.build), \
+             patch.object(pub, "live_matches", return_value=matches):
+            return pub.refresh(self.p, None, None, NOW, self.target, self.state)
+
+    def test_fresh_changed_and_cache_state(self):
+        result = self.fresh(False)
+        self.assertEqual(result["mode"], "fresh")
+        self.assertTrue(result["deploy"])
+        self.assertTrue(result["fresh"])
+        self.assertEqual(set(result["files"]), set(vs.PUBLIC))
+        state = pub.load_state(self.p, self.state, NOW)
+        self.assertEqual(state["snapshot"], self.s)
+        self.assertEqual(state["files"], result["files"])
+
+    def test_fresh_unchanged_skips_deploy(self):
+        result = self.fresh(True)
+        self.assertFalse(result["deploy"])
+        self.assertTrue(result["fresh"])
+        self.assertTrue(self.state.is_file())
+
+    def test_failed_first_refresh_publishes_safe_shell(self):
+        with patch.object(cp, "build", side_effect=fc.CollectionError("source")), \
+             patch.object(pub, "live_matches", return_value=False):
+            result = pub.refresh(self.p, None, None, NOW, self.target, self.state)
+        self.assertEqual(result["mode"], "safe_shell")
+        self.assertTrue(result["deploy"])
+        self.assertFalse(result["fresh"])
+        self.assertFalse(self.state.exists())
+        html = (self.target / "public" / "index.html").read_text()
+        self.assertEqual(html.count("Automatic updates are temporarily unavailable."), 4)
+        self.assertNotIn("upstream/project", html)
+        self.assertEqual(set(result["files"]), set(vs.PUBLIC))
+
+    def test_transient_failure_retains_only_verified_live_bytes(self):
+        first = self.fresh(False)
+        target = self.root / "second"
+        old = self.state.read_bytes()
+        with patch.object(cp, "build", side_effect=fc.CollectionError("temporary")), \
+             patch.object(pub, "revalidate_prior", return_value=True) as check:
+            result = pub.refresh(self.p, None, None, NOW, target, self.state)
+        check.assert_called_once()
+        self.assertEqual(result, {"mode": "retained", "deploy": False, "fresh": False,
+                                  "files": first["files"]})
+        self.assertFalse(target.exists())
+        self.assertEqual(self.state.read_bytes(), old)
+
+    def test_visibility_failure_cannot_retain(self):
+        self.fresh(False)
+        target = self.root / "second"
+        old = self.state.read_bytes()
+        with patch.object(cp, "build", side_effect=fc.VisibilityError("revoked")), \
+             patch.object(pub, "revalidate_prior") as check, \
+             patch.object(pub, "live_matches", return_value=False):
+            result = pub.refresh(self.p, None, None, NOW, target, self.state)
+        check.assert_not_called()
+        self.assertEqual(result["mode"], "safe_shell")
+        self.assertEqual(self.state.read_bytes(), old)
+
+    def test_retention_rejects_expired_or_unbound_manifest(self):
+        self.fresh(False)
+        state = pub.load_state(self.p, self.state, NOW)
+        with patch.object(pub, "live_matches", return_value=True) as live:
+            self.assertFalse(pub.revalidate_prior(self.p, None, None, state,
+                                                 NOW + timedelta(hours=49)))
+            state["files"]["index.html"] = "0" * 64
+            self.assertFalse(pub.revalidate_prior(self.p, None, None, state, NOW))
+            live.assert_not_called()
+
+    def test_revalidation_error_fails_closed_and_no_state_advance(self):
+        self.fresh(False)
+        target = self.root / "second"
+        old = self.state.read_bytes()
+        with patch.object(cp, "build", side_effect=fc.CollectionError("temporary")), \
+             patch.object(pub, "revalidate_prior", side_effect=fc.CollectionError("unknown")), \
+             patch.object(pub, "live_matches", return_value=True):
+            result = pub.refresh(self.p, None, None, NOW, target, self.state)
+        self.assertEqual(result["mode"], "safe_shell")
+        self.assertFalse(result["deploy"])
+        self.assertEqual(self.state.read_bytes(), old)
+
+    def test_invalid_cache_is_not_authority(self):
+        self.state.parent.mkdir()
+        self.state.write_text(json.dumps({"snapshot": self.s, "files": {"index.html": "bad"}}))
+        self.assertIsNone(pub.load_state(self.p, self.state, NOW))
+
+    def test_symlink_state_is_replaced_not_followed(self):
+        self.state.parent.mkdir()
+        unrelated = self.root / "unrelated"
+        unrelated.write_text("unchanged")
+        self.state.symlink_to(unrelated)
+        self.fresh(False)
+        self.assertFalse(self.state.is_symlink())
+        self.assertEqual(unrelated.read_text(), "unchanged")
+
+    def test_post_deployment_verification_retries_then_passes(self):
+        expected = {name: "0" * 64 for name in vs.PUBLIC}
+        with patch.object(pub, "live_matches", side_effect=[False, True]) as matches, \
+             patch.object(pub.time, "sleep") as sleep:
+            pub.verify(self.p, expected)
+        self.assertEqual(matches.call_count, 2)
+        sleep.assert_called_once()
+
+    def test_post_deployment_verification_fails_on_mismatch(self):
+        expected = {name: "0" * 64 for name in vs.PUBLIC}
+        with patch.object(pub, "live_matches", return_value=False), \
+             patch.object(pub.time, "sleep"), self.assertRaises(SystemExit):
+            pub.verify(self.p, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()
