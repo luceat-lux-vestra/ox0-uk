@@ -20,6 +20,13 @@ SCHEMA = 1
 SECTIONS = ("focus", "featured", "latest", "notable")
 
 
+def snapshot_policy(p):
+    cfg = p["snapshot"]
+    fc.need(set(cfg) == {"state_max_age_days", "render_max_age_hours"} and
+            all(fc.positive(v) for v in cfg.values()), "invalid snapshot policy")
+    return cfg
+
+
 def digest(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
                              ensure_ascii=True, allow_nan=False).encode()).hexdigest()
@@ -133,6 +140,7 @@ def validate_selection(p, selection, now):
 
 
 def validate_snapshot(p, snapshot, now):
+    snapshot_policy(p)
     keys(snapshot, "schema policy_sha256 as_of selection sections content_sha256")
     fc.need(type(snapshot["schema"]) is int and snapshot["schema"] == SCHEMA and
             snapshot["policy_sha256"] == digest(p), "snapshot schema or policy mismatch")
@@ -234,6 +242,7 @@ def previous_selection(p, previous, now):
         return None
     # A different schema/policy deliberately resets selection state. Never use
     # previous data as publication authority or use old rows as fresh evidence.
+    fc.need(isinstance(previous, dict), "invalid previous snapshot")
     if previous.get("schema") != SCHEMA or previous.get("policy_sha256") != digest(p):
         return None
     validate_snapshot(p, previous, now)
@@ -312,6 +321,7 @@ def render(p, snapshot, now, template):
 
 def build(p, api, client, now, target, previous=None):
     fc.need(not target.exists() and not target.is_symlink(), "preview destination already exists")
+    snapshot_policy(p)
     state = previous_selection(p, previous, now)
     snapshot, coverage = collect(p, api, client, now, state)
     html = render(p, snapshot, now, TEMPLATE.read_text(encoding="utf-8"))
