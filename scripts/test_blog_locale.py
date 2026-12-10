@@ -1,0 +1,78 @@
+"""Locale catalogue tests: public metadata is not publication authorization."""
+import base64
+import json
+import unittest
+from unittest.mock import patch
+
+import advanced_curation as ac
+import blog_locale as bl
+import focus_curation as fc
+from test_advanced_curation import NOW
+
+
+class ManifestAPI:
+    def __init__(self):
+        self.calls = []
+        self.variants = [{"slug": "english", "locale": "en"},
+                         {"slug": "korean", "locale": "ko-KR"}]
+
+    def get(self, path, **query):
+        self.calls.append((path, query))
+        if "/commits/" in path:
+            return {"sha": "a" * 40}
+        if path.endswith("/posts"):
+            return [{"type": "dir", "name": "article"}]
+        if path.endswith("/article.json"):
+            return {"encoding": "base64", "content": base64.b64encode(
+                json.dumps({"variants": self.variants, "body": "not projected"}).encode()
+            ).decode()}
+        raise AssertionError(path)
+
+
+class LocaleTest(unittest.TestCase):
+    def setUp(self):
+        self.p = ac.load()
+        self.source = self.p["advanced"]["publications"]["sources"][2]
+        self.api = ManifestAPI()
+        self.checked = []
+
+    def metadata(self, api, repo, identity):
+        self.checked.append((repo, identity))
+        return {"fork": False, "archived": False, "default_branch": "main"}
+
+    def test_pinned_locale_projection(self):
+        rows = bl.collect_locales(self.api, self.p, self.source, self.metadata)
+        self.assertEqual(rows, {"english": "en", "korean": "ko-KR"})
+        self.assertEqual(len(self.checked), 2)
+        for path, query in self.api.calls[1:]:
+            self.assertEqual(query, {"ref": "a" * 40})
+
+    def test_duplicate_slug_is_error(self):
+        self.api.variants.append({"slug": "english", "locale": "ko-KR"})
+        with self.assertRaisesRegex(fc.CollectionError, "duplicate Blog locale"):
+            bl.collect_locales(self.api, self.p, self.source, self.metadata)
+
+    def test_publication_requires_locale_and_rss_intersection(self):
+        self.p["advanced"]["publications"]["sources"] = [self.source]
+        class Feed:
+            def get(self, url, host, limit, accept):
+                if url != "https://blog.ox0.uk/rss/":
+                    raise AssertionError("unexpected page request")
+                return b"""<rss><channel>
+                    <item><title>English article</title><link>https://blog.ox0.uk/english/</link>
+                    <pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate></item>
+                    <item><title>English title Korean body</title><link>https://blog.ox0.uk/korean/</link>
+                    <pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate></item>
+                    </channel></rss>"""
+        with patch.object(ac, "collect_locales", return_value={"english": "en",
+                          "korean": "ko-KR", "unpublished": "en"}), \
+             patch.object(ac, "verify_publication", side_effect=lambda client, row, source, cfg, now:
+                          ({**row, "published": row["feed_date"]}, None)) as verify:
+            rows, coverage = ac.collect_latest(Feed(), self.p, NOW, self.api)
+        self.assertEqual([x["url"] for x in rows], ["https://blog.ox0.uk/english/"])
+        self.assertEqual(verify.call_count, 1)
+        self.assertEqual(coverage["Writing"]["rejections"], {"english_manifest_not_confirmed": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()
