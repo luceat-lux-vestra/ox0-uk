@@ -32,9 +32,10 @@
     "noise_title": "^(?:ci|build|chore|governance)(?:\\([^)]*\\))?:|\\((?:ci|deps|governance|qodana|codeql|workflow|security|release)[^)]*\\):",
     "proof_title": "\\b(?:test|proof|verify|validation|validate|benchmark|probe|reproduc|correctness|recovery|conformance|contract|fixture)",
     "proof_noise_title": "\\b(?:warm|cache|shard|consolidat|deduplicat|share|reuse|bootstrap|setup|cadence|runner|retention|indexing)",
-    "product_path": "(?:^|/)(?:src/(?:main|lib|bin)|src/(?!test|integrationTest|testFixtures)|app|apps|Sources|sources|lib|engine|runtime|extension|extensions|protocol|crates/[^/]+/src)(?:/|$)",
-    "proof_path": "(?:^|/)(?:tests?|integrationTest|testFixtures|e2e|benchmarks?|proof|fixtures)(?:/|$)",
-    "excluded_path": "^(?:\\.github/|docs/|scripts/|tools/|AGENTS\\.md$|README(?:\\.|$))|(?:^|/)(?:build|target|node_modules)(?:/|$)|(?:^|/)(?:Cargo\\.lock|package-lock\\.json|pnpm-lock\\.yaml|gradle\\.lockfile|build\\.gradle(?:\\.kts)?|Cargo\\.toml|package\\.json)$"
+    "product_path": "(?:^|/)(?:src/(?!test(?:s|Fixtures)?/|integrationTest/)|(?:app|apps|Sources|sources|lib|engine|runtime|extension|extensions|protocol)/)",
+    "proof_path": "(?:^|/)(?:tests?|integrationTest|testFixtures|e2e|benchmarks?|proof|fixtures)(?:/|$)|(?:^|/)(?:test_[^/]+|[^/]+_test)\\.py$",
+    "excluded_path": "^(?:\\.github/|docs/|scripts/|tools/|AGENTS\\.md$|README(?:\\.|$))|(?:^|/)(?:build|target|node_modules)(?:/|$)|(?:^|/)(?:Cargo\\.lock|package-lock\\.json|pnpm-lock\\.yaml|gradle\\.lockfile|build\\.gradle(?:\\.kts)?|Cargo\\.toml|package\\.json)$",
+    "support_path": "(?:^|/)(?:workloads?|benchmarks?|scenarios?|tests?|proof)(?:/|$)"
   },
   "projects": [
     {
