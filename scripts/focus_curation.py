@@ -81,7 +81,7 @@ def utc(value):
         result = datetime.fromisoformat(value.replace("Z", "+00:00"))
         need(result.tzinfo is not None, "timezone required")
         return result.astimezone(timezone.utc)
-    except (AttributeError, ValueError, TypeError) as exc:
+    except (AttributeError, ValueError, TypeError, OverflowError) as exc:
         raise CollectionError("invalid timestamp") from exc
 
 
@@ -110,6 +110,8 @@ def policy_load(path=POLICY):
          c["max_pr_files"] <= 3000, "GitHub pagination bounds exceeded")
     need(c["max_pr_file_pages"] * c["page_size"] >= c["max_pr_files"],
          "PR-file pagination budget too small")
+    need(c["max_pages"] * c["page_size"] >= c["max_search_results"],
+         "search pagination budget too small")
     for pattern in p["classification"].values():
         re.compile(pattern, re.IGNORECASE)
     rows = p["projects"]
@@ -173,7 +175,10 @@ class GitHub:
                     raw = read_bounded(response, self.limits["max_response_bytes"])
                     return json.loads(raw)
             except HTTPError as exc:
-                failure = GitHubHTTPError(exc.code, path, exc.headers)
+                try:
+                    failure = GitHubHTTPError(exc.code, path, exc.headers)
+                finally:
+                    exc.close()
                 delay = failure.delay(self.limits, time.time(), attempt)
                 if (delay is None or attempt == self.limits["max_retries"] or
                         waited + delay > self.limits["max_rate_wait_seconds"]):
@@ -266,9 +271,10 @@ def metadata(api, policy, row):
     # Same narrowly scoped public-read credential as the activity collector.
     # Explicit visibility and immutable identity, not anonymous transport, gate access.
     data = api.get("/repos/" + policy["owner"] + "/" + row["name"])
-    need(isinstance(data, dict) and data.get("id") == row["id"] and
-         data.get("full_name", "").casefold() ==
-         (policy["owner"] + "/" + row["name"]).casefold(), "repository identity changed")
+    if (not isinstance(data, dict) or type(data.get("id")) is not int or
+            data["id"] != row["id"] or not isinstance(data.get("full_name"), str) or
+            data["full_name"].casefold() != (policy["owner"] + "/" + row["name"]).casefold()):
+        raise VisibilityError("repository identity changed")
     if data.get("visibility") != "public" or data.get("private") is not False:
         raise VisibilityError("catalogued repository is no longer confirmed public")
     need(type(data.get("archived")) is bool and type(data.get("fork")) is bool,
