@@ -1,9 +1,9 @@
 # Automatic engineering portfolio curation
 
-This is the first implementation unit of #4. The existing landing page and
-Pages workflow are unchanged. The Focus collector/ranker is a read-only dry-run
-tool; no automatic publishing, scheduled workflow, or snapshot retention is
-active yet.
+This document records the implementation stages of #4. The production automation
+candidate below supersedes the historical dry-run stages: the candidate Pages
+workflow schedules refreshes and persists observation state. Automatic publishing
+is not active on production until the reviewed candidate is merged and deployed.
 
 ## Public source and eligibility
 
@@ -89,7 +89,7 @@ Dry-run with a narrowly scoped public-read token supplied in the environment:
 The CLI accepts --as-of ISO-8601 and --previous PATH (a prior successful
 full dry-run JSON or selection object). stdout is structured JSON on success;
 incomplete collections exit nonzero. Do not use a partially written stdout
-file as a snapshot. This unit has no live snapshot retention or publication.
+file as a snapshot. The standalone Focus CLI does not retain or publish a live snapshot; the production workflow below manages observation state.
 
 Before enabling automated publication, run a complete real-data dry-run,
 inspect qualifying evidence and weights, compare sensitivity, implement the
@@ -176,8 +176,8 @@ No raw issue body, patch, private content or unverified impact claim is emitted.
 Comment/review-only contributions are not admitted by this initial policy.
 
 Highlights is omitted until distinct milestone evidence and provenance can
-justify it. These are dry-run collectors and pure rankers, not a production
-snapshot or fallback system. Feed endpoints, live metadata compatibility,
+justify it. These collectors and rankers were first implemented as dry-run components;
+the later production automation candidate integrates them with snapshots and fallback. Feed endpoints, live metadata compatibility,
 coverage, actual selections, availability/locale constraints, rate budget and
 ranking calibration still require isolated runner diagnostics. An unavailable
 source fails the affected collection; no partial snapshot may be deployed.
@@ -253,9 +253,9 @@ All dynamic text is escaped, links and selected data are validated against
 allowlisted sources and exact repository/thread identities. The existing
 static HTML parser contract is checked. The output contains exactly index.html,
 styles.css, robots.txt, sitemap.xml under public/; no runtime JS.
-No source-tree index.html, CSS or Pages workflow changed in this unit.
+At the historical preview stage, source-tree index.html, CSS and Pages workflow were unchanged; subsequent automation updates CSS and Pages as documented below.
 
-Before scheduling or publishing, prove the integrated real-data preview,
+The following were acceptance requirements for the subsequent automation stage: prove the integrated real-data preview,
 review rendered content and responsive/accessibility behavior, and complete
 a single main-only deployment authority and persisted selection state,
 no-change and retry behavior, final public-visibility/revocation checks and
@@ -323,3 +323,7 @@ the production schedule or deployment permissions.
 ## Final review hardening
 
 PR-file pagination uses a dedicated configured budget covering the 3,000-file limit. All retry delays share the same per-request budget. Bounded HTTP reads reject truncated fixed-length bodies; incomplete chunked responses reach the collection fallback or failed live verification. Writing requires its locale catalogue, ambiguous page evidence attributes are rejected, fenced examples (including unclosed fences) cannot establish upstream fixes, and selected Featured repository eligibility is rechecked after collection. Retention requires both live-byte comparisons. These are independently exercised by offline regression tests; external source compatibility requires live revalidation.
+
+### Additional review hardening
+
+A valid bounded Marketplace response with no eligible stable update supplies no Marketplace maturity evidence; GitHub release evidence remains independent. Malformed eligibility, identity and transport errors still fail closed. Closing-prose scanning preserves comment/fence order and ignores tab-indented code; upstream fix merge dates must satisfy the same recency window as authored merged PRs. Template contents are not document metadata. UTC overflow, insufficient search budgets and identity mismatches fail through the appropriate collection/visibility gates; HTTP error responses close before retry. Standalone preview validates all staged public files before its atomic rename.
