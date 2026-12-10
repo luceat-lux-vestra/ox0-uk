@@ -87,11 +87,20 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(row["published"], "2026-12-09T10:00:00+00:00")
         self.assertEqual(row["date_source"], "page_publication_metadata")
 
-    def test_korean_page_not_english(self):
+    def test_korean_page_labelled_not_english(self):
         row, reason = ac.verify_publication(Client(self.html(lang="ko-KR")), self.row,
                                             self.source, self.cfg, NOW)
+        self.assertIsNone(reason)
+        self.assertEqual(row["language_label"], "Article in Korean")
+        self.assertEqual(row["language"], "ko-KR")
+
+    def test_blog_rejects_korean_even_with_english_title(self):
+        url = "https://blog.ox0.uk/korean/"
+        row, reason = ac.verify_publication(Client(self.html(lang="ko-KR", canonical=url)),
+                                            dict(self.row, url=url), self.cfg["sources"][2],
+                                            self.cfg, NOW)
         self.assertIsNone(row)
-        self.assertEqual(reason, "english_page_not_confirmed")
+        self.assertEqual(reason, "page_language_not_allowed")
 
     def test_canonical_not_guessed(self):
         row, reason = ac.verify_publication(Client(self.html(canonical="https://ek.ox0.uk/other")),
@@ -102,8 +111,10 @@ class PublicationTest(unittest.TestCase):
     def test_quartz_feed_date_is_not_publication_proof(self):
         row, reason = ac.verify_publication(Client(self.html(date=None)), self.row,
                                             self.source, self.cfg, NOW)
-        self.assertIsNone(row)
-        self.assertEqual(reason, "publication_date_not_confirmed")
+        self.assertIsNone(reason)
+        self.assertIsNone(row["published"])
+        self.assertEqual(row["date_source"], "feed_order_only")
+        self.assertEqual(row["sort_at"], "2026-12-09T10:00:00+00:00")
 
     def test_publisher_rss_date(self):
         source = self.cfg["sources"][2]
@@ -140,6 +151,16 @@ class PortfolioTest(unittest.TestCase):
         self.assertEqual(ranked[1]["score"], 6)
         self.assertIsNone(ranked[-1]["stars"])
         self.assertIn("adoption unverified", ranked[-1]["reasons"])
+
+    def test_stable_distribution_parity_no_double_count(self):
+        p = ac.load()
+        m = {"channel": "JetBrains Marketplace", "version": "1.0"}
+        rows = [
+            {"id": 1, "documented": True, "stable_release": True, "stars": 0},
+            {"id": 2, "documented": True, "stable_release": False, "marketplace": m, "stars": 0},
+            {"id": 3, "documented": True, "stable_release": True, "marketplace": m, "stars": 0},
+        ]
+        self.assertEqual([x["score"] for x in ac.featured_rank(p, rows)], [6, 6, 6])
 
     def test_focus_only_breaks_ties(self):
         p = ac.load()
