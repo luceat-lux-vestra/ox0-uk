@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "owner": "luceat-lux-vestra",
+  "focus": {
+    "slots": 2,
+    "lookback_days": 30,
+    "half_life_days": 10,
+    "recent_days": 14,
+    "minimum_completed": 1,
+    "daily_cap": 12,
+    "active_day_weight": 0.3,
+    "open_limit": 2,
+    "weights": {
+      "merged": 5,
+      "proof": 3,
+      "release": 8,
+      "open": 1
+    },
+    "switch_margin": 0.15,
+    "confirm_days": 2
+  },
+  "collection": {
+    "page_size": 100,
+    "max_pages": 20,
+    "max_search_results": 1000,
+    "max_pr_files": 3000,
+    "timeout_seconds": 20,
+    "max_response_bytes": 16777216,
+    "max_retries": 2
+  },
+  "classification": {
+    "noise_title": "^(?:ci|build|chore|governance)(?:\\([^)]*\\))?:|\\((?:ci|deps|governance|qodana|codeql|workflow|security|release)[^)]*\\):",
+    "proof_title": "\\b(?:test|proof|verify|validation|validate|benchmark|probe|reproduc|correctness|recovery|conformance|contract|fixture)",
+    "proof_noise_title": "\\b(?:warm|cache|shard|consolidat|deduplicat|share|reuse|bootstrap|setup|cadence|runner|retention|indexing)",
+    "product_path": "(?:^|/)(?:src/(?:main|lib|bin)|src/(?!test|integrationTest|testFixtures)|app|apps|Sources|sources|lib|engine|runtime|extension|extensions|protocol|crates/[^/]+/src)(?:/|$)",
+    "proof_path": "(?:^|/)(?:tests?|integrationTest|testFixtures|e2e|benchmarks?|proof|fixtures)(?:/|$)",
+    "excluded_path": "^(?:\\.github/|docs/|scripts/|tools/|AGENTS\\.md$|README(?:\\.|$))|(?:^|/)(?:build|target|node_modules)(?:/|$)|(?:^|/)(?:Cargo\\.lock|package-lock\\.json|pnpm-lock\\.yaml|gradle\\.lockfile|build\\.gradle(?:\\.kts)?|Cargo\\.toml|package\\.json)$"
+  },
+  "projects": [
+    {
+      "id": 1315088383,
+      "name": "oxide-batch",
+      "family": 1315088383,
+      "role": "product",
+      "focus": true
+    },
+    {
+      "id": 1352442251,
+      "name": "oxide-batch-workloads",
+      "family": 1315088383,
+      "role": "support",
+      "focus": true
+    },
+    {
+      "id": 1198454552,
+      "name": "MarkFlow",
+      "family": 1198454552,
+      "role": "product",
+      "focus": true
+    },
+    {
+      "id": 1169294894,
+      "name": "zMyBatis",
+      "family": 1169294894,
+      "role": "product",
+      "focus": true
+    },
+    {
+      "id": 1214528659,
+      "name": "erdMaid",
+      "family": 1214528659,
+      "role": "product",
+      "focus": true
+    },
+    {
+      "id": 1320678688,
+      "name": "crossinput",
+      "family": 1320678688,
+      "role": "product",
+      "focus": true
+    },
+    {
+      "id": 1303926791,
+      "name": "zed-spring-tools",
+      "family": 1303926791,
+      "role": "product",
+      "focus": true
+    },
+    {
+      "id": 1320383839,
+      "name": "arkst",
+      "family": 1320383839,
+      "role": "product",
+      "focus": false
+    }
+  ]
+}
