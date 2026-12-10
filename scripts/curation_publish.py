@@ -128,7 +128,11 @@ def revalidate_prior(p, api, client, state, now):
                     fc.utc(fix["merged"]) != fc.utc(row["outcome_at"])):
                 return False
         elif row["kind"] == "merged_pr":
-            if item.get("merged") is not True or fc.utc(item["merged_at"]) != fc.utc(row["outcome_at"]):
+            if item.get("merged") is not True or not item.get("merged_at"):
+                return False
+            merged = fc.utc(item["merged_at"])
+            if merged != fc.utc(row["outcome_at"]) or not ac.recent_outcome(
+                    merged, now, p["advanced"]["impact"]):
                 return False
         else:
             score, _ = ac.evidence_score(item.get("body"), p["advanced"]["impact"])
