@@ -206,3 +206,60 @@ cumulative downloads 1632, 162, 278 respectively (observation only). EK sitemap
 ko, canonical absent, one exact og:url and sitemap membership, publication
 metadata absent. The revised adapters now consume the observed contracts;
 actual integrated collector selection and CI remain separate acceptance gates.
+
+## Integrated preview and snapshot contract
+
+All four collectors have passed separate live diagnostics: Focus (148 events,
+MarkFlow and oxide-batch), Notable (99 external threads, 18 candidates),
+Featured and Latest in run 48511074611 (both successful). Featured diagnostic
+without Focus tie context selected MarkFlow, zMyBatis, erdMaid, CrossInput.
+Latest admitted 10/10 Knowledge, 4/4 Research, 4/7 Writing and selected the
+backlog-depth-vs-age, detection-without-containment-is-not-a-safety-control,
+and English allocator benchmark articles. The integrated path passes actual
+Focus IDs into Featured; the results may differ at ties. No fabricated
+English translation or publication dates.
+
+`scripts/curation_preview.py` collects all four sections and builds a new
+preview directory only after all collection, projection and rendering succeed:
+
+    python3 scripts/curation_preview.py --output /tmp/ox0-preview
+    python3 scripts/curation_preview.py --output /tmp/ox0-next --previous /tmp/ox0-preview/snapshot.json
+
+The caller supplies a narrowly scoped read-only public-data token via
+GITHUB_TOKEN. A single injected UTC observation time anchors collection and
+ranking. The snapshot records schema, policy digest, observation timestamp,
+Focus selection state, validated display fields and content SHA-256. The
+digest identifies the selected display projection (not a signature or an
+attestation of source truth). Raw source bodies, patches, tokens, scores and
+unnecessary metadata are not emitted. Coverage is separate from display data.
+The snapshot and coverage never enter the public directory.
+
+A compatible previous snapshot at most seven days old can contribute only
+Focus selection/hysteresis state. A changed policy/schema or older state
+resets selection. Previous rows are never treated as fresh evidence, and
+rendering rejects snapshots older than 24 hours. Fresh collection failure
+does not write a partial preview, overwrite an existing preview, or advance
+selection state. A fresh successful empty collection can render an honest
+empty state. The clock, age bounds and policy digest are independently tested.
+These are preview contracts, not a deployed retention or revocation mechanism.
+
+The template preserves the existing navigation, hero, layouts, and About;
+generated regions are Focus, Featured, Latest and Notable. Quartz slug-shaped
+titles are mechanically converted to spaced sentence-case text without
+inventing acronyms or translations. Korean articles are labeled, undated
+Quartz articles have no display publication date. Verified upstream fixes
+link the original report and separate upstream PR, not an authored-PR claim.
+All dynamic text is escaped, links and selected data are validated against
+allowlisted sources and exact repository/thread identities. The existing
+static HTML parser contract is checked. The output contains exactly index.html,
+styles.css, robots.txt, sitemap.xml under public/; no runtime JS.
+No source-tree index.html, CSS or Pages workflow changed in this unit.
+
+Before scheduling or publishing, prove the integrated real-data preview,
+review rendered content and responsive/accessibility behavior, and complete
+a single main-only deployment authority and persisted selection state,
+no-change and retry behavior, final public-visibility/revocation checks and
+bounded stale-deployment handling. A failed collection must not republish
+stale rows; existing live Pages content does not disappear automatically on
+failure, so visibility revocation and operational recovery require explicit
+workflow design. No existing production deployment is modified by the preview.
