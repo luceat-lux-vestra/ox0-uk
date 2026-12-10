@@ -109,37 +109,52 @@ Use a public-read token with no private-repository access and invoke:
     python3 scripts/advanced_curation.py --section latest
     python3 scripts/advanced_curation.py --section notable
 
-Featured uses editorial eligibility and reviewed English descriptions, anonymous
+Featured uses editorial eligibility and reviewed English descriptions, public
 repository identity and visibility before/after collection, nonempty README
-presence, stable published releases, and bounded star bands. Stars are a public
+presence, stable published releases, and bounded star bands. For the
+catalogued JetBrains plugins, the official Marketplace Maven Stable channel
+is evaluated as a distribution signal on equal terms with a GitHub stable
+release. The adapter requests Maven metadata only (no plugin downloads), checks
+group/artifact identity and a listed non-snapshot release; both channels
+together award maturity points once. The official Maven interface documents
+the default Stable channel and its group/artifact coordinates:
+https://plugins.jetbrains.com/docs/marketplace/maven-interface.html
+Actual metadata availability and schema for the three configured plugin IDs
+remain subject to the live gate; a missing/invalid response is not a fabricated
+zero or a positive distribution assertion. Stars remain a bounded public
 adoption signal, not actual usage or measured product quality; unknown stars
-remain null. The initial rubric is intentionally conservative; a verified
-release is worth more than an individual adoption band, Focus overlap breaks
-ties only. Package registry/download metrics and objective proof of technical
-depth are not implemented. Arkst is not admitted to Featured in this initial
-editorial configuration; the policy permits reviewed later changes.
+remain null. Marketplace download metrics, Zed registry evidence, and objective
+proof of technical depth are not implemented. Focus overlap breaks ties only.
+Arkst is not admitted to Featured in the initial editorial configuration.
 
 Latest consumes only public same-origin RSS and canonical HTML pages. HTTPS
-host and path restrictions, no redirects, size/time caps, DTD/entity rejection,
-English title screening and English page metadata are mandatory. Title script
-screening is a heuristic rather than language identification. EK's inspected
-Quartz configuration declares ko-KR and enables RSS; Quartz feed dates can
-represent configured created/modified dates rather than true first publication.
-Therefore EK/R2A require explicit page publication-date metadata and English
-page language; do not fabricate translation or publication timestamps. Ghost
-publisher RSS pubDate is allowed for verified Blog pages. Blog's public
+host/path restrictions, no redirects, size/time caps, DTD/entity rejection,
+English title screening and recognized page language metadata are mandatory.
+Title script screening is a heuristic, not language identification. EK/R2A
+admit English-titled pages declaring en or ko; Korean pages carry the explicit
+"Article in Korean" label, never imply an English body, and retain verified
+canonical URLs. This aligns with the English homepage's original treatment of
+Korean articles. A Quartz feed timestamp can represent configured created or
+modified dates rather than verified first publication: if explicit page
+publication metadata is missing, use RSS timestamp only for ordering, set
+published=null, date_source=feed_order_only and omit display publication date.
+Do not label such a timestamp as a verified modification date either. Ghost
+publisher RSS pubDate is allowed for verified English Blog pages. Blog's public
 Article manifest locale/slug map is collected at a pinned public revision,
 intersected with actual published RSS URLs, and only explicit en variants are
-eligible. A manifest alone never confers publication authority; legacy posts
-without managed English locale evidence are omitted. This leaves open the
-possibility that Knowledge and Research have no eligible English publications:
-the dry-run reports exclusions rather than silently substituting Korean
-articles. If English-only target content proves impractical, separately decide
-whether English titles with an explicit Korean-content label are acceptable.
+eligible. A manifest alone never confers publication authority. Legacy posts
+without managed English locale evidence are omitted. All source endpoints
+were fetched successfully in the first live diagnostic; the revised admission
+policy, Quartz canonical metadata and final results still require revalidation.
 
 Notable searches owner-authored public external issues and PRs (complete
 API-reported pagination or failure). Public repo identity/visibility, fork and
-archive flags are checked; actual authorship and canonical thread URLs must
+archive flags are checked before details and again before output; advanced
+metadata uses the same site-scoped read-only or public-read credential as the
+collector rather than a separate anonymous IP quota. Only explicitly public
+metadata and public search candidates are eligible; no broad private credential
+may be supplied. The original Focus anonymous metadata checks are retained.
+ actual authorship and canonical thread URLs must
 match. Configured technical evidence signals are scored once, not by frequency;
 this is a reproducibility/evidence heuristic rather than a verified impact
 measurement. One recent verified outcome plus up to three evidence-rich
@@ -158,3 +173,15 @@ coverage, actual selections, availability/locale constraints, rate budget and
 ranking calibration still require isolated runner diagnostics. An unavailable
 source fails the affected collection; no partial snapshot may be deployed.
 Existing Pages output and all canonical/admin boundaries remain unchanged.
+
+GitHub HTTP failures now report a sanitized route, status, category and numeric
+rate-limit resource/remaining/reset/retry-after evidence; never raw response
+body or credentials. Primary rate limits respect the reset timestamp; secondary
+throttling honors Retry-After (otherwise bounded 60-second backoff for 429).
+Unknown 403 and 404 fail closed rather than being reclassified as private or
+successfully empty. Per-request waits are capped at the configured 90-second
+budget, and runner timeout remains the outer bound. Reference:
+https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+The earlier anonymous metadata 403 cause is not proven; this change removes the
+separate anonymous quota for advanced metadata and makes subsequent failures
+actionable without weakening explicit public eligibility checks.
