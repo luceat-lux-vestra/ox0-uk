@@ -158,6 +158,8 @@ class CollectorFixture:
     def get(self, path, **query):
         self.calls.append(path)
         if path == "/repos/example/alpha":
+            if query != {"public": True}:
+                raise AssertionError("metadata must be fetched without credentials")
             self.meta_count += 1
             private = self.private or (self.revoke and self.meta_count > 1)
             return {"id": 101, "full_name": "example/alpha",
@@ -298,6 +300,10 @@ class RankingTest(unittest.TestCase):
 
     def test_old_and_future_not_eligible(self):
         self.assertEqual(self.rank([event(days=15), event(number=2, days=-1)]), [])
+
+    def test_invalid_eligible_family_rejected(self):
+        with self.assertRaisesRegex(fc.CollectionError, "invalid eligible family"):
+            fc.rank(self.p, {105}, [], NOW)
 
     def test_ineligible_project_never_ranked(self):
         with self.assertRaisesRegex(fc.CollectionError, "invalid activity evidence"):
