@@ -68,7 +68,13 @@ Expiry discards that origin's partial evidence; other origins remain eligible.
 This is an origin budget, not a guarantee on the total GitHub collection or
 the operating system's process-creation time. Public URL evidence uses ASCII
 wire URLs (non-ASCII paths must already be percent-encoded); require complete
-HTTP 200 responses without Content-Range. Language tags are bounded to the
+HTTP 200 responses without any Content-Range field (including an empty field).
+Public URLs are limited to 8192 ASCII bytes before transport. The bounded
+HTTP reader rejects ambiguous transfer coding and verifies chunk sizes,
+CRLF delimiters and the final trailer terminator directly on the buffered
+wire stream; unsupported framing fails closed. RSS must contain exactly one
+direct channel, which may be empty. After successful atomic output or state
+replacement, do not clean up the former temporary pathname. Language tags are bounded to the
 accepted application subset (63 characters, 1–8-character subtags). A missing
 or invalid RSS date is not fatal when verified page publication metadata
 supplies the date; fallback requires a usable RSS date. Incomplete foreign

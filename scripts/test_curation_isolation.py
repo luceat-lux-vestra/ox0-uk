@@ -121,8 +121,11 @@ class IsolationTest(unittest.TestCase):
                     cp.collect(self.p, None, None, NOW)
 
     def test_real_partial_publication_source_discards_incomplete_origin(self):
-        self.p["advanced"]["publications"]["max_items_per_feed"] = 2
+        self.p["advanced"]["publications"].update(max_items_per_feed=2, max_feed_bytes=4096,
+                                                  max_page_bytes=4096, max_origin_seconds=120)
         sources = {row["host"]: row for row in self.p["advanced"]["publications"]["sources"]}
+        for host, source in sources.items():
+            source["date_authority"] = "feed" if host == "blog.ox0.uk" else "page_or_feed_order"
         names = {host: row["name"] for host, row in sources.items()}
         feeds = {"https://" + host + row["path"] for host, row in sources.items()}
         sitemaps = {"https://" + host + row["sitemap_path"] for host, row in sources.items()
@@ -142,8 +145,8 @@ class IsolationTest(unittest.TestCase):
                     raise core.CollectionError("page outage")
                 return f'<html lang="en"><head><link rel="canonical" href="{url}"></head></html>'.encode()
 
-        self.latest.side_effect = lambda *args: real_collect_latest(
-            Client(), self.p, NOW, None, *args[4:])
+        self.latest.side_effect = lambda *args, **kwargs: real_collect_latest(
+            Client(), self.p, NOW, None, *args[4:], **kwargs)
         cp.latest_cards.side_effect = real_latest_cards
         with patch.object(publications, "collect_locales", return_value={"first": "en"}):
             result, coverage = cp.collect(self.p, None, None, NOW, isolate=True)

@@ -126,6 +126,21 @@ class PublicationTest(unittest.TestCase):
             self.assertFalse(self.target.exists())
         self.assertTrue(self.fresh(False)["fresh"])
 
+    def test_successful_state_replace_does_not_unlink_reused_path(self):
+        original = pub.os.replace
+        reused = []
+
+        def replace(source, destination):
+            original(source, destination)
+            if destination == self.state:
+                Path(source).write_text("untouched", encoding="utf-8")
+                reused.append(Path(source))
+
+        with patch.object(pub.os, "replace", side_effect=replace):
+            self.assertTrue(self.fresh(False)["fresh"])
+        self.assertEqual(len(reused), 1)
+        self.assertEqual(reused[0].read_text(encoding="utf-8"), "untouched")
+
     def test_state_preparation_failure_keeps_output_retryable(self):
         blocked = self.root / "blocked"
         blocked.write_text("unchanged")

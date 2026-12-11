@@ -287,6 +287,22 @@ class SnapshotTest(unittest.TestCase):
             with self.assertRaisesRegex(core.CollectionError, "already exists"):
                 cp.build(self.p, None, None, NOW, target)
 
+    def test_successful_staging_commit_does_not_delete_reused_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "preview"
+            original = cp.commit_directory
+
+            def reuse(source, destination):
+                original(source, destination)
+                source.mkdir()
+                (source / "sentinel").write_text("untouched", encoding="utf-8")
+
+            with patch.object(cp, "commit_directory", side_effect=reuse):
+                with cp.staged_directory(target) as staging:
+                    (staging / "artifact").write_text("committed", encoding="utf-8")
+            self.assertEqual((target / "artifact").read_text(encoding="utf-8"), "committed")
+            self.assertEqual((staging / "sentinel").read_text(encoding="utf-8"), "untouched")
+
     def test_commit_does_not_replace_concurrently_created_destination(self):
         for kind in ("empty", "nonempty", "file", "symlink"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as root:

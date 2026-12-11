@@ -1,6 +1,6 @@
 """Regression fixtures for final review findings, using no network."""
 from email.message import Message
-from http.client import IncompleteRead
+from http.client import HTTPResponse, IncompleteRead
 from io import BytesIO
 import json
 import sys
@@ -64,10 +64,10 @@ class TransportTest(unittest.TestCase):
 
     def test_public_request_requires_full_representation(self):
         url = "https://ek.ox0.uk/test"
-        for status, content_range in ((206, None), (200, "bytes 0-1/10"), (204, None)):
+        for status, content_range in ((206, None), (200, "bytes 0-1/10"), (200, ""), (204, None)):
             res = response(length=2)
             res.status = status
-            if content_range:
+            if content_range is not None:
                 res.headers["Content-Range"] = content_range
             opener = MagicMock()
             opener.open.return_value = res
@@ -77,6 +77,49 @@ class TransportTest(unittest.TestCase):
         self.assertIsNone(publics.public_url("https://ek.ox0.uk/caf\u00e9", "ek.ox0.uk"))
         self.assertEqual(publics.public_url("https://ek.ox0.uk/caf%C3%A9", "ek.ox0.uk"),
                          "https://ek.ox0.uk/caf%C3%A9")
+
+    def test_chunked_wire_framing_requires_complete_terminator(self):
+        class Socket:
+            def __init__(self, data):
+                self.data = data
+
+            def makefile(self, *args):
+                return BytesIO(self.data)
+
+        header = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        for body, good in (
+            (b"3\r\nabc\r\n0\r\n\r\n", True),
+            (b"3;name=value\r\nabc\r\n0\r\nX-Check: yes\r\n\r\n", True),
+            (b"3\r\nabc\r\n0\r\n", False),
+            (b"3\r\nabc\r\n0\r\nX-Check: yes\r\n", False),
+            (b"3\r\nabc\n0\r\n\r\n", False),
+            (b"4\r\nabc", False),
+            (b"+3\r\nabc\r\n0\r\n\r\n", False),
+            (b"4\r\nabcd\r\n0\r\n\r\n", False),
+        ):
+            with self.subTest(body=body), HTTPResponse(Socket(header + body)) as res:
+                res.begin()
+                if good:
+                    self.assertEqual(transport.read_bounded(res, 3), b"abc")
+                else:
+                    with self.assertRaises(core.CollectionError):
+                        transport.read_bounded(res, 3)
+        for fields in (b"Content-Length: 3\r\n", b"Transfer-Encoding: chunked\r\n"):
+            with HTTPResponse(Socket(header[:-2] + fields + b"\r\n0\r\n\r\n")) as res:
+                res.begin()
+                with self.assertRaisesRegex(core.CollectionError, "invalid response framing"):
+                    transport.read_bounded(res, 3)
+
+    def test_url_worker_boundary(self):
+        prefix = "https://ek.ox0.uk/"
+        url = prefix + "a" * (publics.MAX_PUBLIC_URL_BYTES - len(prefix))
+        self.assertEqual(publics.public_url(url, "ek.ox0.uk"), url)
+        self.assertIsNone(publics.public_url(url + "a", "ek.ox0.uk"))
+        client = publics.FeedClient(self.p)
+        with patch.object(publics, "run_public_worker") as worker:
+            with self.assertRaises(core.CollectionError):
+                client.get(url + "a", "ek.ox0.uk", 10, "text/html")
+            worker.assert_not_called()
 
     def test_malformed_release_flags_never_cached(self):
         class API:
@@ -117,6 +160,7 @@ class TransportTest(unittest.TestCase):
             self.assertTrue(pub.live_matches(self.p, files))
 
     def test_retry_transport_and_rate_limit_share_budget(self):
+        self.p["collection"].update(max_retries=2, max_rate_wait_seconds=10)
         api = gh.GitHub(self.p)
         headers = Message()
         headers["Retry-After"] = str(self.p["collection"]["max_rate_wait_seconds"])

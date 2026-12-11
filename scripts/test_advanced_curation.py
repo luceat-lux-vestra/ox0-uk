@@ -28,8 +28,13 @@ class PublicationTest(unittest.TestCase):
     def setUp(self):
         self.p = ac.load()
         self.cfg = self.p["advanced"]["publications"]
+        self.cfg.update(max_feed_bytes=4096, max_page_bytes=4096,
+                        max_items_per_feed=10, max_sitemap_urls=10,
+                        max_title_chars=240, max_origin_seconds=120)
         self.source = next(row for row in self.cfg["sources"] if row["host"] == "ek.ox0.uk")
         self.blog = next(row for row in self.cfg["sources"] if row["host"] == "blog.ox0.uk")
+        self.source["date_authority"] = "page_or_feed_order"
+        self.blog["date_authority"] = "feed"
         self.url = "https://ek.ox0.uk/concepts/test"
         self.row = {"source": self.source["name"], "title": "Concurrency", "url": self.url,
                     "feed_date": PAST}
@@ -153,6 +158,17 @@ class PublicationTest(unittest.TestCase):
     def test_unknown_feed_structure_fails(self):
         with self.assertRaisesRegex(core.CollectionError, "unexpected RSS"):
             publications.parse_feed(b"<html/>", self.source, self.cfg, NOW)
+
+    def test_feed_structure_and_exact_byte_limit(self):
+        data = b"<rss><channel/></rss>"
+        self.cfg["max_feed_bytes"] = len(data)
+        self.assertEqual(publications.parse_feed(data, self.source, self.cfg, NOW), [])
+        with self.assertRaisesRegex(core.CollectionError, "invalid feed encoding or size"):
+            publications.parse_feed(data + b" ", self.source, self.cfg, NOW)
+        self.cfg["max_feed_bytes"] = 4096
+        for malformed in (b"<rss/>", b"<rss><channel/><channel/></rss>"):
+            with self.assertRaisesRegex(core.CollectionError, "unexpected RSS structure"):
+                publications.parse_feed(malformed, self.source, self.cfg, NOW)
 
     def test_empty_feed_is_not_parse_error(self):
         self.assertEqual(publications.parse_feed(b"<rss><channel/></rss>", self.source,
@@ -430,7 +446,10 @@ class ImpactTest(unittest.TestCase):
                                           NOW, self.cfg))
 
     def test_short_report_not_notable(self):
-        self.assertEqual(ranking.evidence_score("Bug report", {"min_body_chars": 20, "signals": {}}), (0, []))
+        cfg = {"min_body_chars": 20,
+               "signals": {"bug": {"pattern": "Bug report", "points": 2}}}
+        self.assertEqual(ranking.evidence_score("Bug report", cfg), (0, []))
+        self.assertEqual(ranking.evidence_score("Bug report" + " " * 10, cfg), (2, ["bug"]))
 
     def test_evidence_signals_not_raw_body(self):
         body = ("Steps to reproduce. Expected result. Actual result. Root cause. "

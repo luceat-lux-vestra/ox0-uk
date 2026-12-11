@@ -40,12 +40,18 @@ class LocaleTest(unittest.TestCase):
         self.p = ac.load()
         self.source = next(row for row in self.p["advanced"]["publications"]["sources"]
                            if row["host"] == "blog.ox0.uk")
+        self.source["locale_catalogue"]["max_entries"] = 2
         self.api = ManifestAPI(self.p, self.source)
         self.checked = []
 
     def metadata(self, api, repo, identity):
         self.checked.append((repo, identity))
         return {"fork": False, "archived": False, "default_branch": "main"}
+
+    def test_catalogue_listing_at_cap_rejected(self):
+        self.source["locale_catalogue"]["max_entries"] = 1
+        with self.assertRaisesRegex(core.CollectionError, "listing unavailable or capped"):
+            bl.collect_locales(self.api, self.p, self.source, self.metadata)
 
     def test_pinned_locale_projection(self):
         rows = bl.collect_locales(self.api, self.p, self.source, self.metadata)
@@ -89,7 +95,8 @@ class LocaleTest(unittest.TestCase):
                     bl.collect_locales(self.api, self.p, self.source, self.metadata)
 
     def test_publication_requires_locale_and_rss_intersection(self):
-        self.p["advanced"]["publications"]["max_items_per_feed"] = 3
+        self.p["advanced"]["publications"].update(max_items_per_feed=3, max_feed_bytes=4096,
+                                                  max_title_chars=240, max_origin_seconds=120)
         self.p["advanced"]["publications"]["sources"] = [self.source]
         expected_feed = "https://" + self.source["host"] + self.source["path"]
         class Feed:
