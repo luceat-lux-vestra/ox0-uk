@@ -1,6 +1,7 @@
 """Regression fixtures for final review findings, using no network."""
 from email.message import Message
 from http.client import IncompleteRead
+from io import BytesIO
 from urllib.error import HTTPError
 from hashlib import sha256
 from datetime import datetime, timezone
@@ -66,7 +67,7 @@ class TransportTest(unittest.TestCase):
         api = fc.GitHub(self.p)
         headers = Message()
         headers["Retry-After"] = str(self.p["collection"]["max_rate_wait_seconds"])
-        error = HTTPError(fc.API + "/test", 429, "rate limited", headers, None)
+        error = HTTPError(fc.API + "/test", 429, "rate limited", headers, BytesIO(b""))
         with patch.object(api.opener, "open", side_effect=[error, TimeoutError()]) as opened, \
              patch.object(fc.time, "sleep") as sleep, self.assertRaises(fc.CollectionError):
             api.get("/test")
@@ -86,19 +87,20 @@ class TransportTest(unittest.TestCase):
 class SourcePolicyTest(unittest.TestCase):
     def test_writing_locale_cannot_be_removed(self):
         p = ac.load()
-        writing = next(x for x in p["advanced"]["publications"]["sources"] if x["name"] == "Writing")
+        writing = next(x for x in p["advanced"]["publications"]["sources"] if x["host"] == "blog.ox0.uk")
         locale = writing.pop("locale_catalogue")
         with patch.object(fc, "policy_load", return_value=p), \
              self.assertRaisesRegex(fc.CollectionError, "requires public locale"):
             ac.load()
         writing["locale_catalogue"] = locale
-        p["advanced"]["publications"]["sources"][0]["locale_catalogue"] = locale
+        next(x for x in p["advanced"]["publications"]["sources"] if x["host"] != "blog.ox0.uk")["locale_catalogue"] = locale
         with patch.object(fc, "policy_load", return_value=p), \
              self.assertRaisesRegex(fc.CollectionError, "requires public locale"):
             ac.load()
 
     def test_selected_featured_rechecked_after_other_candidates(self):
         p = ac.load()
+        p["advanced"]["portfolio"]["slots"] = 2
         rows = [deepcopy(row) for row in p["projects"] if row["featured"]][:2]
         for row in rows:
             row.pop("marketplace_xml_id", None)
