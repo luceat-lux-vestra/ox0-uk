@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
-import sys
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -39,7 +38,7 @@ class BoundaryTest(unittest.TestCase):
 
     def test_github_decoder_normalizes_nested_json(self):
         api = fc.GitHub(self.p)
-        depth = sys.getrecursionlimit() + 100
+        depth = fc.MAX_JSON_DEPTH + 1
         raw = b"[" * depth + b"0" + b"]" * depth
         response = BytesIO(raw)
         response.headers = Message()
@@ -48,6 +47,34 @@ class BoundaryTest(unittest.TestCase):
              self.assertRaisesRegex(fc.CollectionError, "invalid GitHub JSON"):
             api.get("/test")
         self.assertEqual(fc.decode_json(b'{"valid":[1,2]}', "fixture"), {"valid": [1, 2]})
+
+    def test_json_depth_exact_boundary_and_predecoder_rejection(self):
+        for opening, closing in (("[", "]"), ('{"x":', "}")):
+            with self.subTest(opening=opening):
+                boundary = opening * fc.MAX_JSON_DEPTH + "0" + closing * fc.MAX_JSON_DEPTH
+                self.assertIsNotNone(fc.decode_json(boundary, "fixture"))
+                beyond = opening + boundary + closing
+                with patch.object(fc.json, "loads", side_effect=AssertionError("decoder must not run")) as decoder:
+                    with self.assertRaisesRegex(fc.CollectionError, "invalid fixture JSON"):
+                        fc.decode_json(beyond, "fixture")
+                    decoder.assert_not_called()
+
+    def test_json_depth_ignores_brackets_and_escaped_quotes_in_strings(self):
+        value = {"nested": ['[{' * 200 + '\\"' + '}]' * 200,
+                            "\\" * 3 + '"', "plain", "\u2603"]}
+        encoded = json.dumps(value, ensure_ascii=False)
+        self.assertEqual(fc.decode_json(encoded, "fixture"), value)
+        self.assertEqual(fc.decode_json(encoded.encode("utf-8-sig"), "fixture"), value)
+        self.assertEqual(fc.decode_json(encoded.encode("utf-8"), "fixture"), value)
+        for bad in (b"\xff", encoded.encode("utf-16"), encoded.encode("utf-32"),
+                    '{"x":[}', ']', '"unterminated', '["bad\\q"]'):
+            with self.subTest(bad_type=type(bad)), self.assertRaisesRegex(fc.CollectionError, "invalid fixture JSON"):
+                fc.decode_json(bad, "fixture")
+
+    def test_json_decoder_recursion_exception_is_normalized_independently(self):
+        with patch.object(fc.json, "loads", side_effect=RecursionError("private input")), \
+             self.assertRaisesRegex(fc.CollectionError, "^invalid fixture JSON$"):
+            fc.decode_json(b'{"valid":true}', "fixture")
 
     def test_utc_overflow_is_collection_error(self):
         for value in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
