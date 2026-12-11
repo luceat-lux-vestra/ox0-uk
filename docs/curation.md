@@ -10,9 +10,10 @@ is not active on production until the reviewed candidate is merged and deployed.
 `config/curation.json` is the reviewable public-facing editorial policy.
 Repository IDs and names are the verified GitHub identities, not hard-coded
 activity counts. Only explicitly eligible product families can be selected.
-The oxide-batch support repository contributes qualified proof to its parent,
-not an independent card; arkst is currently ineligible for Focus. New projects
-or changes in focus eligibility require a reviewed catalogue change.
+The current catalogue admits product activity only. Supporting evidence is
+excluded until a separately reviewed catalogue change; the generic support-family
+model remains covered by synthetic fixtures. Arkst is currently ineligible for
+Focus. New projects or eligibility changes require a reviewed catalogue change.
 
 For admitted repositories, the collector confirms ID, public
 visibility, fork/archive state and default branch before and after the
@@ -315,7 +316,10 @@ beyond the intended bound; manual dispatch and operator intervention remain
 necessary for urgent takedowns. Public history, third-party caches and old
 diagnostic logs cannot be recalled by this workflow. Cache state contains
 only previously public normalized fields; it must never contain secrets.
-The cache save service and actual Pages environment are external dependencies.
+Cache restore/save service failures are non-blocking: a successful fresh artifact
+can be published without remote observation persistence. Cache action warnings
+remain visible; a later run can reset or recover its compatible observation state.
+The actual Pages environment remains an external dependency.
 The new workflow, full browser layout, retention path and no-change behavior
 must be verified before final acceptance; unit fixtures alone do not prove
 the production schedule or deployment permissions.
