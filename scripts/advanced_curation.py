@@ -135,6 +135,9 @@ def load():
             sorted(set(market["download_thresholds"])) == market["download_thresholds"],
             "invalid Marketplace policy")
     sources = a["publications"]["sources"]
+    fc.need(all(isinstance(x, dict) and isinstance(x.get("name"), str) and
+                english_title(x["name"], a["publications"]["max_title_chars"]) == x["name"]
+                for x in sources), "invalid publication display name")
     fc.need(len({x["name"] for x in sources}) == len(sources) and
             len({x["host"] for x in sources}) == len(sources), "duplicate feed source")
     for source in sources:
