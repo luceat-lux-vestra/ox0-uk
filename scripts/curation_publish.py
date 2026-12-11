@@ -67,13 +67,13 @@ def load_state(p, state_path, now):
     try:
         fc.need(state_path.is_file() and not state_path.is_symlink() and
                 state_path.stat().st_size <= settings(p)["max_state_bytes"], "invalid cached state")
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state = fc.decode_json(state_path.read_text(encoding="utf-8"), "cached state")
         cp.keys(state, "snapshot files")
         fc.need(valid_manifest(state["files"]), "invalid cached file manifest")
         if cp.previous_selection(p, state["snapshot"], now) is None:
             return None
         return state
-    except (fc.CollectionError, ValueError, TypeError, KeyError, AttributeError, OSError):
+    except (fc.CollectionError, OSError) + fc.DATA_ERRORS:
         print("CURATION_STATE=discarded_invalid")
         return None
 
@@ -115,7 +115,7 @@ def revalidate_prior(p, api, client, state, now):
         if meta["fork"] or meta["archived"]:
             return False
         route = "pulls" if row["kind"] == "merged_pr" else "issues"
-        item = api.get("/repos/" + row["repo"] + "/" + route + "/" + str(row["number"]))
+        item = fc.get_object(api, "/repos/" + row["repo"] + "/" + route + "/" + str(row["number"]))
         title = ac.english_title(item.get("title"), p["advanced"]["impact"]["max_title_chars"])
         if (item.get("number") != row["number"] or
                 item.get("html_url", "").casefold() != row["url"].casefold() or
@@ -171,15 +171,13 @@ def refresh(p, api, client, now, target, state_path):
     try:
         snapshot = cp.build(p, api, client, now, target, state["snapshot"] if state else None,
                             isolate=True)
-    except (fc.CollectionError, ValueError, TypeError, KeyError, AttributeError, OSError,
-            ET.ParseError, SystemExit) as exc:
+    except (fc.CollectionError, OSError, ET.ParseError, SystemExit) + fc.DATA_ERRORS as exc:
         print("CURATION_REFRESH_ERROR=" + type(exc).__name__)
         retained = False
         if state is not None and not isinstance(exc, fc.VisibilityError):
             try:
                 retained = revalidate_prior(p, api, client, state, now)
-            except (fc.CollectionError, ValueError, TypeError, KeyError, AttributeError,
-                    OSError, ET.ParseError, SystemExit):
+            except (fc.CollectionError, OSError, ET.ParseError, SystemExit) + fc.DATA_ERRORS:
                 retained = False
         if retained:
             return {"mode": "retained", "deploy": False, "fresh": False, "files": state["files"]}
