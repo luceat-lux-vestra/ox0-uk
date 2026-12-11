@@ -85,6 +85,12 @@ class PaginationTest(unittest.TestCase):
         with self.assertRaisesRegex(fc.CollectionError, "search total changed"):
             Scripted([search_page(3, 1, 2), search_page(4, 3, 4)]).search("q")
 
+    def test_search_rejects_malformed_members(self):
+        for value in (None, [], "entry", 1, True):
+            with self.subTest(value=value), self.assertRaisesRegex(fc.CollectionError, "invalid search page"):
+                Scripted([{"total_count": 1, "incomplete_results": False,
+                           "items": [value]}]).search("q")
+
     def test_complete_file_pages(self):
         rows = [{"id": 1}, {"id": 2}, {"id": 3}]
         api = Scripted([rows[:2], rows[2:]])
