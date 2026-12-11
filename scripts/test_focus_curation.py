@@ -86,16 +86,22 @@ class PaginationTest(unittest.TestCase):
             Scripted([search_page(3, 1, 2), search_page(4, 3, 4)]).search("q")
 
     def test_complete_file_pages(self):
-        api = Scripted([[1, 2], [3]])
-        self.assertEqual(api.pages("/files", expected=3), [1, 2, 3])
+        rows = [{"id": 1}, {"id": 2}, {"id": 3}]
+        api = Scripted([rows[:2], rows[2:]])
+        self.assertEqual(api.pages("/files", expected=3), rows)
+
+    def test_malformed_list_entry_fails_at_transport_boundary(self):
+        for value in (None, [], 1, "entry"):
+            with self.subTest(value=value), self.assertRaisesRegex(fc.CollectionError, "invalid list page"):
+                Scripted([[value]]).pages("/files")
 
     def test_incomplete_file_pages_fail(self):
         with self.assertRaisesRegex(fc.CollectionError, "incomplete list"):
-            Scripted([[1]]).pages("/files", expected=2)
+            Scripted([[{"id": 1}]]).pages("/files", expected=2)
 
     def test_unknown_list_end_fails_closed_at_cap(self):
         with self.assertRaisesRegex(fc.CollectionError, "pagination cap"):
-            Scripted([[1, 2], [3, 4]]).pages("/releases")
+            Scripted([[{"id": 1}, {"id": 2}], [{"id": 3}, {"id": 4}]]).pages("/releases")
 
 
 class PolicyTest(unittest.TestCase):
