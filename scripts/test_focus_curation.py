@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import focus_curation as fc
 
@@ -118,6 +119,27 @@ class PolicyTest(unittest.TestCase):
         # Re-admission of supporting evidence requires a deliberate policy review.
         p = fc.policy_load()
         self.assertTrue(all(row["role"] == "product" for row in p["projects"] if row["focus"]))
+
+    def test_previous_cli_requires_exact_integer_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = Path(tmp) / "previous.json"
+            argv = ["focus_curation.py", "--previous", str(previous)]
+            p = fixture_policy()
+            for version in (True, 1.0, "1", None):
+                previous.write_text(json.dumps({"schema": version, "selection": {}}), encoding="utf-8")
+                with self.subTest(version=version), patch("sys.argv", argv), \
+                     patch.object(fc, "policy_load", return_value=p), \
+                     patch.object(fc, "collect") as collect, \
+                     self.assertRaisesRegex(SystemExit, "prior snapshot schema mismatch"):
+                    fc.main()
+                collect.assert_not_called()
+            for prior in ({"schema": 1, "selection": {}}, {}):
+                previous.write_text(json.dumps(prior), encoding="utf-8")
+                with self.subTest(prior=prior), patch("sys.argv", argv), \
+                     patch.object(fc, "policy_load", return_value=p), \
+                     patch.object(fc, "collect", side_effect=fc.CollectionError("collection reached")), \
+                     self.assertRaisesRegex(SystemExit, "collection reached"):
+                    fc.main()
 
     def test_duplicate_identity_rejected(self):
         p = fixture_policy()
@@ -251,7 +273,9 @@ class CollectorTest(unittest.TestCase):
 
     def test_archived_excluded(self):
         self.api.archived = True
-        self.assertEqual(fc.collect(self.api, self.p, NOW), (set(), [], {}))
+        eligible, events, coverage = fc.collect(self.api, self.p, NOW)
+        self.assertEqual((eligible, events), (set(), []))
+        self.assertEqual(coverage, {"101": {"eligible": False, "default_branch": "main"}})
         self.assertEqual(self.api.meta_count, 2)
 
     def test_wrong_pr_author_rejected(self):
