@@ -93,13 +93,13 @@ def revalidate_prior(p, api, client, state, now):
     if expected != state["files"] or not live_matches(p, state["files"]):
         return False
     sections = snapshot["sections"]
-    # A Focus aggregate may include a supporting repository; check every
-    # enabled family member, not just the selected card's repository.
+    # Share the same selection boundary with fresh collection: all enabled
+    # Focus family members and Featured selections, not only overlapping cards.
     families = set(snapshot["selection"]["selected"])
-    for row in p["projects"]:
-        if row["focus"] and row["family"] in families:
-            if not fc.metadata(api, p, row)[0]:
-                return False
+    try:
+        cp.recheck_projects(api, p, families, sections["featured"])
+    except cp.SECTION_ERRORS:
+        return False
     if sections["featured"]:
         current = cp.featured_cards(p, ac.collect_featured(api, p, now, families, client))
         if any(row not in current for row in sections["featured"]):
@@ -141,6 +141,13 @@ def revalidate_prior(p, api, client, state, now):
         final = ac.repo_meta(api, row["repo"], meta["id"])
         if final["fork"] or final["archived"]:
             return False
+    # Other collectors may observe a newer repository state. Recheck the
+    # entire retained project selection after all source reads, before the
+    # last deployed-byte check. Unknown eligibility never permits retention.
+    try:
+        cp.recheck_projects(api, p, families, sections["featured"])
+    except cp.SECTION_ERRORS:
+        return False
     return live_matches(p, state["files"])
 
 
