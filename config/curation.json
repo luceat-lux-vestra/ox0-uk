@@ -52,14 +52,6 @@
       "description": "Restartable batch processing for Rust."
     },
     {
-      "id": 1352442251,
-      "name": "oxide-batch-workloads",
-      "family": 1315088383,
-      "role": "support",
-      "focus": true,
-      "featured": false
-    },
-    {
       "id": 1198454552,
       "name": "MarkFlow",
       "family": 1198454552,
