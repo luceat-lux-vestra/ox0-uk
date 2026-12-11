@@ -22,6 +22,7 @@ REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.ASCII)
 FORBIDDEN = ("npm.ox0.uk", "stats.ox0.uk", "syncthing.ox0.uk")
 CLOSING = r"(?im)^ {0,3}(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)[ \t]+"
 FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
+CONTAINER_FENCE = re.compile(r"^[ \t]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+|>[ \t]*)*[ \t]*(?:\x60{3,}|~{3,})")
 
 
 def closing_prose(body):
@@ -38,6 +39,11 @@ def closing_prose(body):
         if not comment and match:
             fence = match[1]
             continue
+        # Without a GFM block parser we cannot prove the scope of a fence
+        # opened in a list, block quote or deeply indented container. Abstain
+        # from inferred closing evidence for that body rather than guess.
+        if not comment and CONTAINER_FENCE.match(line):
+            return ""
         pos, parts = 0, []
         while pos < len(line):
             if comment:
@@ -251,21 +257,33 @@ def collect_featured(api, p, now, focus=(), marketplace_client=None):
 
 
 class PageMeta(HTMLParser):
+    # Treat scripting-enabled noscript and other text-only elements as
+    # opaque, including fake nested tags in their literal text.
+    CDATA_CONTENT_ELEMENTS = HTMLParser.CDATA_CONTENT_ELEMENTS + (
+        "noscript", "title", "textarea", "xmp", "iframe", "noembed", "noframes")
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.langs, self.canonicals, self.published, self.og_urls = [], [], [], []
         self.ambiguous = False
         self.template_depth = 0
+        self.plaintext = False
 
     def handle_endtag(self, tag):
         if tag == "template" and self.template_depth:
             self.template_depth -= 1
 
     def handle_startendtag(self, tag, attrs):
-        # HTML template is non-void: a trailing slash does not close it.
+        # HTML non-void elements are not closed by a trailing slash.
         self.handle_starttag(tag, attrs)
+        if tag in self.CDATA_CONTENT_ELEMENTS:
+            self.set_cdata_mode(tag)
 
     def handle_starttag(self, tag, attrs):
+        if tag == "plaintext":
+            self.plaintext = True
+        if self.plaintext:
+            return
         if tag == "template":
             self.template_depth += 1
         if self.template_depth:
