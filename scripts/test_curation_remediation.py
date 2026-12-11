@@ -2,7 +2,9 @@
 from email.message import Message
 from datetime import datetime, timezone
 import unittest
+from unittest.mock import patch
 import json
+from test_curation_review import response
 
 import advanced_curation as ac
 import focus_curation as fc
@@ -11,7 +13,8 @@ import marketplace as mp
 
 class RateLimitTest(unittest.TestCase):
     def setUp(self):
-        self.limits = fc.policy_load()["collection"]
+        self.limits = dict(fc.policy_load()["collection"], max_rate_wait_seconds=120,
+                           secondary_backoff_seconds=60)
 
     def error(self, status, **values):
         headers = Message()
@@ -131,17 +134,21 @@ class MarketplaceTest(unittest.TestCase):
     def test_public_plugin_and_updates_identity(self):
         calls = []
         updates = f'https://plugins.jetbrains.com/api/plugins/123/updates?channel=&size={self.cfg["updates_page_size"]}'
-        class Client:
-            def get(self, url, host, limit, accept):
-                calls.append(url)
-                if url == "https://plugins.jetbrains.com/api/plugins/intellij/com.example.plugin":
-                    data = MarketplaceTest.META
-                elif url == updates:
-                    data = [MarketplaceTest.UPDATE]
-                else:
-                    raise AssertionError("unexpected Marketplace endpoint")
-                return json.dumps(data).encode()
-        result = mp.collect_marketplace(Client(), self.policy, self.ID, 123, self.NOW)
+        client = ac.FeedClient(self.policy)
+
+        def open_response(request, **kwargs):
+            url = request.full_url
+            calls.append(url)
+            if url == "https://plugins.jetbrains.com/api/plugins/intellij/com.example.plugin":
+                data = self.META
+            elif url == updates:
+                data = [self.UPDATE]
+            else:
+                raise AssertionError("unexpected Marketplace endpoint")
+            return response(data=json.dumps(data).encode("utf-8"), url=url)
+
+        with patch.object(client.opener, "open", side_effect=open_response):
+            result = mp.collect_marketplace(client, self.policy, self.ID, 123, self.NOW)
         self.assertEqual(result["version"], "1.2.3")
         self.assertEqual(result["downloads"], 278)
         self.assertEqual(len(calls), 3)
