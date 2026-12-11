@@ -1,6 +1,7 @@
 """Locale catalogue tests: public metadata is not publication authorization."""
 import base64
 import json
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -54,7 +55,10 @@ class LocaleTest(unittest.TestCase):
 
     def test_malformed_manifest_is_collection_failure(self):
         original = self.api.get
+        depth = sys.getrecursionlimit() + 100
+        nested = b'{"variants":[{"slug":"english","locale":"en"}],"unused":' + b"[" * depth + b"0" + b"]" * depth + b"}"
         for payload in ("%%%", base64.b64encode(b"\xff").decode(),
+                        base64.b64encode(nested).decode(),
                         base64.b64encode(b"{broken").decode(),
                         base64.b64encode(b"[]").decode(),
                         base64.b64encode(b'{"variants":[null]}').decode()):
