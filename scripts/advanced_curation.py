@@ -463,6 +463,13 @@ def recent_outcome(at, now, cfg):
     return now - timedelta(days=cfg["recent_fix_days"]) <= at <= now
 
 
+def closure_repository(data, repo):
+    if (not isinstance(data, dict) or not isinstance(data.get("nameWithOwner"), str) or
+            data["nameWithOwner"].casefold() != repo.casefold() or
+            data.get("isPrivate") is not False or data.get("visibility") != "PUBLIC"):
+        raise fc.VisibilityError("closure repository identity or visibility not confirmed")
+
+
 def verified_fix(api, repo, issue, now, cfg):
     if issue.get("state") != "closed" or issue.get("state_reason") != "completed":
         return None
@@ -470,44 +477,56 @@ def verified_fix(api, repo, issue, now, cfg):
     if not recent_outcome(closed, now, cfg):
         return None
     number = issue["number"]
-    root = "/repos/" + repo
-    timeline = api.pages(root + "/issues/" + str(number) + "/timeline")
-    # GitHub's closed event commit_id identifies the commit that closed the
-    # issue via closing syntax. Require the current closure, not an old
-    # close/reopen cycle. A cross-reference or PR body alone is not proof.
-    closures = [event for event in timeline if event.get("event") == "closed" and
-                event.get("created_at") and fc.utc(event["created_at"]) == closed]
-    if len(closures) != 1:
+    created = fc.utc(issue["created_at"])
+    base = "https://github.com/" + repo
+    data = api.issue_closure(repo, number)
+    closure_repository(data, repo)
+    current = data.get("issue")
+    fc.need(isinstance(current, dict) and type(current.get("number")) is int and
+            current["number"] == number and current.get("url") == base + "/issues/" + str(number) and
+            fc.utc(current.get("createdAt")) == created, "closure issue identity mismatch")
+    fc.need(current.get("state") == "CLOSED" and current.get("stateReason") == "COMPLETED" and
+            fc.utc(current.get("closedAt")) == closed, "issue closure changed during collection")
+    connection = current.get("timelineItems")
+    fc.need(isinstance(connection, dict), "invalid closure timeline")
+    events = connection.get("nodes")
+    fc.need(isinstance(events, list) and len(events) <= 1 and
+            all(isinstance(event, dict) for event in events), "invalid closure event response")
+    if not events:
         return None
-    sha = closures[0].get("commit_id")
-    if not isinstance(sha, str) or not COMMIT_SHA.fullmatch(sha):
+    # The most recent close/reopen event must be the current closure. GitHub's
+    # event timestamp can follow closedAt (observed one second in live data).
+    event = events[0]
+    fc.need(event.get("__typename") == "ClosedEvent" and
+            closed <= fc.utc(event.get("createdAt")) <= now, "current closure event not confirmed")
+    closer = event.get("closer")
+    if closer is None:
         return None
-    if closures[0].get("commit_url") != fc.API + root + "/commits/" + sha:
+    fc.need(isinstance(closer, dict) and isinstance(closer.get("__typename"), str),
+            "invalid closure identity")
+    if closer["__typename"] != "PullRequest":
+        # A commit/project closure does not directly identify a merged PR.
         return None
-    fixes = {}
-    for event in timeline:
-        if event.get("event") != "cross-referenced":
-            continue
-        source = (event.get("source") or {}).get("issue") or {}
-        if (source.get("repository_url") or "").casefold() != (fc.API + root).casefold():
-            continue
-        pr_num = source.get("number")
-        if not fc.positive(pr_num) or not source.get("pull_request") or pr_num in fixes:
-            continue
-        pr = fc.get_object(api, root + "/pulls/" + str(pr_num))
-        fc.need(pr.get("number") == pr_num and
-                (pr.get("base", {}).get("repo", {}).get("full_name") or "").casefold() ==
-                repo.casefold(), "upstream PR identity mismatch")
-        if pr.get("merged") is not True or not pr.get("merged_at"):
-            continue
-        merged = fc.utc(pr["merged_at"])
-        # Require the same repository's merged PR to identify the exact
-        # closing commit. Rebase/other ambiguous closure evidence abstains.
-        if (pr.get("merge_commit_sha") == sha and recent_outcome(merged, now, cfg) and
-                fc.utc(issue.get("created_at")) <= merged <= closed):
-            fixes[pr_num] = {"fix_url": "https://github.com/" + repo + "/pull/" + str(pr_num),
-                             "merged": merged.isoformat()}
-    return next(iter(fixes.values())) if len(fixes) == 1 else None
+    pr_repo = closer.get("repository")
+    fc.need(isinstance(pr_repo, dict) and isinstance(pr_repo.get("nameWithOwner"), str),
+            "invalid closure PR repository")
+    if pr_repo["nameWithOwner"].casefold() != repo.casefold():
+        return None
+    closure_repository(pr_repo, repo)
+    pr_num = closer.get("number")
+    fc.need(fc.positive(pr_num) and closer.get("url") == base + "/pull/" + str(pr_num) and
+            type(closer.get("merged")) is bool, "closure PR identity mismatch")
+    if not closer["merged"]:
+        return None
+    merged = fc.utc(closer.get("mergedAt"))
+    commit = closer.get("mergeCommit")
+    if commit is None:
+        return None
+    fc.need(isinstance(commit, dict) and isinstance(commit.get("oid"), str) and
+            COMMIT_SHA.fullmatch(commit["oid"]), "invalid closure merge commit")
+    if not (created <= merged <= closed and recent_outcome(merged, now, cfg)):
+        return None
+    return {"fix_url": base + "/pull/" + str(pr_num), "merged": merged.isoformat()}
 
 
 def impact_rank(rows, cfg):
