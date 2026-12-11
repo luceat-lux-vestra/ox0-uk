@@ -158,7 +158,13 @@ were fetched successfully in the first live diagnostic; the revised admission
 policy and final results still require revalidation after the contract adapter change.
 
 Notable searches owner-authored public external issues and PRs (complete
-API-reported pagination or failure). Public repo identity/visibility, fork and
+API-reported pagination or failure). An over-cap historical query is recursively
+split using disjoint UTC creation-date ranges, including open-ended extremes.
+Parent totals must agree with complete child totals; duplicate IDs and records
+outside the partition fail closed. The configured 32 logical search-query budget
+per issue/PR kind bounds partition work (each query retains its own page limit).
+A single-day bucket exceeding capacity or index inconsistency disables Notable
+rather than silently truncating the ranking. This is not an API index snapshot. Public repo identity/visibility, fork and
 archive flags are checked before details and again before output; advanced
 metadata uses the same site-scoped read-only or public-read credential as the
 collector rather than a separate anonymous IP quota. Only explicitly public
