@@ -349,7 +349,15 @@ PR-file pagination uses a dedicated configured budget covering the 3,000-file li
 
 External JSON from GitHub, Blog and Marketplace, and restored observation state
 uses a shared decoder that rejects malformed and excessively nested JSON as a
-collection error. Object reads and search/list members are shape-checked before
+collection error. The input format accepts UTF-8 (an optional UTF-8 BOM on
+byte responses) and at most 64 nested object/array containers, counting the
+root container as one. The source schemas are shallow; this fixed safety
+limit leaves substantial schema-evolution headroom and is independent of the
+Python runtime recursion limit. A linear string-aware scan enforces the bound
+before parsing, including unused fields; the standard decoder still owns JSON
+syntax validation. Decoder recursion failures remain normalized independently.
+Non-UTF-8 wire encodings are deliberately not supported. Object reads and
+search/list members are shape-checked before
 field access. Expected external-data processing failures (value/type/key/
 attribute/overflow/recursion errors and XML parse errors) are confined to the
 section collecting and projecting that data; strict preview raises the original
