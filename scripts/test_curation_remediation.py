@@ -3,7 +3,6 @@ from email.message import Message
 from datetime import datetime, timezone
 import unittest
 import json
-import sys
 
 import advanced_curation as ac
 import focus_curation as fc
@@ -114,11 +113,11 @@ class MarketplaceTest(unittest.TestCase):
             def get(self, *args):
                 return self.raw
         client = Client()
-        depth = sys.getrecursionlimit() + 100
+        depth = fc.MAX_JSON_DEPTH + 1
         nested = b'{"unused":' + b"[" * depth + b"0" + b"]" * depth + b"}"
         for raw in (b"\xff", b"{broken", nested):
             client.raw = raw
-            with self.subTest(raw=raw), self.assertRaisesRegex(fc.CollectionError, "invalid Marketplace JSON"):
+            with self.subTest(payload_length=len(raw)), self.assertRaisesRegex(fc.CollectionError, "invalid Marketplace JSON"):
                 mp.read_json(client, "https://plugins.jetbrains.com/api/plugins/123", self.cfg)
 
     def test_update_query_boundary(self):
