@@ -14,15 +14,29 @@ from urllib.request import Request, build_opener
 import xml.etree.ElementTree as ET
 
 import focus_curation as fc
+import validate_site as vs
 from blog_locale import collect_locales
 from marketplace import collect_marketplace, update_url_allowed
 
 
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.ASCII)
-FORBIDDEN = ("npm.ox0.uk", "stats.ox0.uk", "syncthing.ox0.uk")
 CLOSING = r"(?im)^ {0,3}(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)[ \t]+"
 FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
-CONTAINER_FENCE = re.compile(r"^[ \t]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+|>[ \t]*)*[ \t]*(?:\x60{3,}|~{3,})")
+CONTAINER_PREFIX = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t])|>")
+INDENT = re.compile(r"[ \t]*")
+
+
+def container_fence(line):
+    """Consume each prefix and whitespace run once; no regex backtracking."""
+    pos = 0
+    while True:
+        pos = INDENT.match(line, pos).end()
+        if line.startswith(("`" * 3, "~~~"), pos):
+            return True
+        marker = CONTAINER_PREFIX.match(line, pos)
+        if marker is None:
+            return False
+        pos = marker.end()
 
 
 def closing_prose(body):
@@ -42,7 +56,7 @@ def closing_prose(body):
         # Without a GFM block parser we cannot prove the scope of a fence
         # opened in a list, block quote or deeply indented container. Abstain
         # from inferred closing evidence for that body rather than guess.
-        if not comment and CONTAINER_FENCE.match(line):
+        if not comment and container_fence(line):
             return ""
         pos, parts = 0, []
         while pos < len(line):
@@ -68,7 +82,7 @@ def english_title(value, limit):
     if not isinstance(value, str):
         return None
     title = " ".join(value.split())
-    if not title or len(title) > limit or any(x in title.casefold() for x in FORBIDDEN):
+    if not title or len(title) > limit or not vs.public_text_allowed(title):
         return None
     if any(unicodedata.category(c) in {"Cc", "Cf"} or c in "<>" for c in title):
         return None
@@ -86,6 +100,7 @@ def public_url(value, host, *, root=False):
         path = unquote(u.path, errors="strict")
         valid = (u.scheme == "https" and u.netloc == host and
                  not u.query and not u.fragment and u.path.startswith("/") and
+                 vs.public_text_allowed(value) and vs.public_text_allowed(path) and
                  (root or u.path != "/") and "%" not in path and
                  not any(c in path for c in "\\<>\r\n\t?#") and
                  not any(part in {".", ".."} for part in path.split("/")) and
@@ -225,7 +240,7 @@ def collect_featured(api, p, now, focus=(), marketplace_client=None):
         # README presence is an explicit documentation signal, not a quality assessment.
         # GitHub readme 404 is not distinguishable from a transport/permission failure
         # in the shared transport; do not convert it into a zero-quality metric.
-        readme = api.get("/repos/" + repo + "/readme")
+        readme = fc.get_object(api, "/repos/" + repo + "/readme")
         fc.need(isinstance(readme, dict) and fc.positive(readme.get("size")),
                 "documentation evidence unavailable")
         releases = api.pages("/repos/" + repo + "/releases")
@@ -517,7 +532,7 @@ def verified_fix(api, repo, issue, now, cfg):
         pr_num = source.get("number")
         if not fc.positive(pr_num) or not source.get("pull_request") or pr_num in fixes:
             continue
-        pr = api.get(root + "/pulls/" + str(pr_num))
+        pr = fc.get_object(api, root + "/pulls/" + str(pr_num))
         fc.need(pr.get("number") == pr_num and
                 (pr.get("base", {}).get("repo", {}).get("full_name") or "").casefold() ==
                 repo.casefold(), "upstream PR identity mismatch")
@@ -592,7 +607,7 @@ def collect_impact(api, p, now):
             if meta["fork"] or meta["archived"]:
                 continue
             route = "pulls" if kind == "pr" else "issues"
-            raw = api.get("/repos/" + repo + "/" + route + "/" + str(number))
+            raw = fc.get_object(api, "/repos/" + repo + "/" + route + "/" + str(number))
             fc.need(raw.get("number") == number and (raw.get("user") or {}).get("login") == owner and
                     (raw.get("html_url") or "").casefold() ==
                     ("https://github.com/" + repo + ("/pull/" if kind == "pr" else "/issues/") +
