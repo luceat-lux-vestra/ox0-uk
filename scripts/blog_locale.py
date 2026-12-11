@@ -33,10 +33,15 @@ def collect_locales(api, policy, source, repo_meta):
                       quote(name, safe="") + "/" + c["manifest"], ref=sha)
         fc.need(obj.get("encoding") == "base64" and isinstance(obj.get("content"), str),
                 "Blog manifest unavailable")
-        manifest = json.loads(base64.b64decode("".join(obj["content"].split()), validate=True))
+        try:
+            manifest = json.loads(base64.b64decode("".join(obj["content"].split()), validate=True))
+        except (ValueError, UnicodeError):
+            raise fc.CollectionError("invalid Blog manifest encoding or JSON") from None
+        fc.need(isinstance(manifest, dict), "invalid Blog manifest object")
         variants = manifest.get("variants")
         fc.need(isinstance(variants, list) and variants, "missing Blog locale variants")
         for variant in variants:
+            fc.need(isinstance(variant, dict), "invalid Blog locale variant")
             slug, locale = variant.get("slug"), variant.get("locale")
             fc.need(isinstance(slug, str) and fc.SLUG.fullmatch(slug) and
                     slug not in {".", ".."} and isinstance(locale, str) and locale,
