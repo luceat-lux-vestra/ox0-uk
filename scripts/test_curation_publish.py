@@ -76,6 +76,32 @@ class PublicationTest(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertEqual(self.state.read_bytes(), old)
 
+    def test_destination_conflict_never_falls_back_or_advances_state(self):
+        for source_failure in (False, True):
+            with self.subTest(source_failure=source_failure):
+                target = self.root / ("collision-" + str(source_failure))
+                real_commit = cp.commit_directory
+
+                def collide(source, destination):
+                    destination.mkdir()
+                    return real_commit(source, destination)
+
+                with patch.object(cp, "collect", return_value=(self.s, {})), \
+                     patch.object(cp, "commit_directory", side_effect=collide), \
+                     patch.object(pub, "live_matches") as live:
+                    if source_failure:
+                        with patch.object(cp, "build", side_effect=fc.CollectionError("temporary")), \
+                             self.assertRaises(cp.PreviewCommitError):
+                            pub.refresh(self.p, None, None, NOW, target, self.state)
+                    else:
+                        with patch.object(pub, "safe_shell") as shell, self.assertRaises(cp.PreviewCommitError):
+                            pub.refresh(self.p, None, None, NOW, target, self.state)
+                        shell.assert_not_called()
+                    live.assert_not_called()
+                self.assertEqual(list(target.iterdir()), [])
+                self.assertEqual(list(self.root.glob(".curation-*")), [])
+                self.assertFalse(self.state.exists())
+
     def test_visibility_failure_cannot_retain(self):
         self.fresh(False)
         target = self.root / "second"
