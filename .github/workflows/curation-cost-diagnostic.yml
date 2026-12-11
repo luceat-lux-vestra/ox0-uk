@@ -1,0 +1,141 @@
+name: Isolated curation cost diagnostic
+
+on:
+  push:
+    branches: [diagnostic/curation-cost-de4a729]
+
+permissions: {}
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/diagnostic/curation-cost-de4a729'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Confirm exact candidate with diagnostic-only delta
+        shell: bash
+        run: |
+          test "$(git show -s --format=%P HEAD)" = de4a72972161ea1004270dc18c61d0953004c1e1
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = .github/workflows/curation-cost-diagnostic.yml
+      - name: Measure strict production collectors
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: scripts
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from collections import defaultdict
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from time import monotonic
+          import functools
+          import json
+          import os
+          import re
+          from urllib.parse import urlsplit
+          import advanced_curation as ac
+          import curation_preview as cp
+          import curation_publish as publish
+          import github_source as gh
+          import public_source as publics
+
+          p = ac.load()
+          api = gh.GitHub(p, os.environ["GITHUB_TOKEN"])
+          client = publics.FeedClient(p)
+          phase = "build"
+          costs = defaultdict(lambda: {"logical_requests": 0, "http_attempts": 0,
+                                      "failed_requests": 0, "seconds": 0.0})
+          timings = {}
+
+          def category(path):
+              if path == "/graphql":
+                  return "graphql"
+              if path == "/search/issues":
+                  return "issue_search"
+              if re.fullmatch(r"/repos/[^/]+/[^/]+/pulls/\d+/files", path):
+                  return "pr_files"
+              if re.fullmatch(r"/repos/[^/]+/[^/]+/pulls/\d+", path):
+                  return "pr_detail"
+              if re.fullmatch(r"/repos/[^/]+/[^/]+/issues/\d+(/.*)?", path):
+                  return "issue_detail_or_history"
+              if re.fullmatch(r"/repos/[^/]+/[^/]+/releases", path):
+                  return "release_list"
+              if re.fullmatch(r"/repos/[^/]+/[^/]+", path):
+                  return "repo_metadata"
+              return "other_api"
+
+          class MeteredOpener:
+              def __init__(self, original, github):
+                  self.original = original
+                  self.github = github
+
+              def open(self, request, *args, **kwargs):
+                  parsed = urlsplit(request.full_url)
+                  kind = category(parsed.path) if self.github else "public_web"
+                  costs[(phase, kind)]["http_attempts"] += 1
+                  return self.original.open(request, *args, **kwargs)
+
+          api.opener = MeteredOpener(api.opener, True)
+          client.opener = MeteredOpener(client.opener, False)
+
+          def measure_request(original, classify):
+              @functools.wraps(original)
+              def wrapped(*args, **kwargs):
+                  row = costs[(phase, classify(*args, **kwargs))]
+                  row["logical_requests"] += 1
+                  start = monotonic()
+                  try:
+                      return original(*args, **kwargs)
+                  except Exception:
+                      row["failed_requests"] += 1
+                      raise
+                  finally:
+                      row["seconds"] += monotonic() - start
+              return wrapped
+
+          api._request = measure_request(api._request, lambda url, path, *args, **kwargs: category(path))
+          client.get = measure_request(client.get, lambda *args, **kwargs: "public_web")
+
+          def meter_phase(module, attr, label):
+              original = getattr(module, attr)
+              @functools.wraps(original)
+              def wrapped(*args, **kwargs):
+                  global phase
+                  previous, phase = phase, label
+                  start = monotonic()
+                  try:
+                      return original(*args, **kwargs)
+                  finally:
+                      timings[label] = timings.get(label, 0.0) + monotonic() - start
+                      phase = previous
+              setattr(module, attr, wrapped)
+
+          meter_phase(cp.fc, "collect", "focus")
+          meter_phase(cp.portfolio, "collect_featured", "featured")
+          meter_phase(cp.publications, "collect_latest", "latest")
+          meter_phase(cp.contributions, "collect_impact", "notable")
+          meter_phase(cp, "recheck_projects", "final_eligibility")
+          target = Path(os.environ["RUNNER_TEMP"]) / "cost-preview"
+          start = monotonic()
+          try:
+              snapshot = cp.build(p, api, client, datetime.now(timezone.utc), target)
+              publish.validate_public(target / "public")
+              print("CURATION_CARD_COUNTS=" + json.dumps({k: len(v) for k, v in snapshot["sections"].items()}, sort_keys=True))
+              print("CURATION_MANIFEST=" + json.dumps(publish.manifest(target / "public"), sort_keys=True))
+              print("CURATION_COST=PASS")
+          finally:
+              print("CURATION_COST_METRICS=" + json.dumps({
+                  "total_seconds": round(monotonic() - start, 3),
+                  "phase_seconds": {k: round(v, 3) for k, v in sorted(timings.items())},
+                  "requests": [{"phase": key[0], "category": key[1],
+                                **{**value, "seconds": round(value["seconds"], 3)}}
+                               for key, value in sorted(costs.items())]
+              }, sort_keys=True))
+          PY
