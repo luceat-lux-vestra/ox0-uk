@@ -176,9 +176,11 @@ this is a reproducibility/evidence heuristic rather than a verified impact
 measurement. One recent verified outcome plus up to three evidence-rich
 reports are selected, at most one per upstream repository. Verified outcome:
 authored merged PR or closed/completed report with same-repo timeline
-cross-reference, actual merged PR and explicit closing keyword in PR prose,
-with coherent dates. Closed status, generic mentions and fenced code alone
-are not sufficient. Distinct labels prevent claiming another author's PR.
+cross-reference and a unique current GitHub closed event whose closing commit
+SHA and repository URL match the same-repository merged PR, with coherent
+dates. A PR body, generic mentions or manually closed status alone are not
+sufficient. Unconfirmed or ambiguous closure can still qualify as a technical
+report on independent evidence. No Markdown syntax inference is used. Distinct labels prevent claiming another author's PR.
 No raw issue body, patch, private content or unverified impact claim is emitted.
 Comment/review-only contributions are not admitted by this initial policy.
 
@@ -343,7 +345,7 @@ the production schedule or deployment permissions.
 
 ## Final review hardening
 
-PR-file pagination uses a dedicated configured budget covering the 3,000-file limit. All retry delays share the same per-request budget. Bounded HTTP reads reject truncated fixed-length bodies; incomplete chunked responses reach the collection fallback or failed live verification. Writing requires its locale catalogue, ambiguous page evidence attributes are rejected, fenced examples (including unclosed fences) cannot establish upstream fixes, and selected Featured repository eligibility is rechecked after collection. Retention requires both live-byte comparisons. These are independently exercised by offline regression tests; external source compatibility requires live revalidation.
+PR-file pagination uses a dedicated configured budget covering the 3,000-file limit. All retry delays share the same per-request budget. Bounded HTTP reads reject truncated fixed-length bodies; incomplete chunked responses reach the collection fallback or failed live verification. Writing requires its locale catalogue, ambiguous page evidence attributes are rejected, PR text cannot establish upstream fixes, and selected Featured repository eligibility is rechecked after collection. Retention requires both live-byte comparisons. These are independently exercised by offline regression tests; external source compatibility requires live revalidation.
 
 ### Input and section completion contract
 
@@ -367,16 +369,19 @@ operations-host prohibition on decoded URLs and display text. Invalid Focus
 projection clears selection before Featured ranking. Final project identity
 revalidation remains fail-closed; arbitrary internal assertions and resource
 exhaustion are not treated as expected source failures. Degraded publication
-still fails the workflow and does not advance observation state. Nested fence
-prefix scanning consumes input monotonically, without ambiguous whitespace
-backtracking. Final combined artifact validation remains mandatory. Publication source names
+still fails the workflow and does not advance observation state. Final combined
+artifact validation remains mandatory. Publication source names
 are safe configurable display labels; title normalization and icons follow
 the validated source origin rather than the label. The retention path uses
-the same selected-project eligibility check as fresh collection both before
-and after all other source collectors. A contradiction or unknown eligibility
-at the final check prevents retention, including a Focus-only family member
-or a Featured-only selection; the safe-shell fallback remains unchanged.
+the same selected-project eligibility check both before and after all other
+source collectors. Fresh Focus collection records each member's eligibility
+and default branch, including excluded support rows, and the final gate
+requires the same observation for selected families. A support row that remains
+ineligible can pass fresh collection. Retention has no persisted per-member
+eligibility baseline, so conservatively requires all selected-family members
+to remain eligible; a contradiction or unknown eligibility prevents retention.
+The safe-shell fallback remains unchanged.
 
 ### Additional review hardening
 
-A valid bounded Marketplace response with no eligible stable update supplies no Marketplace maturity evidence; GitHub release evidence remains independent. Malformed eligibility, identity and transport errors still fail closed. Closing-prose scanning preserves comment/fence/same-line code-span order and ignores tab-indented code. Equal-length inline backtick runs are masked without creating a new line-start keyword. Potential multiline or unmatched inline spans, escaped ambiguous openers, malformed backtick fence info, raw HTML markup outside recognized comments/code, and ambiguous nested/container fences conservatively disqualify inferred closing evidence for the body rather than attempting a full GFM parser. This deliberately favors false negatives over unproven fix claims; upstream fix merge dates must satisfy the same recency window as authored merged PRs. Template and text-only element contents (including scripting-enabled noscript) are not document metadata. UTC overflow, insufficient search budgets and identity mismatches fail through the appropriate collection/visibility gates; HTTP error responses close before retry. Markdown line boundaries are CRLF, CR and LF only; closing fences allow only ASCII space and tab suffixes. Closing reference tokens use the same line/whitespace model. Eligible project editorial names and descriptions must already be normalized at policy load and card validation, including Focus-only products. Explicit output character ranges and Unicode scalar validity are shared by card and full-page validation; independent rendered text fields have explicit separators, while the final joined-text operations-host check remains mandatory. Standalone preview and safe-shell fallback validate staged public files before an atomic no-replace directory commit (Linux renameat2/RENAME_NOREPLACE, macOS renamex_np/RENAME_EXCL, Windows non-replacing rename). A missing primitive, unsupported filesystem or occupied destination fails closed; there is no unsafe POSIX rename fallback. Local commit failures never trigger source-outage fallback or state advancement.
+A valid bounded Marketplace response with no eligible stable update supplies no Marketplace maturity evidence; GitHub release evidence remains independent. Malformed eligibility, identity and transport errors still fail closed. GitHub current-closure event and merged-commit evidence replace the bespoke Markdown closing-prose parser; both fresh collection and retention use that same rule. A missing or ambiguous closing commit does not establish a verified fix, and merge dates must satisfy the same recency window as authored merged PRs. Template and text-only element contents (including scripting-enabled noscript) are not document metadata; canonical rel tokens split only on HTML ASCII whitespace. UTC overflow, insufficient search budgets and identity mismatches fail through the appropriate collection/visibility gates; HTTP error responses close before retry. Both previous-state CLIs apply the shared bounded JSON decoder and exact integer schema checks. Eligible project editorial names and descriptions must already be normalized at policy load and card validation, including Focus-only products. Explicit output character ranges and Unicode scalar validity are shared by card and full-page validation; independent rendered text fields have explicit separators, while the final joined-text operations-host check remains mandatory. Standalone preview and safe-shell fallback validate staged public files before an atomic no-replace directory commit (Linux renameat2/RENAME_NOREPLACE, macOS renamex_np/RENAME_EXCL, Windows non-replacing rename). A missing primitive, unsupported filesystem or occupied destination fails closed; there is no unsafe POSIX rename fallback. Local staging and commit failures never trigger source-outage fallback or state advancement. Fresh state size is checked against the manifest before the staged output is committed. Static HTML character validation covers decoded display text as well as raw markup.
