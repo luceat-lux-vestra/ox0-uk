@@ -2,6 +2,7 @@
 from email.message import Message
 from http.client import IncompleteRead
 from io import BytesIO
+import json
 from urllib.error import HTTPError
 from hashlib import sha256
 from datetime import datetime, timezone
@@ -73,6 +74,31 @@ class TransportTest(unittest.TestCase):
             api.get("/test")
         sleep.assert_called_once_with(self.p["collection"]["max_rate_wait_seconds"])
         self.assertEqual(opened.call_count, 2)
+
+    def test_closure_transport_fixed_read_query_and_partial_error_rejection(self):
+        api = fc.GitHub(self.p, "fixture-token")
+        result = {"nameWithOwner": "upstream/product"}
+        data = {"data": {"repository": result}}
+        with patch.object(api.opener, "open", return_value=response(
+                data=json.dumps(data).encode("utf-8"))) as opened:
+            self.assertEqual(api.issue_closure("upstream/product", 12), result)
+            request = opened.call_args.args[0]
+            self.assertEqual(request.full_url, fc.API + "/graphql")
+            self.assertEqual(request.get_method(), "POST")
+            self.assertEqual(json.loads(request.data), {
+                "query": fc.ISSUE_CLOSURE_QUERY,
+                "variables": {"owner": "upstream", "name": "product", "number": 12}})
+            self.assertEqual(request.get_header("Content-type"), "application/json")
+        for bad in ({"data": data["data"], "errors": [{"message": "partial"}]},
+                    {"data": None}, {"data": {"repository": None}},
+                    {"errors": [{"message": "denied"}]}):
+            with self.subTest(bad=bad), patch.object(api.opener, "open", return_value=response(
+                    data=json.dumps(bad).encode("utf-8"))), self.assertRaises(fc.CollectionError):
+                api.issue_closure("upstream/product", 12)
+        no_token = fc.GitHub(self.p)
+        with patch.object(no_token.opener, "open") as opened, self.assertRaises(fc.CollectionError):
+            no_token.issue_closure("upstream/product", 12)
+        opened.assert_not_called()
 
     def test_pr_file_budget_separate_and_covers_configured_limit(self):
         limits = self.p["collection"]
