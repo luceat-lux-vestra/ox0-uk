@@ -201,6 +201,28 @@ def recover_after_collection_failure(p, api, client, now, target, state, exc):
     return publication_decision(p, "safe_shell", manifest(target / "public"))
 
 
+def require_separate_state(target, state_path):
+    """Reject overlapping or non-replaceable state destinations before output."""
+    try:
+        output = target.resolve()
+        state_entry = state_path.parent.resolve() / state_path.name
+        # The state leaf is replaced, not followed, but may not alias output.
+        for candidate in (state_entry, state_path.resolve()):
+            if (candidate == output or output in candidate.parents or
+                    candidate in output.parents):
+                raise cp.PreviewCommitError("state and output paths overlap")
+        if state_path.is_dir() or (state_path.exists() and
+                                   not state_path.is_file() and not state_path.is_symlink()):
+            raise cp.PreviewCommitError("invalid state destination")
+        if state_path.parent.is_symlink() or (state_path.parent.exists() and
+                                             not state_path.parent.is_dir()):
+            raise cp.PreviewCommitError("invalid state parent")
+    except cp.PreviewCommitError:
+        raise
+    except (OSError, RuntimeError) as exc:
+        raise cp.PreviewCommitError("local state path validation failed") from exc
+
+
 def persist_observation(state_path, data):
     state_path.parent.mkdir(parents=True, exist_ok=True)
     core.need(not state_path.parent.is_symlink(), "invalid state parent")
@@ -218,6 +240,7 @@ def persist_observation(state_path, data):
 def refresh(p, api, client, now, target, state_path):
     settings(p)
     cp.require_new_destination(target)
+    require_separate_state(target, state_path)
     state = load_state(p, state_path, now)
     prepared = {}
 
@@ -227,6 +250,7 @@ def refresh(p, api, client, now, target, state_path):
             files = manifest(public)
             prepared["files"] = files
             if not cp.incomplete(snapshot):
+                require_separate_state(target, state_path)
                 data = json.dumps({"snapshot": snapshot, "files": files}, sort_keys=True,
                                   ensure_ascii=True, allow_nan=False) + "\n"
                 if len(data.encode("utf-8")) > settings(p)["max_state_bytes"]:

@@ -1,5 +1,8 @@
 """Public web source contract: editorial text, URL admission and bounded transport."""
 from http.client import HTTPException
+from pathlib import Path
+import subprocess
+import sys
 import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
@@ -51,25 +54,57 @@ def public_url(value, host, *, root=False):
         return None
 
 
+def request_public(opener, url, host, limit, accept, timeout):
+    """Worker-side bounded HTTP request; no redirects or credentials."""
+    try:
+        with opener.open(Request(url, headers={"User-Agent": "ox0-public-curation",
+                                                "Accept": accept}),
+                         timeout=timeout) as response:
+            core.need(response.geturl() == url, "publication redirect rejected")
+            return transport.read_bounded(response, limit)
+    except HTTPError as exc:
+        code = exc.code
+        exc.close()
+        raise core.CollectionError("public source HTTP " + str(code) + ": " + host + urlsplit(url).path) from None
+    except (URLError, OSError, TimeoutError, HTTPException):
+        raise core.CollectionError("public source transport unavailable: " + host + urlsplit(url).path) from None
+
+
+def run_public_worker(command, timeout, limit):
+    """Stop slow requests even during DNS, header or body reads."""
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        # subprocess.run kills and reaps the worker before raising.
+        raise core.CollectionError("public source deadline exceeded") from None
+    except OSError:
+        raise core.CollectionError("public source worker unavailable") from None
+    if result.returncode == 2:
+        raise core.CollectionError(result.stderr.decode("utf-8", errors="replace")[:512])
+    core.need(result.returncode == 0, "public source worker failed")
+    core.need(len(result.stdout) <= limit, "response too large")
+    return result.stdout
+
+
 class FeedClient:
     def __init__(self, p):
         self.timeout = p["collection"]["timeout_seconds"]
         self.marketplace = p["advanced"]["portfolio"]["marketplace"]
-        self.opener = build_opener(transport.NoRedirect())
 
     def get(self, url, host, limit, accept):
         core.need(public_url(url, host) or (host == self.marketplace["host"] and
                 update_url_allowed(url, self.marketplace)), "invalid publication source URL")
-        try:
-            with self.opener.open(Request(url, headers={"User-Agent": "ox0-public-curation",
-                                                        "Accept": accept}),
-                                  timeout=self.timeout) as response:
-                core.need(response.geturl() == url, "publication redirect rejected")
-                data = transport.read_bounded(response, limit)
-                return data
-        except HTTPError as exc:
-            code = exc.code
-            exc.close()
-            raise core.CollectionError("public source HTTP " + str(code) + ": " + host + urlsplit(url).path) from None
-        except (URLError, OSError, TimeoutError, HTTPException):
-            raise core.CollectionError("public source transport unavailable: " + host + urlsplit(url).path) from None
+        return run_public_worker([sys.executable, str(Path(__file__).resolve()), url, host,
+                                  str(limit), accept, str(self.timeout)], self.timeout, limit)
+
+
+if __name__ == "__main__":
+    # Only the validated, public request arguments cross the worker boundary.
+    url, host, limit, accept, timeout = sys.argv[1:]
+    try:
+        data = request_public(build_opener(transport.NoRedirect()), url, host,
+                              int(limit), accept, float(timeout))
+    except core.CollectionError as exc:
+        sys.stderr.buffer.write(str(exc).encode("utf-8"))
+        raise SystemExit(2) from None
+    sys.stdout.buffer.write(data)

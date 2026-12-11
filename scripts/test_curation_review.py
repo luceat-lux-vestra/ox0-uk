@@ -3,6 +3,7 @@ from email.message import Message
 from http.client import IncompleteRead
 from io import BytesIO
 import json
+import sys
 from urllib.error import HTTPError
 from hashlib import sha256
 from datetime import datetime, timezone
@@ -50,14 +51,32 @@ class TransportTest(unittest.TestCase):
                 transport.read_bounded(res, 10)
 
     def test_feed_incomplete_chunk_and_length_route_to_collection_error(self):
-        client = publics.FeedClient(self.p)
         url = "https://ek.ox0.uk/test"
         for res in (response(error=IncompleteRead(b"{}")), response(length=3)):
-            with patch.object(client.opener, "open", return_value=res), \
-                 self.assertRaises(core.CollectionError):
-                client.get(url, "ek.ox0.uk", 10, "application/json")
-        with patch.object(client.opener, "open", return_value=response(length=2)):
-            self.assertEqual(client.get(url, "ek.ox0.uk", 10, "application/json"), b"{}")
+            opener = MagicMock()
+            opener.open.return_value = res
+            with self.assertRaises(core.CollectionError):
+                publics.request_public(opener, url, "ek.ox0.uk", 10, "application/json", 1)
+        opener = MagicMock()
+        opener.open.return_value = response(length=2)
+        self.assertEqual(publics.request_public(opener, url, "ek.ox0.uk", 10, "application/json", 1), b"{}")
+
+    def test_public_worker_has_hard_deadline(self):
+        with self.assertRaisesRegex(core.CollectionError, "deadline exceeded"):
+            publics.run_public_worker([sys.executable, "-c", "import time; time.sleep(10)"], 0.2, 10)
+        self.assertEqual(publics.run_public_worker(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'{}')"], 5, 10), b"{}")
+
+    def test_public_client_admission_precedes_worker(self):
+        client = publics.FeedClient(self.p)
+        with patch.object(publics, "run_public_worker", return_value=b"{}") as run:
+            with self.assertRaises(core.CollectionError):
+                client.get("https://evil.example/test", "ek.ox0.uk", 10, "application/json")
+            run.assert_not_called()
+            self.assertEqual(client.get("https://ek.ox0.uk/test", "ek.ox0.uk", 10, "application/json"), b"{}")
+            args = run.call_args.args
+            self.assertEqual(args[1:], (client.timeout, 10))
+            self.assertIn("https://ek.ox0.uk/test", args[0])
 
     def test_live_matches_incomplete_response_is_false(self):
         files = {name: sha256(b"{}").hexdigest() for name in vs.PUBLIC}

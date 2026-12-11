@@ -503,8 +503,11 @@ class PreviewCommitError(core.CollectionError):
 
 
 def require_new_destination(target):
-    if target.exists() or target.is_symlink():
-        raise PreviewCommitError("preview destination already exists")
+    try:
+        if target.exists() or target.is_symlink():
+            raise PreviewCommitError("preview destination already exists")
+    except OSError as exc:
+        raise PreviewCommitError("local destination check failed") from exc
 
 
 def commit_directory(source, target):

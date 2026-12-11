@@ -115,6 +115,35 @@ class PublicationTest(unittest.TestCase):
                 self.assertEqual(list(self.root.glob(".curation-*")), [])
                 self.assertFalse(self.state.exists())
 
+    def test_invalid_state_destinations_fail_before_collection(self):
+        directory = self.root / "directory"
+        directory.mkdir()
+        for state in (self.target, self.target / "public" / "index.html", directory):
+            with self.subTest(state=state), patch.object(cp, "collect") as collect, \
+                 self.assertRaises(cp.PreviewCommitError):
+                pub.refresh(self.p, None, None, NOW, self.target, state)
+            collect.assert_not_called()
+            self.assertFalse(self.target.exists())
+        self.assertTrue(self.fresh(False)["fresh"])
+
+    def test_late_destination_permission_error_never_recovers_as_source_outage(self):
+        original = Path.exists
+
+        def exists(path):
+            if path == self.target and collect.called:
+                raise PermissionError("late output access failure")
+            return original(path)
+
+        with patch.object(Path, "exists", exists), \
+             patch.object(cp, "collect", return_value=(self.s, {})) as collect, \
+             patch.object(pub, "recover_after_collection_failure") as recover, \
+             self.assertRaisesRegex(cp.PreviewCommitError, "local destination check failed"):
+            pub.refresh(self.p, None, None, NOW, self.target, self.state)
+        collect.assert_called_once()
+        recover.assert_not_called()
+        self.assertFalse(self.target.exists())
+        self.assertFalse(self.state.exists())
+
     def test_local_staging_failure_never_publishes_safe_shell(self):
         with patch.object(cp, "collect", return_value=(self.s, {})), \
              patch.object(cp.tempfile, "mkdtemp", side_effect=OSError("disk unavailable")), \

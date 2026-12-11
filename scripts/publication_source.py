@@ -109,8 +109,6 @@ def parse_feed(data, source, cfg, now):
             core.need(date.tzinfo is not None, "timezone required in RSS item date")
         except (ValueError, TypeError, core.CollectionError):
             continue
-        if date > now:
-            continue
         core.need(link not in seen, "duplicate feed item URL")
         seen.add(link)
         result.append({"source": source["name"], "title": title, "url": link,
@@ -156,8 +154,10 @@ def verify_publication(client, row, source, cfg, now, sitemap=None):
             return None, "canonical_not_confirmed"
         url_evidence = "canonical"
     elif (source["url_authority"] == "canonical_or_og_sitemap" and
-          len(meta.og_urls) == 1 and public_url(meta.og_urls[0], host) == url and
-          sitemap is not None and url in sitemap):
+          len(meta.og_urls) == 1 and public_url(meta.og_urls[0], host) == url):
+        urls = sitemap() if callable(sitemap) else sitemap
+        if urls is None or url not in urls:
+            return None, "canonical_not_confirmed"
         url_evidence = "og_url_and_public_sitemap"
     else:
         return None, "canonical_not_confirmed"
@@ -192,9 +192,16 @@ def collect_publication_source(client, source, cfg, now, api, p):
     data = client.get("https://" + host + source["path"], host,
                       cfg["max_feed_bytes"], "application/rss+xml, application/xml")
     candidates = parse_feed(data, source, cfg, now)
-    sitemap = (parse_sitemap(client.get("https://" + host + source["sitemap_path"], host,
-                                        cfg["max_feed_bytes"], "application/xml"), host, cfg)
-               if source["url_authority"] == "canonical_or_og_sitemap" else None)
+    sitemap = None
+
+    def load_sitemap():
+        nonlocal sitemap
+        if sitemap is None:
+            sitemap = parse_sitemap(client.get("https://" + host + source["sitemap_path"], host,
+                                               cfg["max_feed_bytes"], "application/xml"), host, cfg)
+        return sitemap
+
+    sitemap_reader = load_sitemap if source["url_authority"] == "canonical_or_og_sitemap" else None
     core.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
             "Writing requires public locale catalogue")
     locales = collect_locales(api, p, source, repo_meta) if "locale_catalogue" in source else None
@@ -205,7 +212,10 @@ def collect_publication_source(client, source, cfg, now, api, p):
             if locales.get(slug) != "en":
                 reasons["english_manifest_not_confirmed"] = reasons.get("english_manifest_not_confirmed", 0) + 1
                 continue
-        result, reason = verify_publication(client, row, source, cfg, now, sitemap) if sitemap is not None else verify_publication(client, row, source, cfg, now)
+        if sitemap_reader is not None:
+            result, reason = verify_publication(client, row, source, cfg, now, sitemap_reader)
+        else:
+            result, reason = verify_publication(client, row, source, cfg, now)
         if result:
             verified.append(result)
             admitted += 1

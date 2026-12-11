@@ -2,7 +2,7 @@
 from email.message import Message
 from datetime import datetime, timezone
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 import json
 from test_curation_review import response
 
@@ -150,7 +150,14 @@ class MarketplaceTest(unittest.TestCase):
                 raise AssertionError("unexpected Marketplace endpoint")
             return response(data=json.dumps(data).encode("utf-8"), url=url)
 
-        with patch.object(client.opener, "open", side_effect=open_response):
+        opener = MagicMock()
+        opener.open.side_effect = open_response
+
+        def worker(command, timeout, limit):
+            url, host, _, accept, _ = command[-5:]
+            return publics.request_public(opener, url, host, limit, accept, timeout)
+
+        with patch.object(publics, "run_public_worker", side_effect=worker):
             result = mp.collect_marketplace(client, self.policy, self.ID, 123, self.NOW)
         self.assertEqual(result["version"], "1.2.3")
         self.assertEqual(result["downloads"], 278)

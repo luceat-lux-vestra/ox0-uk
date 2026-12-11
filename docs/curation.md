@@ -45,6 +45,17 @@ non-fresh outcome remains a failed freshness gate even if safe output is
 published. The publication decision derives deployment and freshness from
 these modes; the observation file is not deployment authority.
 
+Public web requests run in a short-lived standard-library subprocess with a
+hard request timeout; expiry kills and reaps the worker, allowing the origin
+isolation boundary to handle the failure. This is distinct from the socket
+inactivity timeout. The worker returns only bounded response bytes. Sitemap
+evidence is fetched once on demand only for a matching OG fallback; explicit
+canonical evidence needs no sitemap. A future RSS timestamp is rejected
+when used as the date authority, not when superseded by verified page metadata.
+State and preview output paths must be disjoint; a directory state destination
+is invalid before collection. Local destination inspection errors abort without
+source recovery.
+
 The historical design/probe sections below document evolution, not additional
 live services or active alternative implementations.
 
