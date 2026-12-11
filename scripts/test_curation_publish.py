@@ -3,6 +3,7 @@ from datetime import timedelta
 import json
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -169,6 +170,14 @@ class PublicationTest(unittest.TestCase):
         self.state.parent.mkdir()
         self.state.write_text(json.dumps({"snapshot": self.s, "files": {"index.html": "bad"}}))
         self.assertIsNone(pub.load_state(self.p, self.state, NOW))
+
+    def test_nested_cache_is_discarded_before_fresh_collection(self):
+        self.state.parent.mkdir()
+        depth = sys.getrecursionlimit() + 100
+        self.state.write_text("[" * depth + "0" + "]" * depth, encoding="utf-8")
+        self.assertIsNone(pub.load_state(self.p, self.state, NOW))
+        self.assertEqual(self.fresh(False)["mode"], "fresh")
+        self.assertIsNotNone(pub.load_state(self.p, self.state, NOW))
 
     def test_symlink_state_is_replaced_not_followed(self):
         self.state.parent.mkdir()
