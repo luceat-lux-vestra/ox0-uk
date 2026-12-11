@@ -42,10 +42,14 @@ def publication_language(value, allowed):
             value.split("-")[0].lower() in allowed)
 
 
+# HTTP request-target interoperability bound, below native worker argv limits.
+MAX_PUBLIC_URL_BYTES = 8192
+
+
 def public_url(value, host, *, root=False):
     try:
-        if (not isinstance(value, str) or not value.isascii() or
-                any(ord(c) <= 32 or ord(c) == 127 for c in value)):
+        if (not isinstance(value, str) or len(value) > MAX_PUBLIC_URL_BYTES or
+                not value.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in value)):
             return None
         u = urlsplit(value)
         path = unquote(u.path, errors="strict")
@@ -70,7 +74,7 @@ def request_public(opener, url, host, limit, accept, timeout):
                                                 "Accept": accept}),
                          timeout=timeout) as response:
             core.need(response.geturl() == url, "publication redirect rejected")
-            core.need(response.status == 200 and not response.headers.get("Content-Range"),
+            core.need(response.status == 200 and "Content-Range" not in response.headers,
                       "public source requires full HTTP 200 response")
             return transport.read_bounded(response, limit)
     except HTTPError as exc:
@@ -105,8 +109,9 @@ class FeedClient:
     def get(self, url, host, limit, accept, *, timeout=None):
         timeout = self.timeout if timeout is None else min(self.timeout, timeout)
         core.need(timeout > 0, "public source deadline exceeded")
-        core.need(public_url(url, host) or (host == self.marketplace["host"] and
-                update_url_allowed(url, self.marketplace)), "invalid publication source URL")
+        core.need(isinstance(url, str) and len(url) <= MAX_PUBLIC_URL_BYTES and url.isascii() and
+                  (public_url(url, host) or (host == self.marketplace["host"] and
+                   update_url_allowed(url, self.marketplace))), "invalid publication source URL")
         return run_public_worker([sys.executable, str(Path(__file__).resolve()), url, host,
                                   str(limit), accept, str(timeout)], timeout, limit)
 

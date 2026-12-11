@@ -61,7 +61,7 @@ def live_matches(p, expected):
             request = Request(url, headers={"User-Agent": "ox0-public-verification",
                                            "Cache-Control": "no-cache", "Accept-Encoding": "identity"})
             with opener.open(request, timeout=p["collection"]["timeout_seconds"]) as response:
-                if response.status != 200 or response.headers.get("Content-Range"):
+                if response.status != 200 or "Content-Range" in response.headers:
                     return False
                 data = transport.read_bounded(response, limit)
                 if response.geturl() != url or len(data) > limit or sha256(data).hexdigest() != digest:
@@ -283,6 +283,7 @@ def refresh(p, api, client, now, target, state_path):
             return publication_decision(p, "degraded", files)
         # State is replaced only after the artifact has been committed and verified.
         os.replace(prepared["state_file"], state_path)
+        del prepared["state_file"]
         return publication_decision(p, "fresh", files)
     finally:
         if "state_file" in prepared:

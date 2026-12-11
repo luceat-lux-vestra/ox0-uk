@@ -96,9 +96,9 @@ def parse_feed(data, source, cfg, now):
     core.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I),
             "unsafe XML declaration")
     root = ET.fromstring(text)
-    channel = root.find("channel")
-    core.need(root.tag == "rss" and channel is not None, "unexpected RSS structure")
-    items = channel.findall("item")
+    channels = root.findall("channel")
+    core.need(root.tag == "rss" and len(channels) == 1, "unexpected RSS structure")
+    items = channels[0].findall("item")
     core.need(len(items) <= cfg["max_items_per_feed"], "feed item cap")
     result, seen = [], set()
     for item in items:

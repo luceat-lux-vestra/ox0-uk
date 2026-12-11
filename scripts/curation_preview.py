@@ -550,9 +550,10 @@ def staged_directory(target):
         try:
             yield tmp
             commit_directory(tmp, target)
-        finally:
+        except BaseException:
             if tmp.exists():
                 shutil.rmtree(tmp)
+            raise
     except OSError as exc:
         raise PreviewCommitError("local output staging failed") from exc
 
