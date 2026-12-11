@@ -84,6 +84,24 @@ def need(condition, message):
         raise CollectionError(message)
 
 
+# Narrow external-data processing failures, not a catch-all for arbitrary
+# programmer errors, interruption, or resource exhaustion.
+DATA_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError)
+
+
+def decode_json(raw, context):
+    try:
+        return json.loads(raw)
+    except (ValueError, UnicodeError, RecursionError):
+        raise CollectionError("invalid " + context + " JSON") from None
+
+
+def get_object(api, path, **query):
+    value = api.get(path, **query)
+    need(isinstance(value, dict), "invalid GitHub object response")
+    return value
+
+
 def utc(value):
     try:
         result = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -98,7 +116,7 @@ def positive(value):
 
 
 def policy_load(path=POLICY):
-    p = json.loads(Path(path).read_text(encoding="utf-8"))
+    p = decode_json(Path(path).read_text(encoding="utf-8"), "policy")
     need(type(p["schema"]) is int and p["schema"] == 1 and SLUG.fullmatch(p["owner"]) and
          p["owner"] not in {".", ".."}, "unsupported policy")
     f, c = p["focus"], p["collection"]
@@ -183,7 +201,7 @@ class GitHub:
                 with self.opener.open(Request(url, headers=headers),
                                       timeout=self.limits["timeout_seconds"]) as response:
                     raw = read_bounded(response, self.limits["max_response_bytes"])
-                    return json.loads(raw)
+                    return decode_json(raw, "GitHub")
             except HTTPError as exc:
                 try:
                     failure = GitHubHTTPError(exc.code, path, exc.headers)
@@ -202,8 +220,6 @@ class GitHub:
                     raise CollectionError("GitHub transport failure") from None
                 time.sleep(delay)
                 waited += delay
-            except (ValueError, UnicodeError):
-                raise CollectionError("invalid GitHub JSON") from None
         raise CollectionError("GitHub retry exhausted")
 
     def pages(self, path, *, expected=None):
@@ -239,7 +255,8 @@ class GitHub:
             if count > self.limits["max_search_results"]:
                 raise SearchCapacityError(count)
             total = count
-            need(isinstance(items, list) and len(items) <= size, "invalid search page")
+            need(isinstance(items, list) and len(items) <= size and
+                 all(isinstance(item, dict) for item in items), "invalid search page")
             for item in items:
                 identity = item.get("id")
                 need(positive(identity) and identity not in ids, "duplicate search result")
@@ -278,6 +295,8 @@ def search_history(api, query, now, policy):
             left, right = visit(lower, mid), visit(mid, upper)
             need(len(left) + len(right) == exc.count, "historical search total changed")
             return left + right
+        need(isinstance(rows, list) and all(isinstance(row, dict) for row in rows),
+             "invalid historical search results")
         if lower or upper:
             for row in rows:
                 day = utc(row.get("created_at")).date()
@@ -364,7 +383,7 @@ def collect(api, policy, as_of):
                 need(positive(number) and number not in seen, "duplicate PR across queries")
                 seen.add(number)
                 need("pull_request" in item, "search returned non-PR")
-                pr = api.get(root + "/pulls/" + str(number))
+                pr = get_object(api, root + "/pulls/" + str(number))
                 need(item.get("repository_url") == API + root and positive(pr.get("id")) and
                      pr.get("number") == number and
                      pr.get("base", {}).get("repo", {}).get("id") == identity and
@@ -517,7 +536,7 @@ def main():
     try:
         p = policy_load(args.policy)
         now = utc(args.as_of) if args.as_of else datetime.now(timezone.utc)
-        previous = json.loads(args.previous.read_text(encoding="utf-8")) if args.previous else None
+        previous = decode_json(args.previous.read_text(encoding="utf-8"), "previous selection") if args.previous else None
         if isinstance(previous, dict) and "selection" in previous:
             need(previous.get("schema") == p["schema"], "prior snapshot schema mismatch")
             previous = previous["selection"]
