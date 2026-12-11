@@ -49,7 +49,8 @@ def public_url(value, host, *, root=False):
             return None
         u = urlsplit(value)
         path = unquote(u.path, errors="strict")
-        valid = (u.scheme == "https" and u.netloc == host and
+        valid = (value.startswith("https://") and vs.navigation_allowed(value) and
+                 u.scheme == "https" and u.netloc == host and
                  not u.query and not u.fragment and u.path.startswith("/") and
                  vs.public_text_allowed(value) and vs.public_text_allowed(path) and
                  (root or u.path != "/") and "%" not in path and
@@ -234,19 +235,33 @@ class PageMeta(HTMLParser):
         self.langs, self.canonicals, self.published, self.og_urls = [], [], [], []
         self.ambiguous = False
         self.template_depth = 0
+        self.foreign_roots = []
         self.plaintext = False
 
     def handle_endtag(self, tag):
+        if self.foreign_roots:
+            if tag == self.foreign_roots[-1]:
+                self.foreign_roots.pop()
+            return
         if tag == "template" and self.template_depth:
             self.template_depth -= 1
 
     def handle_startendtag(self, tag, attrs):
         # HTML non-void elements are not closed by a trailing slash.
         self.handle_starttag(tag, attrs)
-        if tag in self.CDATA_CONTENT_ELEMENTS:
+        if tag in {"svg", "math"} and self.foreign_roots:
+            self.handle_endtag(tag)
+        if tag in self.CDATA_CONTENT_ELEMENTS and not self.foreign_roots:
             self.set_cdata_mode(tag)
 
     def handle_starttag(self, tag, attrs):
+        # Conservative evidence boundary: ignore all foreign subtrees, even
+        # HTML integration points. Never use embedded SVG/MathML as metadata.
+        if tag in {"svg", "math"}:
+            self.foreign_roots.append(tag)
+            return
+        if self.foreign_roots:
+            return
         if tag == "plaintext":
             self.plaintext = True
         if self.plaintext:

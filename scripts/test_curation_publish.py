@@ -114,6 +114,20 @@ class PublicationTest(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertFalse(self.state.exists())
 
+    def test_local_artifact_validation_never_enters_source_fallback(self):
+        for error in (SystemExit("invalid sitemap"), ValueError("malformed XML")):
+            with self.subTest(error=type(error)), \
+                 patch.object(cp, "collect", return_value=(self.s, {})), \
+                 patch.object(vs, "validate", side_effect=error), \
+                 patch.object(pub, "safe_shell") as shell, \
+                 patch.object(pub, "live_matches") as live, \
+                 self.assertRaisesRegex(cp.PreviewCommitError, "local staged artifact validation"):
+                pub.refresh(self.p, None, None, NOW, self.target, self.state)
+            shell.assert_not_called()
+            live.assert_not_called()
+            self.assertFalse(self.target.exists())
+            self.assertFalse(self.state.exists())
+
     def test_oversize_state_fails_before_output_commit_and_can_retry(self):
         original = self.p["publication"]["max_state_bytes"]
         self.p["publication"]["max_state_bytes"] = 1
@@ -276,7 +290,12 @@ class PublicationTest(unittest.TestCase):
         self.state.parent.mkdir()
         unrelated = self.root / "unrelated"
         unrelated.write_text("unchanged")
-        self.state.symlink_to(unrelated)
+        try:
+            self.state.symlink_to(unrelated)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            self.skipTest("Windows symlink privilege unavailable")
         self.fresh(False)
         self.assertFalse(self.state.is_symlink())
         self.assertEqual(unrelated.read_text(), "unchanged")

@@ -126,11 +126,11 @@ class SourcePolicyTest(unittest.TestCase):
 
     def test_selected_featured_rechecked_after_other_candidates(self):
         p = ac.load()
-        p["advanced"]["portfolio"]["slots"] = 2
-        rows = [deepcopy(row) for row in p["projects"] if row["featured"]][:2]
-        for row in rows:
-            row.pop("marketplace_xml_id", None)
-            row.pop("marketplace_id", None)
+        p["advanced"]["portfolio"].update(slots=2, min_score=6,
+                                         weights={"documented": 2, "stable_release": 4, "adoption": 1})
+        rows = [{"id": identity, "name": "fixture-" + str(identity), "featured": True,
+                 "display_name": "Fixture " + str(identity), "description": "Synthetic product."}
+                for identity in (101, 102)]
         p["projects"] = rows
         calls = []
         ids = {p["owner"] + "/" + row["name"]: row["id"] for row in rows}

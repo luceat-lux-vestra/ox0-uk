@@ -68,12 +68,12 @@ class PublicMetadataTest(unittest.TestCase):
             ac.repo_meta(api, "example/product", 200)
 
     def test_malformed_repository_identity_is_visibility_failure(self):
-        for data in (None, [], {}, {"id": 100, "full_name": None},
-                     {"id": 100, "full_name": "example/other"},
-                     {"id": True, "full_name": "example/product"}):
+        valid = self.API().get("/repos/example/product")
+        for data in (None, [], {}, dict(valid, full_name=None),
+                     dict(valid, full_name="example/other"), dict(valid, id=True)):
             api = self.API()
             api.get = lambda path: data
-            with self.subTest(data=data), self.assertRaises(fc.VisibilityError):
+            with self.subTest(data=data), self.assertRaisesRegex(fc.VisibilityError, "repository identity mismatch"):
                 ac.repo_meta(api, "example/product", 100)
 
 

@@ -221,13 +221,13 @@ class IsolationTest(unittest.TestCase):
     def test_real_malformed_blog_response_only_disables_latest(self):
         import blog_locale as bl
         from test_blog_locale import ManifestAPI
-        api = ManifestAPI()
-        original = api.get
-        def get(path, **query):
-            return [] if path.endswith("/article.json") else original(path, **query)
-        api.get = get
         source = next(row for row in self.p["advanced"]["publications"]["sources"]
                       if row["host"] == "blog.ox0.uk")
+        api = ManifestAPI(self.p, source)
+        original = api.get
+        def get(path, **query):
+            return [] if path == api.manifest_path else original(path, **query)
+        api.get = get
         self.latest.side_effect = lambda *args: bl.collect_locales(
             api, self.p, source, lambda *args: {"fork": False, "archived": False, "default_branch": "main"})
         self.assertEqual(self.collect()["unavailable"], ["latest"])

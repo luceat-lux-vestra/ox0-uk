@@ -69,7 +69,8 @@ class BoundaryTest(unittest.TestCase):
                 fc.utc(value)
 
     def test_search_budget_independent_of_file_budget(self):
-        self.p["collection"].update(page_size=40, max_pages=20, max_pr_file_pages=75)
+        self.p["collection"].update(page_size=40, max_pages=20, max_pr_file_pages=75,
+                                    max_search_results=1000, max_pr_files=3000)
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "policy.json"
             path.write_text(json.dumps(self.p), encoding="utf-8")
@@ -80,6 +81,7 @@ class BoundaryTest(unittest.TestCase):
             self.assertEqual(fc.policy_load(path)["collection"]["max_pages"], 25)
 
     def test_http_error_closed_before_retry(self):
+        self.p["collection"].update(max_retries=1, max_rate_wait_seconds=10)
         api = fc.GitHub(self.p)
         headers = Message()
         headers["Retry-After"] = "1"
@@ -87,9 +89,11 @@ class BoundaryTest(unittest.TestCase):
         error = HTTPError(fc.API + "/test", 429, "rate limited", headers, stream)
         def sleep(seconds):
             self.assertTrue(stream.closed)
-        with patch.object(api.opener, "open", side_effect=[error, TimeoutError(), TimeoutError()]), \
-             patch.object(fc.time, "sleep", side_effect=sleep), self.assertRaises(fc.CollectionError):
+        with patch.object(api.opener, "open", side_effect=[error, TimeoutError()]) as opener, \
+             patch.object(fc.time, "sleep", side_effect=sleep) as wait, self.assertRaises(fc.CollectionError):
             api.get("/test")
+        wait.assert_called_once_with(1)
+        self.assertEqual(opener.call_count, 2)
 
     def test_focus_identity_mismatch_is_visibility_error(self):
         row = next(x for x in self.p["projects"] if x["focus"])
@@ -120,6 +124,29 @@ class BoundaryTest(unittest.TestCase):
         parser = ac.PageMeta()
         parser.feed('<html lang="en"><plaintext>' + link)
         self.assertEqual(parser.canonicals, [])
+
+    def test_foreign_metadata_is_not_document_evidence(self):
+        url = "https://blog.ox0.uk/test/"
+        link = f'<link rel="canonical" href="{url}"/>'
+        for foreign in ("<svg>" + link + "</svg>", "<math><svg>" + link + "</svg></math>",
+                        "<svg><foreignObject>" + link + "</foreignObject></svg>"):
+            with self.subTest(foreign=foreign):
+                parser = ac.PageMeta()
+                parser.feed('<html lang="en">' + foreign)
+                parser.close()
+                self.assertEqual(parser.canonicals, [])
+                parser = ac.PageMeta()
+                parser.feed('<html lang="en">' + foreign + "<head>" + link + "</head>")
+                parser.close()
+                self.assertEqual(parser.canonicals, [url])
+        parser = ac.PageMeta()
+        parser.feed('<html lang="en"><svg/><head>' + link + "</head>")
+        self.assertEqual(parser.canonicals, [url])
+
+    def test_public_url_matches_navigation_scheme(self):
+        self.assertIsNone(ac.public_url("HTTPS://ek.ox0.uk/notes/a", "ek.ox0.uk"))
+        self.assertEqual(ac.public_url("https://ek.ox0.uk/notes/a", "ek.ox0.uk"),
+                         "https://ek.ox0.uk/notes/a")
 
     def test_schema_version_rejects_boolean_and_float(self):
         with tempfile.TemporaryDirectory() as root:
@@ -165,6 +192,8 @@ class BoundaryTest(unittest.TestCase):
         self.assertIsNone(mp.collect_marketplace(Client(), self.p, fixtures.MarketplaceTest.ID, 123, NOW))
         self.assertEqual(len(calls), 3)
         self.assertEqual(calls[0], calls[-1])
+        self.p["advanced"]["portfolio"].update(slots=2, min_score=6,
+                                               weights={"documented": 2, "stable_release": 4, "adoption": 1})
         rows = [{"id": 1, "documented": True, "stable_release": True, "stars": 0, "marketplace": None},
                 {"id": 2, "documented": True, "stable_release": True, "stars": 0, "marketplace": None}]
         self.assertEqual([x["id"] for x in ac.featured_rank(self.p, rows)], [1, 2])
@@ -182,7 +211,7 @@ class BoundaryTest(unittest.TestCase):
                 (source / name).write_text(body, encoding="utf-8")
                 target = root / "preview"
                 with patch.object(cp, "ROOT", source), patch.object(cp, "collect", return_value=(s, {})), \
-                     self.assertRaises(SystemExit):
+                     self.assertRaisesRegex(cp.PreviewCommitError, "local staged artifact validation"):
                     cp.build(self.p, None, None, NOW, target)
                 self.assertFalse(target.exists())
                 self.assertEqual(list(root.glob(".curation-*")), [])

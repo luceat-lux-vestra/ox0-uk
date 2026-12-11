@@ -360,6 +360,7 @@ class ImpactTest(unittest.TestCase):
         self.assertNotIn(body, str(reasons))
 
     def test_outcome_and_upstream_diversity(self):
+        self.cfg.update(report_slots=2, outcome_slots=1, min_score=6)
         rows = [
             {"repo": "a/project", "url": "a/1", "kind": "upstream_fix", "score": 2,
              "created": PAST, "outcome_at": PAST, "fix": {"fix_url": "a/2"}},

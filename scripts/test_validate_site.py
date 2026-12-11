@@ -54,6 +54,16 @@ class SiteValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "operations host in HTML text"):
             site.validate()
 
+    def test_decoded_display_attributes(self):
+        for fragment in ('<input type="button" value="&#44032;">',
+                         '<span aria-label="&#44032;">English</span>'):
+            with self.subTest(fragment=fragment):
+                original = self.html.read_text(encoding="utf-8")
+                self.insert_html(fragment)
+                with self.assertRaisesRegex(SystemExit, "invalid public attribute characters"):
+                    site.validate()
+                self.html.write_text(original, encoding="utf-8")
+
     def test_boolean_href(self):
         self.insert_html("<a href>Invalid</a>")
         with self.assertRaisesRegex(SystemExit, "unsupported navigation"):

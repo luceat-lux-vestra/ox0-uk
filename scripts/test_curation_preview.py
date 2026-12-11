@@ -266,6 +266,15 @@ class SnapshotTest(unittest.TestCase):
                 unrelated = root / "unrelated"
                 unrelated.mkdir()
                 (unrelated / "sentinel").write_text("untouched", encoding="utf-8")
+                if kind == "symlink":
+                    probe = root / "symlink-probe"
+                    try:
+                        probe.symlink_to(unrelated, target_is_directory=True)
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) != 1314:
+                            raise
+                        self.skipTest("Windows symlink privilege unavailable")
+                    probe.unlink()
                 real_commit = cp.commit_directory
 
                 def collide(source, destination):

@@ -548,7 +548,10 @@ def build(p, api, client, now, target, previous=None, *, isolate=False, before_c
     snapshot_policy(p)
     state = previous_selection(p, previous, now)
     snapshot, coverage = collect(p, api, client, now, state, isolate=isolate)
-    html = render(p, snapshot, now, TEMPLATE.read_text(encoding="utf-8"))
+    try:
+        html = render(p, snapshot, now, TEMPLATE.read_text(encoding="utf-8"))
+    except (SystemExit, OSError, fc.CollectionError, ET.ParseError) + fc.DATA_ERRORS as exc:
+        raise PreviewCommitError("local template/render validation failed") from exc
     # Build into a sibling temporary directory; publish the preview only after
     # the selected sections and their explicit failure status validate. Never modify
     # the source tree or previous output.
@@ -559,9 +562,12 @@ def build(p, api, client, now, target, previous=None, *, isolate=False, before_c
         for name in vs.PUBLIC:
             if name != "index.html":
                 shutil.copyfile(ROOT / name, public / name)
-        fc.need({path.name for path in public.iterdir()} == set(vs.PUBLIC),
-                "unexpected preview files")
-        vs.validate(public)
+        try:
+            fc.need({path.name for path in public.iterdir()} == set(vs.PUBLIC),
+                    "unexpected preview files")
+            vs.validate(public)
+        except (SystemExit, fc.CollectionError, ET.ParseError) + fc.DATA_ERRORS as exc:
+            raise PreviewCommitError("local staged artifact validation failed") from exc
         (tmp / "snapshot.json").write_text(json.dumps(snapshot, indent=2, sort_keys=True,
                                       ensure_ascii=True, allow_nan=False) + "\n", encoding="utf-8")
         (tmp / "coverage.json").write_text(json.dumps(coverage, indent=2, sort_keys=True,

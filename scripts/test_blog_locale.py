@@ -11,18 +11,23 @@ from test_advanced_curation import NOW
 
 
 class ManifestAPI:
-    def __init__(self):
+    def __init__(self, policy, source):
+        c = source["locale_catalogue"]
+        root = "/repos/" + policy["owner"] + "/" + c["repo"]
+        self.commit_path = root + "/commits/main"
+        self.directory_path = root + "/contents/" + c["directory"]
+        self.manifest_path = self.directory_path + "/article/" + c["manifest"]
         self.calls = []
         self.variants = [{"slug": "english", "locale": "en"},
                          {"slug": "korean", "locale": "ko-KR"}]
 
     def get(self, path, **query):
         self.calls.append((path, query))
-        if "/commits/" in path:
+        if path == self.commit_path:
             return {"sha": "a" * 40}
-        if path.endswith("/posts"):
+        if path == self.directory_path:
             return [{"type": "dir", "name": "article"}]
-        if path.endswith("/article.json"):
+        if path == self.manifest_path:
             return {"encoding": "base64", "content": base64.b64encode(
                 json.dumps({"variants": self.variants, "body": "not projected"}).encode()
             ).decode()}
@@ -34,7 +39,7 @@ class LocaleTest(unittest.TestCase):
         self.p = ac.load()
         self.source = next(row for row in self.p["advanced"]["publications"]["sources"]
                            if row["host"] == "blog.ox0.uk")
-        self.api = ManifestAPI()
+        self.api = ManifestAPI(self.p, self.source)
         self.checked = []
 
     def metadata(self, api, repo, identity):
@@ -63,7 +68,7 @@ class LocaleTest(unittest.TestCase):
                         base64.b64encode(b"[]").decode(),
                         base64.b64encode(b'{"variants":[null]}').decode()):
             def get(path, **query):
-                if path.endswith("/article.json"):
+                if path == self.api.manifest_path:
                     return {"encoding": "base64", "content": payload}
                 return original(path, **query)
             with self.subTest(payload_length=len(payload)), patch.object(self.api, "get", side_effect=get):
@@ -72,10 +77,10 @@ class LocaleTest(unittest.TestCase):
 
     def test_malformed_api_shapes_fail_as_collection_error(self):
         original = self.api.get
-        for path_part, payload in (("/commits/", []), ("/posts", [None]),
-                                   ("/article.json", []), ("/article.json", None)):
+        for path_part, payload in ((self.api.commit_path, []), (self.api.directory_path, [None]),
+                                   (self.api.manifest_path, []), (self.api.manifest_path, None)):
             def get(path, **query):
-                if path_part in path and (path_part != "/posts" or path.endswith("/posts")):
+                if path == path_part:
                     return payload
                 return original(path, **query)
             with self.subTest(path_part=path_part, payload=payload), patch.object(self.api, "get", side_effect=get):
@@ -84,9 +89,10 @@ class LocaleTest(unittest.TestCase):
 
     def test_publication_requires_locale_and_rss_intersection(self):
         self.p["advanced"]["publications"]["sources"] = [self.source]
+        expected_feed = "https://" + self.source["host"] + self.source["path"]
         class Feed:
             def get(self, url, host, limit, accept):
-                if url != "https://blog.ox0.uk/rss/":
+                if url != expected_feed:
                     raise AssertionError("unexpected page request")
                 return b"""<rss><channel>
                     <item><title>English article</title><link>https://blog.ox0.uk/english/</link>

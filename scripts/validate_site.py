@@ -34,6 +34,10 @@ def public_characters_allowed(value):
     return DISALLOWED_PUBLIC_CHARACTERS.search(value) is None
 
 
+def navigation_allowed(value):
+    return isinstance(value, str) and (value.startswith(("#", "https://")) or value == "./")
+
+
 def check_public_text(value, context):
     require(public_text_allowed(value), f"operations host in {context}")
 
@@ -57,9 +61,12 @@ class Site(HTMLParser):
         require(len(attrs) == len({key for key, _ in attrs}),
                 f"duplicate attribute on {tag}")
         attrs = dict(attrs)
-        for value in attrs.values():
+        for key, value in attrs.items():
             if value is not None:
                 check_public_text(unquote(value), f"HTML attribute on {tag}")
+                # HTMLParser has decoded character references. All attribute
+                # values share the public character contract, including ARIA.
+                require(public_characters_allowed(value), f"invalid public attribute characters: {key}")
         require(tag not in {"script", "iframe", "object", "embed"},
                 f"runtime content: {tag}")
         require(not any(key.startswith("on") for key in attrs),
@@ -76,7 +83,7 @@ class Site(HTMLParser):
             self.main += 1
         if tag == "a":
             href = attrs.get("href") or ""
-            require(href.startswith(("#", "https://")) or href == "./",
+            require(navigation_allowed(href),
                     f"unsupported navigation: {href}")
             self.links.add(href)
         if tag == "link" and attrs.get("rel") == "canonical":
