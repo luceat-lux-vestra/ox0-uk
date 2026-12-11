@@ -1,6 +1,5 @@
 """Verified public Marketplace metadata. No plugin downloads or credentials."""
 from datetime import datetime, timezone
-import json
 import re
 from urllib.parse import quote, urlsplit
 
@@ -18,10 +17,7 @@ def update_url_allowed(url, cfg):
 def read_json(client, url, cfg):
     raw = client.get(url, cfg["host"], cfg["max_bytes"], "application/json")
     fc.need(len(raw) <= cfg["max_bytes"], "Marketplace response too large")
-    try:
-        return json.loads(raw)
-    except (ValueError, UnicodeError):
-        raise fc.CollectionError("invalid Marketplace JSON") from None
+    return fc.decode_json(raw, "Marketplace")
 
 
 def project_metadata(data, xml_id, plugin_id):
