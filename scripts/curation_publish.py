@@ -179,57 +179,32 @@ def validate_public(public):
     vs.validate(public)
 
 
-def refresh(p, api, client, now, target, state_path):
-    settings(p)
-    cp.require_new_destination(target)
-    state = load_state(p, state_path, now)
-    prepared = {}
-    def prepare(snapshot, public):
-        files = manifest(public)
-        prepared["files"] = files
-        if not cp.incomplete(snapshot):
-            data = json.dumps({"snapshot": snapshot, "files": files}, sort_keys=True,
-                              ensure_ascii=True, allow_nan=False) + "\n"
-            if len(data.encode("utf-8")) > settings(p)["max_state_bytes"]:
-                raise cp.PreviewCommitError("state size exceeded")
-            prepared["data"] = data
-    try:
-        snapshot = cp.build(p, api, client, now, target, state["snapshot"] if state else None,
-                            isolate=True, before_commit=prepare)
-    except cp.PreviewCommitError:
-        # A local destination conflict is not an external source outage.
-        # Never attempt a fallback publication into the occupied destination.
-        raise
-    except (core.CollectionError, OSError, ET.ParseError, SystemExit) + core.DATA_ERRORS as exc:
-        print("CURATION_REFRESH_ERROR=" + type(exc).__name__)
-        retained = False
-        if state is not None and not isinstance(exc, core.VisibilityError):
-            try:
-                retained = revalidate_prior(p, api, client, state, now)
-            except (core.CollectionError, OSError, ET.ParseError, SystemExit) + core.DATA_ERRORS:
-                retained = False
-        if retained:
-            return {"mode": "retained", "deploy": False, "fresh": False, "files": state["files"]}
-        with cp.staged_directory(target) as tmp:
-            safe_shell(p, now, tmp / "public")
-            validate_public(tmp / "public")
-        files = manifest(target / "public")
-        return {"mode": "safe_shell", "deploy": not live_matches(p, files),
-                "fresh": False, "files": files}
+def publication_decision(p, mode, files):
+    # Retention already performed both live-byte checks and publishes nothing.
+    return {"mode": mode, "deploy": mode != "retained" and not live_matches(p, files),
+            "fresh": mode == "fresh", "files": files}
 
-    public = target / "public"
-    validate_public(public)
-    files = manifest(public)
-    core.need(files == prepared["files"], "committed artifact changed")
-    if cp.incomplete(snapshot):
-        # No stale cards are copied into a degraded artifact and no partial
-        # observation advances the persisted selection state.
-        return {"mode": "degraded", "deploy": not live_matches(p, files),
-                "fresh": False, "files": files}
+
+def recover_after_collection_failure(p, api, client, now, target, state, exc):
+    print("CURATION_REFRESH_ERROR=" + type(exc).__name__)
+    retained = False
+    if state is not None and not isinstance(exc, core.VisibilityError):
+        try:
+            retained = revalidate_prior(p, api, client, state, now)
+        except (core.CollectionError, OSError, ET.ParseError, SystemExit) + core.DATA_ERRORS:
+            retained = False
+    if retained:
+        return publication_decision(p, "retained", state["files"])
+    with cp.staged_directory(target) as tmp:
+        safe_shell(p, now, tmp / "public")
+        validate_public(tmp / "public")
+    return publication_decision(p, "safe_shell", manifest(target / "public"))
+
+
+def persist_observation(state_path, data):
     state_path.parent.mkdir(parents=True, exist_ok=True)
     core.need(not state_path.parent.is_symlink(), "invalid state parent")
     # The restored cache is data only. Atomically replace, never follow a restored symlink.
-    data = prepared["data"]
     fd, name = tempfile.mkstemp(prefix=".state-", dir=state_path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -238,7 +213,49 @@ def refresh(p, api, client, now, target, state_path):
     finally:
         if os.path.exists(name):
             os.unlink(name)
-    return {"mode": "fresh", "deploy": not live_matches(p, files), "fresh": True, "files": files}
+
+
+def refresh(p, api, client, now, target, state_path):
+    settings(p)
+    cp.require_new_destination(target)
+    state = load_state(p, state_path, now)
+    prepared = {}
+
+    def prepare(snapshot, public):
+        # This callback operates only on local staged output, not source evidence.
+        try:
+            files = manifest(public)
+            prepared["files"] = files
+            if not cp.incomplete(snapshot):
+                data = json.dumps({"snapshot": snapshot, "files": files}, sort_keys=True,
+                                  ensure_ascii=True, allow_nan=False) + "\n"
+                if len(data.encode("utf-8")) > settings(p)["max_state_bytes"]:
+                    raise cp.PreviewCommitError("state size exceeded")
+                prepared["data"] = data
+        except cp.PreviewCommitError:
+            raise
+        except (core.CollectionError, OSError, SystemExit) + core.DATA_ERRORS as exc:
+            raise cp.PreviewCommitError("local publication preparation failed") from exc
+
+    try:
+        snapshot = cp.build(p, api, client, now, target, state["snapshot"] if state else None,
+                            isolate=True, before_commit=prepare)
+    except cp.PreviewCommitError:
+        # Local output failures never enter source-outage fallback.
+        raise
+    except (core.CollectionError, OSError, ET.ParseError, SystemExit) + core.DATA_ERRORS as exc:
+        return recover_after_collection_failure(p, api, client, now, target, state, exc)
+
+    public = target / "public"
+    validate_public(public)
+    files = manifest(public)
+    core.need(files == prepared["files"], "committed artifact changed")
+    if cp.incomplete(snapshot):
+        # No stale cards are copied into a degraded artifact and no partial
+        # observation advances the persisted selection state.
+        return publication_decision(p, "degraded", files)
+    persist_observation(state_path, prepared["data"])
+    return publication_decision(p, "fresh", files)
 
 
 def verify(p, files):

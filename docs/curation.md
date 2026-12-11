@@ -9,6 +9,45 @@ is not active on production until the reviewed candidate is merged and deployed.
 
 The build-time implementation separates shared policy/data contracts (`curation_core.py`), bounded HTTP framing (`curation_http.py`), GitHub read-only transport and pagination (`github_source.py`), pure rankers and hysteresis (`curation_rank.py`), Focus evidence collection (`focus_curation.py`), public web source contract/transport (`public_source.py`), shared repository evidence (`repository_source.py`), independent Featured, Latest and Notable adapters (`portfolio_source.py`, `publication_source.py`, `contribution_source.py`), external Blog/Marketplace contracts (`blog_locale.py`, `marketplace.py`), advanced CLI/policy (`advanced_curation.py`), preview/snapshot rendering (`curation_preview.py`) and publication decisions (`curation_publish.py`). Rankers do not import collectors, HTTP clients, or publication code. Existing CLI entry points are unchanged. All network and visibility checks remain in collectors/transports.
 
+## Current operational decisions
+
+The 2026-12-11 UTC read-only diagnostic of candidate `de4a729`
+([run 48839162811](https://github.com/luceat-lux-vestra/ox0-uk/actions/runs/48839162811))
+completed strict collection and public artifact validation in 260.194 seconds,
+with 562 logical HTTP requests / 562 attempts and no failures or retries.
+Focus accounted for 429 requests and 197.923 seconds, including 252 PR detail
+and 147 PR file-list requests. The remaining collectors and final eligibility
+checks completed without error. All 13 cards and the four-file manifest were
+produced. This is one live observation, not a worst-case bound or quota guarantee.
+
+Retain daily full collection and the existing run-scoped release evidence.
+Do not add persistent evidence caches, incremental collection, conditional
+requests, or parallelism without a demonstrated budget or reliability problem.
+In particular, final identity and visibility checks remain uncached. The
+30-minute refresh job timeout is a guard, not a target latency.
+
+Keep snapshot validation, rendering and staging together in the preview module
+for now: they share the public artifact contract and atomic commit boundary.
+Do not introduce more modules solely to reduce file length. Publication owns
+the observation cache and the following explicit outcomes:
+
+| Mode | Public output | Observation state | Deploy |
+| --- | --- | --- | --- |
+| fresh | Complete validated snapshot | Replace atomically | Only on live-byte mismatch |
+| degraded | Complete available sections, explicit gaps | Preserve | Only on live-byte mismatch |
+| retained | Previously deployed bytes revalidated | Preserve | Never |
+| safe_shell | Static shell without dynamic cards | Preserve | Only on live-byte mismatch |
+
+A local output or manifest preparation failure aborts rather than attempting
+source-outage recovery. An ordinary total source failure may retain only a
+revalidated prior observation; visibility failure bypasses retention. Every
+non-fresh outcome remains a failed freshness gate even if safe output is
+published. The publication decision derives deployment and freshness from
+these modes; the observation file is not deployment authority.
+
+The historical design/probe sections below document evolution, not additional
+live services or active alternative implementations.
+
 ## Public source and eligibility
 
 `config/curation.json` is the reviewable public-facing editorial policy.

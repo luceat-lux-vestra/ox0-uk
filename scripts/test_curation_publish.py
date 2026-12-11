@@ -132,6 +132,24 @@ class PublicationTest(unittest.TestCase):
             self.assertFalse(self.target.exists())
             self.assertFalse(self.state.exists())
 
+    def test_local_manifest_preparation_failure_never_enters_source_fallback(self):
+        self.fresh(False)
+        target = self.root / "second"
+        old = self.state.read_bytes()
+        with patch.object(cp, "collect", return_value=(self.s, {})), \
+             patch.object(pub, "manifest", side_effect=core.CollectionError("invalid local artifact")), \
+             patch.object(pub, "revalidate_prior") as retain, \
+             patch.object(pub, "safe_shell") as shell, \
+             patch.object(pub, "live_matches") as live, \
+             self.assertRaisesRegex(cp.PreviewCommitError, "local publication preparation failed"):
+            pub.refresh(self.p, None, None, NOW, target, self.state)
+        retain.assert_not_called()
+        shell.assert_not_called()
+        live.assert_not_called()
+        self.assertFalse(target.exists())
+        self.assertEqual(self.state.read_bytes(), old)
+        self.assertEqual(list(self.root.glob(".curation-*")), [])
+
     def test_oversize_state_fails_before_output_commit_and_can_retry(self):
         original = self.p["publication"]["max_state_bytes"]
         self.p["publication"]["max_state_bytes"] = 1
