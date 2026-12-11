@@ -121,20 +121,22 @@ class MarketplaceTest(unittest.TestCase):
                 mp.read_json(client, "https://plugins.jetbrains.com/api/plugins/123", self.cfg)
 
     def test_update_query_boundary(self):
-        url = "https://plugins.jetbrains.com/api/plugins/123/updates?channel=&size=5"
+        size = self.cfg["updates_page_size"]
+        url = f"https://plugins.jetbrains.com/api/plugins/123/updates?channel=&size={size}"
         self.assertTrue(mp.update_url_allowed(url, self.cfg))
         for bad in (url + "&other=1", url + "#x", url.replace("123", "../123"),
-                    url.replace("https:", "http:"), url.replace("size=5", "size=100")):
+                    url.replace("https:", "http:"), url.replace(f"size={size}", f"size={size + 1}")):
             self.assertFalse(mp.update_url_allowed(bad, self.cfg))
 
     def test_public_plugin_and_updates_identity(self):
         calls = []
+        updates = f'https://plugins.jetbrains.com/api/plugins/123/updates?channel=&size={self.cfg["updates_page_size"]}'
         class Client:
             def get(self, url, host, limit, accept):
                 calls.append(url)
                 if url == "https://plugins.jetbrains.com/api/plugins/intellij/com.example.plugin":
                     data = MarketplaceTest.META
-                elif url == "https://plugins.jetbrains.com/api/plugins/123/updates?channel=&size=5":
+                elif url == updates:
                     data = [MarketplaceTest.UPDATE]
                 else:
                     raise AssertionError("unexpected Marketplace endpoint")
