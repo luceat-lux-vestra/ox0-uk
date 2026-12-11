@@ -54,10 +54,9 @@ class TransportTest(unittest.TestCase):
 
     def test_live_matches_incomplete_response_is_false(self):
         files = {name: sha256(b"{}").hexdigest() for name in vs.PUBLIC}
-        for res in (response(error=IncompleteRead(b"{}"), url=vs.CANONICAL),
-                    response(length=3, url=vs.CANONICAL)):
-            with patch.object(pub, "build_opener") as opener:
-                opener.return_value.open.return_value = res
+        for kwargs in ({"error": IncompleteRead(b"{}")}, {"length": 3}):
+            with self.subTest(kwargs=kwargs), patch.object(pub, "build_opener") as opener:
+                opener.return_value.open.side_effect = lambda req, **kw: response(url=req.full_url, **kwargs)
                 self.assertFalse(pub.live_matches(self.p, files))
         with patch.object(pub, "build_opener") as opener:
             opener.return_value.open.side_effect = lambda req, **kw: response(length=2, url=req.full_url)
