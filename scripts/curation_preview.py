@@ -268,7 +268,7 @@ def validate_section(p, section, rows, stamp, selection):
                         row["active_days"] <= p["focus"]["lookback_days"] + 1 and
                         row["active_days"] <= row["completed"], "invalid focus counts")
             else:
-                fc.need(row["channels"] in ([], ["GitHub Release"], ["JetBrains Marketplace"],
+                fc.need(row["channels"] in (["GitHub Release"], ["JetBrains Marketplace"],
                                             ["GitHub Release", "JetBrains Marketplace"]), "invalid channel")
                 if "JetBrains Marketplace" in row["channels"]:
                     fc.need(catalogue(p)[row["id"]].get("marketplace_id"), "unconfigured channel")
@@ -404,7 +404,7 @@ def render(p, snapshot, now, template):
             f'<span>{row["active_days"]} active days</span></div></div>'
             '<span class="arrow" aria-hidden="true">→</span></a>')
     for row in sections["featured"]:
-        tags = "".join(f"<span>{e(channel)}</span>" for channel in row["channels"] or ["Public source"])
+        tags = "".join(f"<span>{e(channel)}</span>" for channel in row["channels"])
         blocks["featured"].append(
             f'<a class="project-card" href="{e(row["url"])}"><h3>{e(row["name"])} '
             f'<small aria-hidden="true">↗</small></h3> <p>{e(row["description"])}</p> '

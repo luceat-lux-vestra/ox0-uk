@@ -147,18 +147,16 @@ def repo_meta(api, repo, expected=None):
 
 
 def featured_rank(p, candidates, focus=()):
-    """Adoption is capped; unknown metrics are omitted, not imputed as zero."""
+    """Rank documented products with verified stable distribution; adoption is optional."""
     cfg = p["advanced"]["portfolio"]
     w = cfg["weights"]
     ranked = []
     for row in candidates:
-        if not row["documented"]:
+        # A README or popularity alone cannot establish portfolio maturity.
+        if not row["documented"] or not (row["stable_release"] or row.get("marketplace")):
             continue
-        reasons = ["reviewable documentation"]
-        score = w["documented"]
-        if row["stable_release"] or row.get("marketplace"):
-            score += w["stable_release"]
-            reasons.append("stable distribution")
+        reasons = ["reviewable documentation", "stable distribution"]
+        score = w["documented"] + w["stable_release"]
         stars = row.get("stars")
         downloads = (row.get("marketplace") or {}).get("downloads")
         bands = []

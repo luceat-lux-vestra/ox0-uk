@@ -138,7 +138,8 @@ class SourcePolicyTest(unittest.TestCase):
             def get(self, path):
                 return {"size": 1}
             def pages(self, path):
-                return []
+                return [{"id": 1, "draft": False, "prerelease": False,
+                         "published_at": NOW.isoformat()}]
         def meta(api, repo, expected):
             calls.append(repo)
             return {"id": ids[repo], "fork": False, "archived": False, "stargazers_count": 1}

@@ -67,6 +67,11 @@ class SnapshotTest(unittest.TestCase):
         self.assertNotIn("<!-- CURATION:", first)
         self.assertNotIn("feed_order_only", first)
 
+    def test_featured_without_distribution_rejected_even_with_valid_digest(self):
+        self.s["sections"]["featured"][0]["channels"] = []
+        with self.assertRaisesRegex(fc.CollectionError, "invalid channel"):
+            cp.render(self.p, rehash(self.s), NOW, self.template)
+
     def test_title_normalization_only_for_slug_shaped_quartz_titles(self):
         self.assertEqual(cp.display_title("backlog-depth-vs-age", "ek.ox0.uk"), "Backlog depth vs age")
         self.assertEqual(cp.display_title("Rust & Reliability", "blog.ox0.uk"), "Rust & Reliability")

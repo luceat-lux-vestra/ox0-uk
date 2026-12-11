@@ -122,7 +122,7 @@
   "advanced": {
     "portfolio": {
       "slots": 4,
-      "min_score": 2,
+      "min_score": 6,
       "weights": {
         "documented": 2,
         "stable_release": 4,

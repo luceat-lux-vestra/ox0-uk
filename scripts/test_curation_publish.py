@@ -192,7 +192,7 @@ class PublicationTest(unittest.TestCase):
         focus_id = self.s["selection"]["selected"][0]
         featured_id = next(i for i, row in cp.catalogue(self.p).items()
                            if i != focus_id and row["featured"])
-        sections["featured"] = [{**cp.project_card(self.p, featured_id, "featured"), "channels": []}]
+        sections["featured"] = [{**cp.project_card(self.p, featured_id, "featured"), "channels": ["GitHub Release"]}]
         # Both selections are deliberately disjoint. The previous bug let a
         # Focus-only archived repository survive a matching Featured result.
         sections["notable"] = []

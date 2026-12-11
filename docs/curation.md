@@ -111,7 +111,12 @@ Use a public-read token with no private-repository access and invoke:
 
 Featured uses editorial eligibility and reviewed English descriptions, public
 repository identity and visibility before/after collection, nonempty README
-presence, stable published releases, and bounded star bands. For the
+presence, stable published releases, and bounded star bands. Featured admission
+requires both documentation and verified stable distribution (GitHub release or
+JetBrains Marketplace). A README alone, high star count alone, or an empty
+slot is not sufficient. Unknown adoption remains admissible when distribution
+is verified. Alternative capability evidence requires a separately reviewed
+adapter and admission rule; it is not inferred from repository metadata. For the
 catalogued JetBrains plugins, the public Plugin API verifies the configured
 XML ID and immutable numeric ID, visible/unblocked metadata before and after
 the stable update request, and approved, listed, non-hidden updates from the

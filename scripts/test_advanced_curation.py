@@ -204,9 +204,10 @@ class PortfolioTest(unittest.TestCase):
             {"id": 2, "documented": True, "stable_release": False, "stars": 1000},
             {"id": 3, "documented": False, "stable_release": True, "stars": 1000},
             {"id": 4, "documented": True, "stable_release": False, "stars": None},
+            {"id": 5, "documented": True, "stable_release": True, "stars": None},
         ]
         ranked = ac.featured_rank(p, rows)
-        self.assertEqual([x["id"] for x in ranked], [1, 2, 4])
+        self.assertEqual([x["id"] for x in ranked], [1, 5])
         self.assertEqual(ranked[0]["score"], 8)
         self.assertEqual(ranked[1]["score"], 6)
         self.assertIsNone(ranked[-1]["stars"])
