@@ -181,7 +181,8 @@ justify it. These collectors and rankers were first implemented as dry-run compo
 the later production automation candidate integrates them with snapshots and fallback. Feed endpoints, live metadata compatibility,
 coverage, actual selections, availability/locale constraints, rate budget and
 ranking calibration still require isolated runner diagnostics. An unavailable
-source fails the affected collection; no partial snapshot may be deployed.
+source fails the affected collection; the later production policy can publish
+complete fresh sections only, explicitly marking the others unavailable.
 Existing Pages output and all canonical/admin boundaries remain unchanged.
 
 GitHub HTTP failures now report a sanitized route, status, category and numeric
@@ -292,7 +293,15 @@ Publication decisions:
   SHA-256 values with HTTPS responses at the canonical production origin
   (redirects rejected). Skip deployment only if every byte matches; otherwise
   deploy changed content, including static CSS changes. Cache fresh observation.
-- Collection failure: no state advance. A prior compatible observation at most
+- Partial collection failure: each complete section can publish its own freshly
+  verified cards; failed sections are explicitly unavailable (not successful empty
+  rankings). Never copy old cards into this artifact or advance cached selection.
+  Featured uses no Focus tie-breaker if Focus failed. Project sections share a
+  visibility boundary: a confirmed project visibility failure suppresses both;
+  other project failures require rechecking the surviving selected projects.
+  Strict preview still requires all four collectors. A degraded publication fails
+  the workflow after byte verification, including no-change decisions.
+- All-section collection failure: no state advance. A prior compatible observation at most
   48 hours old may be retained in place (never re-rendered for deployment)
   only if its manifest matches a deterministic reconstruction, the live
   bytes match and its Focus family repos, Featured distributions, Latest
