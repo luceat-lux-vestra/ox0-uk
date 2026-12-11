@@ -47,10 +47,11 @@ def closing_prose(body):
     # Ambiguous multiline spans or raw markup suppress inferred evidence.
     fence, comment = None, False
     prose = []
-    for line in body.splitlines():
+    # GFM recognizes CRLF, CR and LF, not Python's broader splitlines set.
+    for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         match = FENCE.match(line)
         if fence:
-            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip(" \t"):
                 fence = None
             continue
         if not comment and match:
@@ -80,6 +81,8 @@ def closing_prose(body):
                 begin, token = marker.start(), marker[0]
                 parts.append(line[pos:begin])
                 if token == "<!--":
+                    if begin and line[begin - 1] == "\\":
+                        return ""
                     pos = begin
                     comment = True
                 elif token[0] == "<":
@@ -109,7 +112,8 @@ def english_title(value, limit):
     if not isinstance(value, str):
         return None
     title = " ".join(value.split())
-    if not title or len(title) > limit or not vs.public_text_allowed(title):
+    if (not title or len(title) > limit or not vs.public_text_allowed(title) or
+            not vs.public_characters_allowed(title)):
         return None
     if any(unicodedata.category(c) in {"Cc", "Cf"} or c in "<>" for c in title):
         return None
@@ -117,6 +121,11 @@ def english_title(value, limit):
     if not letters or any("LATIN" not in unicodedata.name(c, "") for c in letters):
         return None
     return title
+
+
+def editorial_text_allowed(value, limit):
+    """Policy and projected editorial strings must already be normalized."""
+    return isinstance(value, str) and english_title(value, limit) == value
 
 
 def public_url(value, host, *, root=False):
@@ -162,8 +171,8 @@ def load():
             sorted(set(market["download_thresholds"])) == market["download_thresholds"],
             "invalid Marketplace policy")
     sources = a["publications"]["sources"]
-    fc.need(all(isinstance(x, dict) and isinstance(x.get("name"), str) and
-                english_title(x["name"], a["publications"]["max_title_chars"]) == x["name"]
+    fc.need(all(isinstance(x, dict) and
+                editorial_text_allowed(x.get("name"), a["publications"]["max_title_chars"])
                 for x in sources), "invalid publication display name")
     fc.need(len({x["name"] for x in sources}) == len(sources) and
             len({x["host"] for x in sources}) == len(sources), "duplicate feed source")
@@ -195,11 +204,11 @@ def load():
             fc.need(fc.SLUG.fullmatch(row["marketplace_xml_id"]) and row["marketplace_xml_id"] not in {".", ".."} and
                     fc.positive(row["marketplace_id"]),
                     "invalid Marketplace plugin identity")
-        if row["featured"]:
-            fc.need(row["role"] == "product" and
-                    english_title(row["display_name"], a["publications"]["max_title_chars"]) and
-                    english_title(row["description"], a["publications"]["max_title_chars"]),
-                    "invalid featured metadata")
+        fc.need(not row["featured"] or row["role"] == "product", "invalid featured eligibility")
+        if row["role"] == "product" and (row["focus"] or row["featured"]):
+            limit = a["publications"]["max_title_chars"]
+            fc.need(all(editorial_text_allowed(row.get(key), limit)
+                        for key in ("display_name", "description")), "invalid project editorial text")
     return p
 
 
@@ -550,7 +559,7 @@ def verified_fix(api, repo, issue, now, cfg):
               r"|https://github\.com/" + re.escape(repo) + "/issues/" + str(number))
     # Match the entire reference token; permit ordinary terminal punctuation
     # only when followed by whitespace or end of input, not a URL suffix.
-    closing = re.compile(CLOSING + "(?:" + target + r")(?=[.,;:!?]?(?:\s|$))", re.I | re.M)
+    closing = re.compile(CLOSING + "(?:" + target + r")(?=[.,;:!?]?(?:[ \t\n]|$))", re.I | re.M)
     root = "/repos/" + repo
     fixes = {}
     for event in api.pages(root + "/issues/" + str(number) + "/timeline"):
