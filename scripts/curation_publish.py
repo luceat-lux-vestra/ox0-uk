@@ -151,7 +151,7 @@ def safe_shell(p, now, public):
                 "selection": {"selected": [], "challenge": None, "date": now.date().isoformat()},
                 "sections": sections, "content_sha256": cp.digest(sections)}
     html = cp.render(p, snapshot, now, cp.TEMPLATE.read_text(encoding="utf-8"))
-    html = html.replace(cp.empty(), '<p class="curation-empty">Automatic updates are temporarily unavailable.</p>')
+    html = html.replace(cp.empty(), cp.unavailable_message())
     public.mkdir(parents=True, exist_ok=False)
     for name in vs.PUBLIC:
         if name == "index.html":
@@ -161,12 +161,7 @@ def safe_shell(p, now, public):
 
 
 def validate_public(public):
-    old = vs.ROOT
-    try:
-        vs.ROOT = public
-        vs.validate()
-    finally:
-        vs.ROOT = old
+    vs.validate(public)
 
 
 def refresh(p, api, client, now, target, state_path):
@@ -174,7 +169,8 @@ def refresh(p, api, client, now, target, state_path):
     fc.need(not target.exists() and not target.is_symlink(), "refresh destination already exists")
     state = load_state(p, state_path, now)
     try:
-        snapshot = cp.build(p, api, client, now, target, state["snapshot"] if state else None)
+        snapshot = cp.build(p, api, client, now, target, state["snapshot"] if state else None,
+                            isolate=True)
     except (fc.CollectionError, ValueError, TypeError, KeyError, AttributeError, OSError,
             ET.ParseError, SystemExit) as exc:
         print("CURATION_REFRESH_ERROR=" + type(exc).__name__)
@@ -196,6 +192,11 @@ def refresh(p, api, client, now, target, state_path):
     public = target / "public"
     validate_public(public)
     files = manifest(public)
+    if snapshot.get("unavailable"):
+        # No stale cards are copied into a degraded artifact and no partial
+        # observation advances the persisted selection state.
+        return {"mode": "degraded", "deploy": not live_matches(p, files),
+                "fresh": False, "files": files}
     state_path.parent.mkdir(parents=True, exist_ok=True)
     fc.need(not state_path.parent.is_symlink(), "invalid state parent")
     # The restored cache is data only. Atomically replace, never follow a restored symlink.
