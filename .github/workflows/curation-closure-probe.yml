@@ -1,0 +1,55 @@
+# Isolated read-only probe, never merge or deploy.
+name: Curation closure authority probe
+on:
+  push:
+    branches: [diagnostics/curation-authority-acceptance]
+    paths: [.github/workflows/curation-closure-probe.yml]
+permissions: {}
+jobs:
+  closure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - name: Check existing scoped token access to provider closure authority
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api graphql -f query='query {
+            repository(owner:"HotswapProjects",name:"HotswapAgent") {
+              nameWithOwner isPrivate
+              issue(number:443) {
+                number closedAt state stateReason
+                timelineItems(last:20,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]) {
+                  pageInfo { hasPreviousPage }
+                  nodes {
+                    __typename
+                    ... on ClosedEvent {
+                      createdAt
+                      closer {
+                        __typename
+                        ... on PullRequest {
+                          number url merged mergedAt
+                          repository { nameWithOwner isPrivate }
+                          mergeCommit { oid }
+                        }
+                        ... on Commit { oid repository { nameWithOwner isPrivate } }
+                      }
+                    }
+                    ... on ReopenedEvent { createdAt }
+                  }
+                }
+              }
+            }
+          }' --jq '.data.repository' > "$RUNNER_TEMP/closure.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = json.loads((Path(os.environ["RUNNER_TEMP"]) / "closure.json").read_text(encoding="utf-8"))
+          assert result["nameWithOwner"] == "HotswapProjects/HotswapAgent"
+          assert result["isPrivate"] is False and result["issue"]["number"] == 443
+          print("CURATION_GRAPHQL_CLOSURE=" + json.dumps(result, sort_keys=True))
+          PY
