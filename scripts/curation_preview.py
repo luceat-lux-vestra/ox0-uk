@@ -1,13 +1,16 @@
 """Build a fresh public snapshot and static HTML preview. No publication."""
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from html import escape
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
@@ -41,7 +44,7 @@ def catalogue(p):
 
 def plain(value, p, *, section="publications"):
     limit = p["advanced"][section]["max_title_chars"]
-    fc.need(isinstance(value, str) and ac.english_title(value, limit) == value,
+    fc.need(ac.editorial_text_allowed(value, limit),
             "invalid public display text")
     return value
 
@@ -243,6 +246,7 @@ def validate_section(p, section, rows, stamp, selection):
         for value in row.values():
             if isinstance(value, str):
                 fc.need(vs.public_text_allowed(value), "operations host in public card")
+                fc.need(vs.public_characters_allowed(value), "invalid public display text")
         for key in ("url", "fix_url"):
             if isinstance(row.get(key), str):
                 fc.need(vs.public_text_allowed(unquote(row[key])), "operations host in public card URL")
@@ -386,7 +390,7 @@ def render(p, snapshot, now, template):
     for row in sections["focus"]:
         blocks["focus"].append(
             f'<a class="feature-card" href="{e(row["url"])}"><div class="card-icon" aria-hidden="true">◇</div>'
-            f'<div><h3>{e(row["name"])}</h3><p>{e(row["description"])}</p>'
+            f'<div><h3>{e(row["name"])}</h3> <p>{e(row["description"])}</p> '
             f'<div class="tags"><span>{row["completed"]} completed activities</span>'
             f'<span>{row["active_days"]} active days</span></div></div>'
             '<span class="arrow" aria-hidden="true">→</span></a>')
@@ -394,7 +398,7 @@ def render(p, snapshot, now, template):
         tags = "".join(f"<span>{e(channel)}</span>" for channel in row["channels"] or ["Public source"])
         blocks["featured"].append(
             f'<a class="project-card" href="{e(row["url"])}"><h3>{e(row["name"])} '
-            f'<small aria-hidden="true">↗</small></h3><p>{e(row["description"])}</p>'
+            f'<small aria-hidden="true">↗</small></h3> <p>{e(row["description"])}</p> '
             f'<div class="tags">{tags}</div></a>')
     sources = {source["name"]: source["host"] for source in p["advanced"]["publications"]["sources"]}
     for row in sections["latest"]:
@@ -406,7 +410,7 @@ def render(p, snapshot, now, template):
         icon = {"ek.ox0.uk": "▱", "r2a.ox0.uk": "△", "blog.ox0.uk": "✎"}.get(sources[row["source"]], "•")
         blocks["latest"].append(
             f'<a class="update-item" href="{e(row["url"])}"><span class="update-icon" aria-hidden="true">{icon}</span>'
-            f'<span><small>{e(row["source"])}</small><strong>{e(row["title"])}</strong>'
+            f'<span><small>{e(row["source"])}</small> <strong>{e(row["title"])}</strong> '
             + (f'<em>{e(" · ".join(details))}</em>' if details else "") + "</span></a>")
     labels = {"report": "Technical report", "upstream_fix": "Verified upstream fix",
               "merged_pr": "Merged contribution"}
@@ -417,8 +421,8 @@ def render(p, snapshot, now, template):
                if row["fix_url"] else "")
         blocks["notable"].append(
             '<article class="update-item"><span class="update-icon" aria-hidden="true">◇</span><div>'
-            f'<small>{labels[row["kind"]]} · {e(row["repo"])}</small>'
-            f'<a href="{e(row["url"])}"><strong>{e(row["title"])}</strong></a>'
+            f'<small>{labels[row["kind"]]} · {e(row["repo"])}</small> '
+            f'<a href="{e(row["url"])}"><strong>{e(row["title"])}</strong></a> '
             f'<em>{date}</em>{fix}</div></article>')
     for section in SECTIONS:
         marker = "<!-- CURATION:" + section.upper() + " -->"
@@ -434,13 +438,65 @@ def render(p, snapshot, now, template):
                and all(x[1:] in parser.ids for x in parser.links if x.startswith("#")),
                "rendered site contract")
     vs.check_public_text("".join(parser.text), "rendered HTML text")
-    fc.need(not re.search(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]", template),
-            "non-English site text")
+    fc.need(vs.public_characters_allowed(template), "non-English or invalid site text")
     return template
 
 
+class PreviewCommitError(fc.CollectionError):
+    """Local output conflict or unsupported atomic commit; never source failure."""
+
+
+def require_new_destination(target):
+    if target.exists() or target.is_symlink():
+        raise PreviewCommitError("preview destination already exists")
+
+
+def commit_directory(source, target):
+    """Atomically move a sibling directory without replacing any destination."""
+    # POSIX rename alone replaces an existing empty directory. The named
+    # constants below are the OS ABI flags, not configurable policy.
+    try:
+        if os.name == "nt":
+            source.rename(target)  # Windows rename fails if destination exists.
+            return
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform.startswith("linux"):
+            at_fdcwd, rename_noreplace = -100, 1
+            rename = libc.renameat2
+            rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                               ctypes.c_char_p, ctypes.c_uint)
+            args = (at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(target), rename_noreplace)
+        elif sys.platform == "darwin":
+            rename_excl = 4
+            rename = libc.renamex_np
+            rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+            args = (os.fsencode(source), os.fsencode(target), rename_excl)
+        else:
+            raise PreviewCommitError("atomic no-replace directory commit unsupported")
+        rename.restype = ctypes.c_int
+        if rename(*args) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error))
+    except (OSError, AttributeError) as exc:
+        raise PreviewCommitError("atomic no-replace directory commit failed") from exc
+
+
+@contextmanager
+def staged_directory(target):
+    """Build privately; commit only on successful exit, clean up on failure."""
+    require_new_destination(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=".curation-", dir=target.parent))
+    try:
+        yield tmp
+        commit_directory(tmp, target)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+
+
 def build(p, api, client, now, target, previous=None, *, isolate=False):
-    fc.need(not target.exists() and not target.is_symlink(), "preview destination already exists")
+    require_new_destination(target)
     snapshot_policy(p)
     state = previous_selection(p, previous, now)
     snapshot, coverage = collect(p, api, client, now, state, isolate=isolate)
@@ -448,9 +504,7 @@ def build(p, api, client, now, target, previous=None, *, isolate=False):
     # Build into a sibling temporary directory; publish the preview only after
     # the selected sections and their explicit failure status validate. Never modify
     # the source tree or previous output.
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix=".curation-", dir=target.parent))
-    try:
+    with staged_directory(target) as tmp:
         public = tmp / "public"
         public.mkdir()
         (public / "index.html").write_text(html, encoding="utf-8")
@@ -464,11 +518,6 @@ def build(p, api, client, now, target, previous=None, *, isolate=False):
                                       ensure_ascii=True, allow_nan=False) + "\n", encoding="utf-8")
         (tmp / "coverage.json").write_text(json.dumps(coverage, indent=2, sort_keys=True,
                                       ensure_ascii=True, allow_nan=False) + "\n", encoding="utf-8")
-        fc.need(not target.exists() and not target.is_symlink(), "preview destination changed")
-        tmp.rename(target)
-    finally:
-        if tmp.exists():
-            shutil.rmtree(tmp)
     return snapshot
 
 
