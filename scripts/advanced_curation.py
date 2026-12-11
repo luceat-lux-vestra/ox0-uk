@@ -24,6 +24,8 @@ CLOSING = r"(?im)^ {0,3}(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)[ \t]+"
 FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
 CONTAINER_PREFIX = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t])|>")
 INDENT = re.compile(r"[ \t]*")
+INLINE_MARKER = re.compile(r"<!--|\x60+|<[A-Za-z/!?]")
+BACKTICK_RUN = re.compile(r"\x60+")
 
 
 def container_fence(line):
@@ -40,8 +42,9 @@ def container_fence(line):
 
 
 def closing_prose(body):
-    # Track comments and fences in source order. Mask comments without
-    # joining words or shifting the indentation of any remaining prose.
+    # Recognize only unambiguous closing prose, not arbitrary GFM.
+    # Track comments, fences and same-line code spans in source order.
+    # Ambiguous multiline spans or raw markup suppress inferred evidence.
     fence, comment = None, False
     prose = []
     for line in body.splitlines():
@@ -51,6 +54,9 @@ def closing_prose(body):
                 fence = None
             continue
         if not comment and match:
+            # A backtick fence info string cannot itself contain backticks.
+            if match[1][0] == "`" and "`" in match[2]:
+                return ""
             fence = match[1]
             continue
         # Without a GFM block parser we cannot prove the scope of a fence
@@ -67,13 +73,34 @@ def closing_prose(body):
                 pos = stop
                 comment = end < 0
             else:
-                begin = line.find("<!--", pos)
-                if begin < 0:
+                marker = INLINE_MARKER.search(line, pos)
+                if marker is None:
                     parts.append(line[pos:])
                     break
+                begin, token = marker.start(), marker[0]
                 parts.append(line[pos:begin])
-                pos = begin
-                comment = True
+                if token == "<!--":
+                    pos = begin
+                    comment = True
+                elif token[0] == "<":
+                    # Raw HTML can change block/inline interpretation across
+                    # lines. Do not infer closing prose from ambiguous markup.
+                    return ""
+                else:
+                    # An escaped opener can change delimiter pairing. Abstain
+                    # rather than misread its later run as an inline closer.
+                    if begin and line[begin - 1] == "\\":
+                        return ""
+                    close = next((run for run in BACKTICK_RUN.finditer(line, marker.end())
+                                  if len(run[0]) == len(token)), None)
+                    if close is None:
+                        # The span may cross lines (or be unmatched). No
+                        # complete GFM parser is available; fail closed.
+                        return ""
+                    # Keep a non-whitespace barrier: a leading code span
+                    # must not turn a following keyword into a line start.
+                    parts.append("\x00" * (close.end() - begin))
+                    pos = close.end()
         prose.append("".join(parts))
     return "\n".join(prose)
 
