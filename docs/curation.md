@@ -345,6 +345,24 @@ the production schedule or deployment permissions.
 
 PR-file pagination uses a dedicated configured budget covering the 3,000-file limit. All retry delays share the same per-request budget. Bounded HTTP reads reject truncated fixed-length bodies; incomplete chunked responses reach the collection fallback or failed live verification. Writing requires its locale catalogue, ambiguous page evidence attributes are rejected, fenced examples (including unclosed fences) cannot establish upstream fixes, and selected Featured repository eligibility is rechecked after collection. Retention requires both live-byte comparisons. These are independently exercised by offline regression tests; external source compatibility requires live revalidation.
 
+### Input and section completion contract
+
+External JSON from GitHub, Blog and Marketplace, and restored observation state
+uses a shared decoder that rejects malformed and excessively nested JSON as a
+collection error. Object reads and search/list members are shape-checked before
+field access. Expected external-data processing failures (value/type/key/
+attribute/overflow/recursion errors and XML parse errors) are confined to the
+section collecting and projecting that data; strict preview raises the original
+failure. A section is complete only after its projected cards pass the same
+semantic validation used for the combined snapshot, including the shared
+operations-host prohibition on decoded URLs and display text. Invalid Focus
+projection clears selection before Featured ranking. Final project identity
+revalidation remains fail-closed; arbitrary internal assertions and resource
+exhaustion are not treated as expected source failures. Degraded publication
+still fails the workflow and does not advance observation state. Nested fence
+prefix scanning consumes input monotonically, without ambiguous whitespace
+backtracking. Final combined artifact validation remains mandatory.
+
 ### Additional review hardening
 
 A valid bounded Marketplace response with no eligible stable update supplies no Marketplace maturity evidence; GitHub release evidence remains independent. Malformed eligibility, identity and transport errors still fail closed. Closing-prose scanning preserves comment/fence order and ignores tab-indented code; ambiguous nested/container fences conservatively disqualify inferred closing evidence for the body rather than attempting a full GFM parser; upstream fix merge dates must satisfy the same recency window as authored merged PRs. Template and text-only element contents (including scripting-enabled noscript) are not document metadata. UTC overflow, insufficient search budgets and identity mismatches fail through the appropriate collection/visibility gates; HTTP error responses close before retry. Standalone preview validates all staged public files before its atomic rename.
