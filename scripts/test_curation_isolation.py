@@ -25,7 +25,9 @@ class IsolationTest(unittest.TestCase):
         self.addCleanup(self.stack.close)
         def mock(module, name, **kwargs):
             return self.stack.enter_context(patch.object(module, name, **kwargs))
-        self.focus = mock(fc, "collect", return_value=(set(), [], {}))
+        self.focus_report = {str(row["id"]): {"eligible": True, "default_branch": "main"}
+                             for row in self.p["projects"] if row["focus"]}
+        self.focus = mock(fc, "collect", return_value=(set(), [], self.focus_report))
         mock(fc, "rank", return_value=[])
         mock(fc, "select", return_value=self.s["selection"])
         mock(cp, "focus_cards", return_value=self.cards["focus"])
@@ -70,7 +72,7 @@ class IsolationTest(unittest.TestCase):
 
     def test_malformed_utf8_source_uses_real_adapter_and_isolated_boundary(self):
         cfg = self.p["advanced"]["publications"]
-        source = cfg["sources"][0]
+        source = next(row for row in cfg["sources"] if row["host"] == "ek.ox0.uk")
         class Client:
             def get(self, *args):
                 return b"\xff"
@@ -129,6 +131,19 @@ class IsolationTest(unittest.TestCase):
         self.meta.return_value = (True, "main")
         self.assertEqual(cp.collect(self.p, None, None, NOW)[0]["sections"], self.cards)
 
+    def test_excluded_focus_support_must_remain_in_same_eligibility_state(self):
+        family = self.s["selection"]["selected"][0]
+        support = {"id": 987654321, "family": family, "role": "support",
+                   "focus": True, "featured": False, "name": "support-fixture"}
+        self.p["projects"].append(support)
+        self.focus_report[str(support["id"])] = {"eligible": False, "default_branch": "main"}
+        self.meta.side_effect = lambda api, p, row: (row["id"] != support["id"], "main")
+        self.assertEqual(self.collect()["sections"], self.cards)
+        self.meta.side_effect = lambda api, p, row: (True, "main")
+        self.assertEqual(self.collect()["unavailable"], ["focus", "featured"])
+        self.focus_report.pop(str(support["id"]))
+        self.assertEqual(self.collect()["unavailable"], ["focus", "featured"])
+
     def test_real_malformed_blog_response_only_disables_latest(self):
         import blog_locale as bl
         from test_blog_locale import ManifestAPI
@@ -137,7 +152,8 @@ class IsolationTest(unittest.TestCase):
         def get(path, **query):
             return [] if path.endswith("/article.json") else original(path, **query)
         api.get = get
-        source = self.p["advanced"]["publications"]["sources"][2]
+        source = next(row for row in self.p["advanced"]["publications"]["sources"]
+                      if row["host"] == "blog.ox0.uk")
         self.latest.side_effect = lambda *args: bl.collect_locales(
             api, self.p, source, lambda *args: {"fork": False, "archived": False, "default_branch": "main"})
         self.assertEqual(self.collect()["unavailable"], ["latest"])
@@ -229,8 +245,9 @@ class IsolationTest(unittest.TestCase):
     def test_total_failure_retains_original_exception_boundary(self):
         for method in (self.focus, self.featured, self.latest, self.notable):
             method.side_effect = fc.CollectionError("unavailable")
-        with self.assertRaises(fc.CollectionError):
+        with self.assertRaises(fc.CollectionError) as ordinary:
             self.collect()
+        self.assertIs(type(ordinary.exception), fc.CollectionError)
         self.featured.side_effect = fc.VisibilityError("revoked")
         with self.assertRaises(fc.VisibilityError):
             self.collect()
