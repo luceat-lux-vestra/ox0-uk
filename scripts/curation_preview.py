@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
 import advanced_curation as ac
@@ -19,6 +20,7 @@ ROOT = fc.ROOT
 TEMPLATE = ROOT / "templates" / "index.html"
 SCHEMA = 1
 SECTIONS = ("focus", "featured", "latest", "notable")
+SECTION_ERRORS = (fc.CollectionError, ET.ParseError) + fc.DATA_ERRORS
 
 
 def snapshot_policy(p):
@@ -121,12 +123,21 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
     selection = {"selected": [], "challenge": None, "date": now.date().isoformat()}
 
     def attempt(name, operation):
+        nonlocal selection
         try:
             operation()
-        except (fc.CollectionError, ET.ParseError) as exc:
+            validate_section(p, name, sections[name], now, selection)
+        except SECTION_ERRORS as exc:
+            # A section is complete only after projection AND validation.
+            # Unexpected data-shape/decoder errors are unavailable, not empty
+            # success; strict preview still raises, and degraded CI still fails.
             if not isolate:
                 raise
             errors[name] = exc
+            sections[name] = []
+            coverage.pop(name, None)
+            if name == "focus":
+                selection = {"selected": [], "challenge": None, "date": now.date().isoformat()}
 
     def focus():
         nonlocal selection
@@ -161,7 +172,7 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
     if failure is None:
         try:
             recheck_projects(api, p, selection["selected"], sections["featured"])
-        except (fc.CollectionError, ET.ParseError) as exc:
+        except SECTION_ERRORS:
             # Unconfirmed final eligibility is a visibility failure, so stale
             # retained project evidence cannot bypass the final gate either.
             failure = fc.VisibilityError("final selected project eligibility not confirmed")
@@ -215,6 +226,105 @@ def validate_selection(p, selection, now):
                 "invalid challenger")
 
 
+def validate_section(p, section, rows, stamp, selection):
+    limits = {"focus": p["focus"]["slots"], "featured": p["advanced"]["portfolio"]["slots"],
+              "latest": p["advanced"]["publications"]["max_items"],
+              "notable": sum(p["advanced"]["impact"][k] for k in ("report_slots", "outcome_slots"))}
+    fc.need(isinstance(rows, list) and len(rows) <= limits[section], "section size invalid")
+    seen = set()
+    for row in rows:
+        fc.need(isinstance(row, dict) and isinstance(row.get("url"), str) and
+                row["url"] not in seen, "invalid or duplicate card")
+        seen.add(row["url"])
+    # Same operations-host policy as the final Site parser; check serialized
+    # card text and decoded navigation attributes before committing the section.
+    for row in rows:
+        for value in row.values():
+            if isinstance(value, str):
+                fc.need(vs.public_text_allowed(value), "operations host in public card")
+        for key in ("url", "fix_url"):
+            if isinstance(row.get(key), str):
+                fc.need(vs.public_text_allowed(unquote(row[key])), "operations host in public card URL")
+    if section in ("focus", "featured"):
+        for row in rows:
+            keys(row, "id name description url " + ("completed active_days" if section == "focus" else "channels"))
+            fc.need(type(row["id"]) is int, "invalid project ID")
+            expected = project_card(p, row["id"], section)
+            fc.need(all(row[k] == v for k, v in expected.items()), "project projection mismatch")
+            if section == "focus":
+                fc.need(fc.positive(row["completed"]) and fc.positive(row["active_days"]) and
+                        row["active_days"] <= p["focus"]["lookback_days"] + 1 and
+                        row["active_days"] <= row["completed"], "invalid focus counts")
+            else:
+                fc.need(row["channels"] in ([], ["GitHub Release"], ["JetBrains Marketplace"],
+                                            ["GitHub Release", "JetBrains Marketplace"]), "invalid channel")
+                if "JetBrains Marketplace" in row["channels"]:
+                    fc.need(catalogue(p)[row["id"]].get("marketplace_id"), "unconfigured channel")
+    if section == "focus":
+        validate_selection(p, selection, stamp)
+        fc.need([r["id"] for r in rows] == selection["selected"],
+                "focus selection mismatch")
+    if section == "latest":
+        sources = {row["name"]: row for row in p["advanced"]["publications"]["sources"]}
+        used = set()
+        for row in rows:
+            keys(row, "source title url language published date_source url_evidence")
+            source = sources.get(row["source"])
+            fc.need(source and row["source"] not in used and ac.public_url(row["url"], source["host"]),
+                    "invalid publication source")
+            used.add(row["source"])
+            plain(row["title"], p)
+            fc.need(isinstance(row["language"], str) and
+                    re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]+)*", row["language"]) and
+                    row["language"].split("-")[0].lower() in source["allowed_languages"],
+                    "invalid publication language")
+            fc.need(row["url_evidence"] == "canonical" or (
+                    source["url_authority"] == "canonical_or_og_sitemap" and
+                    row["url_evidence"] == "og_url_and_public_sitemap"), "invalid URL evidence")
+            if row["published"] is None:
+                fc.need(source["date_authority"] == "page_or_feed_order" and
+                        row["date_source"] == "feed_order_only", "unverified date policy")
+            else:
+                fc.need(fc.utc(row["published"]) <= stamp and
+                        (row["date_source"] == "page_publication_metadata" or
+                         (source["date_authority"] == "feed" and
+                          row["date_source"] == "publisher_rss_pubdate")), "invalid publication date")
+    if section == "notable":
+        repos, outcomes, reports = set(), 0, 0
+        for row in rows:
+            keys(row, "repo number kind title url created outcome_at fix_url")
+            repo = row["repo"]
+            fc.need(isinstance(repo, str) and ac.REPO.fullmatch(repo) and
+                    all(x not in {".", ".."} for x in repo.split("/")) and
+                    repo.split("/")[0].casefold() != p["owner"].casefold() and
+                    repo.casefold() not in repos and fc.positive(row["number"]),
+                    "invalid upstream identity")
+            repos.add(repo.casefold())
+            plain(row["title"], p, section="impact")
+            kind = row["kind"]
+            fc.need(kind in {"report", "upstream_fix", "merged_pr"}, "invalid contribution kind")
+            base = "https://github.com/" + repo
+            fc.need(row["url"] == base + ("/pull/" if kind == "merged_pr" else "/issues/") +
+                    str(row["number"]), "invalid upstream URL")
+            created = fc.utc(row["created"])
+            fc.need(created <= stamp, "future contribution")
+            if kind == "report":
+                reports += 1
+                fc.need(row["fix_url"] is None and row["outcome_at"] is None, "invalid report outcome")
+            else:
+                outcomes += 1
+                fc.need(created <= fc.utc(row["outcome_at"]) <= stamp, "invalid outcome date")
+                if kind == "upstream_fix":
+                    fc.need(isinstance(row["fix_url"], str) and
+                            re.fullmatch(re.escape(base) + r"/pull/[1-9][0-9]*", row["fix_url"]),
+                            "invalid upstream fix link")
+                else:
+                    fc.need(row["fix_url"] is None, "invalid authored PR fix link")
+        impact = p["advanced"]["impact"]
+        fc.need(outcomes <= impact["outcome_slots"] and reports <= impact["report_slots"],
+                "contribution slot mismatch")
+
+
 def validate_snapshot(p, snapshot, now):
     snapshot_policy(p)
     keys(snapshot, "schema policy_sha256 as_of selection sections content_sha256" +
@@ -232,91 +342,8 @@ def validate_snapshot(p, snapshot, now):
             and all(sections[name] == [] for name in unavailable), "invalid unavailable sections")
     if "focus" in unavailable:
         fc.need(snapshot["selection"]["challenge"] is None, "unavailable focus challenge")
-    limits = {"focus": p["focus"]["slots"], "featured": p["advanced"]["portfolio"]["slots"],
-              "latest": p["advanced"]["publications"]["max_items"],
-              "notable": sum(p["advanced"]["impact"][k] for k in ("report_slots", "outcome_slots"))}
     for section in SECTIONS:
-        rows = sections[section]
-        fc.need(isinstance(rows, list) and len(rows) <= limits[section], "section size invalid")
-        seen = set()
-        for row in rows:
-            fc.need(isinstance(row, dict) and isinstance(row.get("url"), str) and
-                    row["url"] not in seen, "invalid or duplicate card")
-            seen.add(row["url"])
-    for section in ("focus", "featured"):
-        for row in sections[section]:
-            keys(row, "id name description url " + ("completed active_days" if section == "focus" else "channels"))
-            fc.need(type(row["id"]) is int, "invalid project ID")
-            expected = project_card(p, row["id"], section)
-            fc.need(all(row[k] == v for k, v in expected.items()), "project projection mismatch")
-            if section == "focus":
-                fc.need(fc.positive(row["completed"]) and fc.positive(row["active_days"]) and
-                        row["active_days"] <= p["focus"]["lookback_days"] + 1 and
-                        row["active_days"] <= row["completed"], "invalid focus counts")
-            else:
-                fc.need(row["channels"] in ([], ["GitHub Release"], ["JetBrains Marketplace"],
-                                            ["GitHub Release", "JetBrains Marketplace"]), "invalid channel")
-                if "JetBrains Marketplace" in row["channels"]:
-                    fc.need(catalogue(p)[row["id"]].get("marketplace_id"), "unconfigured channel")
-    fc.need([r["id"] for r in sections["focus"]] == snapshot["selection"]["selected"],
-            "focus selection mismatch")
-    sources = {row["name"]: row for row in p["advanced"]["publications"]["sources"]}
-    used = set()
-    for row in sections["latest"]:
-        keys(row, "source title url language published date_source url_evidence")
-        source = sources.get(row["source"])
-        fc.need(source and row["source"] not in used and ac.public_url(row["url"], source["host"]),
-                "invalid publication source")
-        used.add(row["source"])
-        plain(row["title"], p)
-        fc.need(isinstance(row["language"], str) and
-                re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]+)*", row["language"]) and
-                row["language"].split("-")[0].lower() in source["allowed_languages"],
-                "invalid publication language")
-        fc.need(row["url_evidence"] == "canonical" or (
-                source["url_authority"] == "canonical_or_og_sitemap" and
-                row["url_evidence"] == "og_url_and_public_sitemap"), "invalid URL evidence")
-        if row["published"] is None:
-            fc.need(source["date_authority"] == "page_or_feed_order" and
-                    row["date_source"] == "feed_order_only", "unverified date policy")
-        else:
-            fc.need(fc.utc(row["published"]) <= stamp and
-                    (row["date_source"] == "page_publication_metadata" or
-                     (source["date_authority"] == "feed" and
-                      row["date_source"] == "publisher_rss_pubdate")), "invalid publication date")
-    repos, outcomes, reports = set(), 0, 0
-    for row in sections["notable"]:
-        keys(row, "repo number kind title url created outcome_at fix_url")
-        repo = row["repo"]
-        fc.need(isinstance(repo, str) and ac.REPO.fullmatch(repo) and
-                all(x not in {".", ".."} for x in repo.split("/")) and
-                repo.split("/")[0].casefold() != p["owner"].casefold() and
-                repo.casefold() not in repos and fc.positive(row["number"]),
-                "invalid upstream identity")
-        repos.add(repo.casefold())
-        plain(row["title"], p, section="impact")
-        kind = row["kind"]
-        fc.need(kind in {"report", "upstream_fix", "merged_pr"}, "invalid contribution kind")
-        base = "https://github.com/" + repo
-        fc.need(row["url"] == base + ("/pull/" if kind == "merged_pr" else "/issues/") +
-                str(row["number"]), "invalid upstream URL")
-        created = fc.utc(row["created"])
-        fc.need(created <= stamp, "future contribution")
-        if kind == "report":
-            reports += 1
-            fc.need(row["fix_url"] is None and row["outcome_at"] is None, "invalid report outcome")
-        else:
-            outcomes += 1
-            fc.need(created <= fc.utc(row["outcome_at"]) <= stamp, "invalid outcome date")
-            if kind == "upstream_fix":
-                fc.need(isinstance(row["fix_url"], str) and
-                        re.fullmatch(re.escape(base) + r"/pull/[1-9][0-9]*", row["fix_url"]),
-                        "invalid upstream fix link")
-            else:
-                fc.need(row["fix_url"] is None, "invalid authored PR fix link")
-    impact = p["advanced"]["impact"]
-    fc.need(outcomes <= impact["outcome_slots"] and reports <= impact["report_slots"],
-            "contribution slot mismatch")
+        validate_section(p, section, sections[section], stamp, snapshot["selection"])
     fc.need(snapshot["content_sha256"] == content_digest(sections, unavailable), "snapshot content digest mismatch")
 
 
