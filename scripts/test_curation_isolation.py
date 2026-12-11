@@ -62,6 +62,21 @@ class IsolationTest(unittest.TestCase):
         self.assertEqual(self.featured.call_args.args[3], [])
         self.assertEqual(s["sections"]["featured"], self.cards["featured"])
 
+    def test_failed_focus_discards_release_observations_before_featured(self):
+        def focus(api, p, now, evidence):
+            with patch.object(evidence, "clear", wraps=evidence.clear) as clear:
+                self.release_clear = clear
+                # The same evidence instance reaches Featured, but is cleared
+                # by the section boundary after this failed observation.
+                self.release_evidence = evidence
+            evidence.clear = self.release_clear
+            raise fc.CollectionError("incomplete Focus")
+        self.focus.side_effect = focus
+        s = self.collect()
+        self.assertEqual(s["unavailable"], ["focus"])
+        self.assertIs(self.featured.call_args.args[5], self.release_evidence)
+        self.release_clear.assert_called_once_with()
+
     def test_rss_parse_failure_does_not_hide_projects_or_upstream(self):
         self.latest.side_effect = ET.ParseError("invalid feed")
         s = self.collect()

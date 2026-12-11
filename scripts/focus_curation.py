@@ -438,7 +438,49 @@ def metadata(api, policy, row):
     return (not data["archived"] and not data["fork"], branch)
 
 
-def collect(api, policy, as_of):
+@dataclass(frozen=True)
+class StableRelease:
+    identity: int
+    published: datetime
+    tag: object
+
+
+class ReleaseEvidence:
+    """One collection's complete, normalized stable-release observations.
+
+    The caller must independently verify repository eligibility before and after
+    using this evidence. No repository metadata, failed fetches or raw bodies
+    are cached, and this object is never restored from persisted state.
+    """
+    def __init__(self, api):
+        self.api = api
+        self._observations = {}
+
+    def get(self, repository_id, repo):
+        need(positive(repository_id), "invalid release repository identity")
+        key = (repository_id, repo)
+        if key not in self._observations:
+            rows = self.api.pages("/repos/" + repo + "/releases")
+            stable, seen = [], set()
+            for row in rows:
+                identity = row.get("id")
+                need(positive(identity) and identity not in seen, "duplicate release identity")
+                seen.add(identity)
+                if row.get("draft") is not False or row.get("prerelease") is not False:
+                    continue
+                tag = row.get("tag_name")
+                stable.append(StableRelease(identity, utc(row.get("published_at")),
+                                            tag if isinstance(tag, str) else None))
+            self._observations[key] = tuple(stable)
+        return self._observations[key]
+
+    def clear(self):
+        self._observations.clear()
+
+
+def collect(api, policy, as_of, releases=None):
+    if releases is None:
+        releases = ReleaseEvidence(api)
     start = as_of - timedelta(days=policy["focus"]["lookback_days"])
     since = start.date().isoformat()
     owner = policy["owner"]
@@ -499,20 +541,13 @@ def collect(api, policy, as_of):
                                            "/pull/" + str(number)))
                     counts["classified"] += 1
         if row["role"] == "product":
-            releases = api.pages(root + "/releases")
-            release_ids = set()
-            for release in releases:
-                rid = release.get("id")
-                need(positive(rid) and rid not in release_ids, "duplicate release")
-                release_ids.add(rid)
-                if release.get("draft") is not False or release.get("prerelease") is not False:
-                    continue
-                at = utc(release.get("published_at"))
+            for release in releases.get(identity, repo):
+                at = release.published
                 if start <= at <= as_of:
-                    tag = release.get("tag_name")
+                    tag = release.tag
                     need(isinstance(tag, str) and tag, "missing release tag")
                     from urllib.parse import quote
-                    events.append(Activity(identity, row["family"], "release", rid, "release",
+                    events.append(Activity(identity, row["family"], "release", release.identity, "release",
                                            at.isoformat(), "https://github.com/" + repo +
                                            "/releases/tag/" + quote(tag, safe="")))
                     counts["releases"] += 1

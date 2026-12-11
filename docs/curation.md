@@ -37,7 +37,15 @@ changed. CI/dependency/governance churn is conservatively excluded, actual
 source changes qualify as product work, and test/benchmark paths plus an
 evidence-bearing title may qualify as proof activity. This is a heuristic for
 activity classification, not proof of test success or architectural quality.
-Unknown/ambiguous paths are not scored. No raw PR body, title, patch, token or
+Unknown/ambiguous paths are not scored. Focus and Featured share one run-scoped, immutable normalized stable-release
+observation per repository identity/name, only after a complete validated
+release list. Failed reads are not cached; an incomplete Focus section discards
+its observations before Featured. Standalone collectors and retention checks
+create fresh observations. Repository eligibility checks always query the API,
+including final selected-project gates. This avoids duplicate release-list
+pagination without caching visibility or persisting release evidence. It is
+still an observation, not a transactional view of concurrent GitHub changes.
+No raw PR body, title, patch, token or
 untrusted HTML is persisted by the CLI. Output contains only normalized public
 identity, event type/date/URL, source coverage and selected family IDs.
 

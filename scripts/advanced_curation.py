@@ -179,8 +179,10 @@ def featured_rank(p, candidates, focus=()):
                                            row["id"]))[:cfg["slots"]]
 
 
-def collect_featured(api, p, now, focus=(), marketplace_client=None):
+def collect_featured(api, p, now, focus=(), marketplace_client=None, releases=None):
     candidates = []
+    if releases is None:
+        releases = fc.ReleaseEvidence(api)
     marketplace_client = marketplace_client or FeedClient(p)
     for row in p["projects"]:
         if not row["featured"]:
@@ -196,17 +198,8 @@ def collect_featured(api, p, now, focus=(), marketplace_client=None):
         readme = fc.get_object(api, "/repos/" + repo + "/readme")
         fc.need(isinstance(readme, dict) and fc.positive(readme.get("size")),
                 "documentation evidence unavailable")
-        releases = api.pages("/repos/" + repo + "/releases")
-        ids = set()
-        stable = []
-        for release in releases:
-            rid = release.get("id")
-            fc.need(fc.positive(rid) and rid not in ids, "duplicate release identity")
-            ids.add(rid)
-            if release.get("draft") is False and release.get("prerelease") is False:
-                at = fc.utc(release.get("published_at"))
-                if at <= now:
-                    stable.append(at)
+        stable = [release.published for release in releases.get(row["id"], repo)
+                  if release.published <= now]
         marketplace = collect_marketplace(marketplace_client, p, row["marketplace_xml_id"], row["marketplace_id"], now) if row.get("marketplace_xml_id") else None
         final = repo_meta(api, repo, row["id"])
         if final["fork"] != meta["fork"] or final["archived"] != meta["archived"]:

@@ -138,6 +138,7 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
     # Preview is strict; production can emit only fully collected fresh sections.
     sections = {name: [] for name in SECTIONS}
     coverage, errors = {}, {}
+    release_evidence = fc.ReleaseEvidence(api)
     selection = {"selected": [], "challenge": None, "date": now.date().isoformat()}
 
     def attempt(name, operation):
@@ -155,18 +156,20 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
             sections[name] = []
             coverage.pop(name, None)
             if name == "focus":
+                # Do not share observations from an incomplete Focus section.
+                release_evidence.clear()
                 selection = {"selected": [], "challenge": None, "date": now.date().isoformat()}
 
     def focus():
         nonlocal selection
-        eligible, events, report = fc.collect(api, p, now)
+        eligible, events, report = fc.collect(api, p, now, release_evidence)
         ranked = fc.rank(p, eligible, events, now)
         chosen = fc.select(p, ranked, now, previous)
         cards = focus_cards(p, ranked, chosen)
         selection, sections["focus"], coverage["focus"] = chosen, cards, report
 
     def featured():
-        rows = ac.collect_featured(api, p, now, selection["selected"], client)
+        rows = ac.collect_featured(api, p, now, selection["selected"], client, release_evidence)
         sections["featured"] = featured_cards(p, rows)
 
     def latest():

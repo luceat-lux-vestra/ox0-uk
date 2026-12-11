@@ -260,6 +260,52 @@ class CollectorTest(unittest.TestCase):
         self.assertNotIn("RAW PATCH", snapshot)
         self.assertNotIn("feat:", snapshot)
 
+    def test_release_observation_shared_by_real_focus_and_featured_collectors(self):
+        import advanced_curation as ac
+        row = self.p["projects"][0]
+        row.update(featured=True, display_name="Alpha", description="Synthetic product.")
+        self.p["projects"][1]["featured"] = False
+        self.p["advanced"]["portfolio"].update(slots=1, min_score=6,
+                                               weights={"documented": 2, "stable_release": 4, "adoption": 1})
+        original = self.api.get
+        def get(path, **query):
+            if path.endswith("/readme"):
+                self.api.calls.append(path)
+                return {"size": 1}
+            return original(path, **query)
+        self.api.get = get
+        evidence = fc.ReleaseEvidence(self.api)
+        _, events, _ = fc.collect(self.api, self.p, NOW, evidence)
+        selected = ac.collect_featured(self.api, self.p, NOW, releases=evidence)
+        self.assertEqual([r["id"] for r in selected], [101])
+        self.assertTrue(any(e.kind == "release" for e in events))
+        self.assertEqual(self.api.calls.count("/repos/example/alpha/releases"), 1)
+        self.assertEqual(self.api.meta_count, 5)
+        self.api.private = True
+        with self.assertRaises(fc.VisibilityError):
+            ac.collect_featured(self.api, self.p, NOW, releases=evidence)
+        self.assertEqual(self.api.calls.count("/repos/example/alpha/releases"), 1)
+        self.api.private = False
+        ac.collect_featured(self.api, self.p, NOW)
+        self.assertEqual(self.api.calls.count("/repos/example/alpha/releases"), 2)
+
+    def test_release_observation_does_not_cache_failed_or_partial_reads(self):
+        evidence = fc.ReleaseEvidence(self.api)
+        original = self.api.pages
+        valid = {"id": 22, "draft": False, "prerelease": False,
+                 "published_at": NOW.isoformat(), "tag_name": "v1"}
+        with patch.object(self.api, "pages", side_effect=[[valid, valid], [valid]]) as pages:
+            with self.assertRaisesRegex(fc.CollectionError, "duplicate release"):
+                evidence.get(101, "example/alpha")
+            rows = evidence.get(101, "example/alpha")
+            self.assertEqual(rows[0].identity, 22)
+            self.assertIs(evidence.get(101, "example/alpha"), rows)
+            self.assertEqual(pages.call_count, 2)
+        self.api.pages = original
+        evidence.clear()
+        self.assertEqual(evidence.get(101, "example/alpha")[0].identity, 22)
+        self.assertEqual(self.api.calls.count("/repos/example/alpha/releases"), 1)
+
     def test_private_repo_rejected_before_activity_requests(self):
         self.api.private = True
         with self.assertRaises(fc.VisibilityError):
