@@ -79,6 +79,42 @@ class BoundaryTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product", issue, NOW, cfg))
 
+    def test_nested_fences_cannot_prove_fix(self):
+        cfg = self.p["advanced"]["impact"]
+        issue = {"number": 12, "state": "closed", "state_reason": "completed",
+                 "created_at": "2025-01-01T00:00:00Z", "closed_at": PAST}
+        for body in ("- ~~~\n  Fixes #12\n  ~~~",
+                     "1. ```\n   Fixes #12\n   ```",
+                     "> ~~~\n> Fixes #12\n> ~~~",
+                     "- item\n    ~~~\n  Fixes #12\n    ~~~"):
+            with self.subTest(body=body):
+                self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product", issue, NOW, cfg))
+        self.assertIsNotNone(ac.verified_fix(FixAPI("Fixes #12"), "upstream/product", issue, NOW, cfg))
+
+    def test_inert_text_metadata_not_document_evidence(self):
+        link = '<link rel="canonical" href="https://blog.ox0.uk/test/">'
+        for tag in ("noscript", "title", "textarea", "xmp", "iframe", "noembed", "noframes"):
+            for suffix in ("", "/"):
+                with self.subTest(tag=tag, suffix=suffix):
+                    parser = ac.PageMeta()
+                    parser.feed('<html lang="en"><head><' + tag + suffix + '>' + link +
+                                '</' + tag + '>' + link + '</head></html>')
+                    parser.close()
+                    self.assertEqual(parser.canonicals, ["https://blog.ox0.uk/test/"])
+        parser = ac.PageMeta()
+        parser.feed('<html lang="en"><plaintext>' + link)
+        self.assertEqual(parser.canonicals, [])
+
+    def test_schema_version_rejects_boolean_and_float(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "policy.json"
+            for schema in (True, 1.0, False, "1"):
+                path.write_text(json.dumps(dict(self.p, schema=schema)), encoding="utf-8")
+                with self.subTest(schema=schema), self.assertRaisesRegex(fc.CollectionError, "unsupported policy"):
+                    fc.policy_load(path)
+            path.write_text(json.dumps(self.p), encoding="utf-8")
+            self.assertEqual(fc.policy_load(path)["schema"], 1)
+
     def test_template_metadata_not_document_evidence(self):
         link = '<link rel="canonical" href="https://blog.ox0.uk/test/">'
         parser = ac.PageMeta()
