@@ -310,7 +310,17 @@ Publication decisions:
   deploy changed content, including static CSS changes. Cache fresh observation.
 - Partial collection failure: each complete section can publish its own freshly
   verified cards; failed sections are explicitly unavailable (not successful empty
-  rankings). Never copy old cards into this artifact or advance cached selection.
+  rankings). Latest also isolates complete publication origins (Knowledge,
+  Research, Writing): a failure discards all candidate rows from that origin,
+  while other complete origins remain eligible. The snapshot records
+  `partial_latest` in configured source order, binds it to the content digest,
+  rejects cards from failed origins and renders an explicit source notice.
+  An origin is complete only after collection and validation of its potential
+  selected card. All-origin failure is a Latest section failure; visibility
+  errors remain visible to the all-section retention gate. Strict preview and
+  retention still require all origins. Any partial origin marks the refresh
+  degraded, even if its cards would not have won a slot. Never copy old cards
+  into this artifact or advance cached selection.
   Featured uses no Focus tie-breaker if Focus failed. Project sections share a
   visibility boundary: a confirmed project visibility failure suppresses both;
   every surviving selected project is rechecked after all collectors, including

@@ -417,35 +417,62 @@ def latest_rank(rows, limit):
     return selected
 
 
-def collect_latest(client, p, now, api=None):
+def collect_publication_source(client, source, cfg, now, api, p):
+    """Return evidence from one origin only after its entire collection completes."""
+    verified = []
+    host = source["host"]
+    data = client.get("https://" + host + source["path"], host,
+                      cfg["max_feed_bytes"], "application/rss+xml, application/xml")
+    candidates = parse_feed(data, source, cfg, now)
+    sitemap = (parse_sitemap(client.get("https://" + host + source["sitemap_path"], host,
+                                        cfg["max_feed_bytes"], "application/xml"), host, cfg)
+               if source["url_authority"] == "canonical_or_og_sitemap" else None)
+    fc.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
+            "Writing requires public locale catalogue")
+    locales = collect_locales(api, p, source, repo_meta) if "locale_catalogue" in source else None
+    reasons, admitted = {}, 0
+    for row in candidates:
+        if locales is not None:
+            slug = unquote(urlsplit(row["url"]).path.rstrip("/").rsplit("/", 1)[-1])
+            if locales.get(slug) != "en":
+                reasons["english_manifest_not_confirmed"] = reasons.get("english_manifest_not_confirmed", 0) + 1
+                continue
+        result, reason = verify_publication(client, row, source, cfg, now, sitemap) if sitemap is not None else verify_publication(client, row, source, cfg, now)
+        if result:
+            verified.append(result)
+            admitted += 1
+        else:
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return verified, {"status": "complete", "feed_candidates": len(candidates),
+                      "verified": admitted, "rejections": reasons}
+
+
+def collect_latest(client, p, now, api=None, isolate=False, validate=None):
+    """Strict by default; production can isolate a failed publication origin."""
     cfg = p["advanced"]["publications"]
-    verified, coverage = [], {}
+    verified, coverage, failures = [], {}, []
     for source in cfg["sources"]:
-        host = source["host"]
-        data = client.get("https://" + host + source["path"], host,
-                          cfg["max_feed_bytes"], "application/rss+xml, application/xml")
-        candidates = parse_feed(data, source, cfg, now)
-        sitemap = (parse_sitemap(client.get("https://" + host + source["sitemap_path"], host,
-                                            cfg["max_feed_bytes"], "application/xml"), host, cfg)
-                   if source["url_authority"] == "canonical_or_og_sitemap" else None)
-        fc.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
-                "Writing requires public locale catalogue")
-        locales = collect_locales(api, p, source, repo_meta) if "locale_catalogue" in source else None
-        reasons, admitted = {}, 0
-        for row in candidates:
-            if locales is not None:
-                slug = unquote(urlsplit(row["url"]).path.rstrip("/").rsplit("/", 1)[-1])
-                if locales.get(slug) != "en":
-                    reasons["english_manifest_not_confirmed"] = reasons.get("english_manifest_not_confirmed", 0) + 1
-                    continue
-            result, reason = verify_publication(client, row, source, cfg, now, sitemap) if sitemap is not None else verify_publication(client, row, source, cfg, now)
-            if result:
-                verified.append(result)
-                admitted += 1
-            else:
-                reasons[reason] = reasons.get(reason, 0) + 1
-        coverage[source["name"]] = {"feed_candidates": len(candidates), "verified": admitted,
-                                    "rejections": reasons}
+        name = source["name"]
+        try:
+            rows, report = collect_publication_source(client, source, cfg, now, api, p)
+            # Validate the origin's potential card before it participates in
+            # cross-origin selection. A later source failure cannot leak an
+            # earlier, partially collected card from that same origin.
+            if validate is not None:
+                validate(latest_rank(rows, 1))
+        except (fc.CollectionError, ET.ParseError) + fc.DATA_ERRORS as exc:
+            if not isolate:
+                raise
+            failures.append(exc)
+            coverage[name] = {"status": "unavailable", "error": type(exc).__name__}
+            continue
+        verified.extend(rows)
+        coverage[name] = report
+    if failures and len(failures) == len(cfg["sources"]):
+        # Preserve visibility errors so the all-section retention gate cannot
+        # reuse an unconfirmed public snapshot.
+        raise next((exc for exc in failures if isinstance(exc, fc.VisibilityError)),
+                   fc.CollectionError("no publication source completed"))
     return latest_rank(verified, cfg["max_items"]), coverage
 
 

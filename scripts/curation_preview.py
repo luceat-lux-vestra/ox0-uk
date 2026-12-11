@@ -106,8 +106,15 @@ def notable_cards(rows):
              "fix_url": (row.get("fix") or {}).get("fix_url")} for row in rows]
 
 
-def content_digest(sections, unavailable=()):
+def content_digest(sections, unavailable=(), partial_latest=()):
+    if partial_latest:
+        return digest({"sections": sections, "unavailable": list(unavailable),
+                       "partial_latest": list(partial_latest)})
     return digest({"sections": sections, "unavailable": list(unavailable)}) if unavailable else digest(sections)
+
+
+def incomplete(snapshot):
+    return bool(snapshot.get("unavailable") or snapshot.get("partial_latest"))
 
 
 def recheck_projects(api, p, families, featured, focus_coverage=None):
@@ -163,7 +170,10 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
         sections["featured"] = featured_cards(p, rows)
 
     def latest():
-        rows, report = ac.collect_latest(client, p, now, api)
+        def validate_origin(rows):
+            validate_section(p, "latest", latest_cards(p, rows), now, selection)
+
+        rows, report = ac.collect_latest(client, p, now, api, isolate, validate_origin)
         sections["latest"], coverage["latest"] = latest_cards(p, rows), report
 
     def notable():
@@ -206,11 +216,21 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
             if any(isinstance(exc, fc.VisibilityError) for exc in errors.values()):
                 raise fc.VisibilityError("section visibility not confirmed")
             raise fc.CollectionError("no section completed")
+    partial_latest = [
+        source["name"] for source in p["advanced"]["publications"]["sources"]
+        if coverage.get("latest", {}).get(source["name"], {}).get("status") == "unavailable"
+    ]
+    if partial_latest:
+        fc.need(isolate, "strict preview requires every publication source")
+        for name in partial_latest:
+            print("CURATION_PUBLICATION_SOURCE_UNAVAILABLE=" + name)
     snapshot = {"schema": SCHEMA, "policy_sha256": digest(p), "as_of": now.isoformat(),
                 "selection": selection, "sections": sections,
-                "content_sha256": content_digest(sections, unavailable)}
+                "content_sha256": content_digest(sections, unavailable, partial_latest)}
     if unavailable:
         snapshot["unavailable"] = unavailable
+    if partial_latest:
+        snapshot["partial_latest"] = partial_latest
     validate_snapshot(p, snapshot, now)
     return snapshot, coverage
 
@@ -341,7 +361,8 @@ def validate_section(p, section, rows, stamp, selection):
 def validate_snapshot(p, snapshot, now):
     snapshot_policy(p)
     keys(snapshot, "schema policy_sha256 as_of selection sections content_sha256" +
-         (" unavailable" if "unavailable" in snapshot else ""))
+         (" unavailable" if "unavailable" in snapshot else "") +
+         (" partial_latest" if "partial_latest" in snapshot else ""))
     fc.need(type(snapshot["schema"]) is int and snapshot["schema"] == SCHEMA and
             snapshot["policy_sha256"] == digest(p), "snapshot schema or policy mismatch")
     stamp = fc.utc(snapshot["as_of"])
@@ -357,7 +378,15 @@ def validate_snapshot(p, snapshot, now):
         fc.need(snapshot["selection"]["challenge"] is None, "unavailable focus challenge")
     for section in SECTIONS:
         validate_section(p, section, sections[section], stamp, snapshot["selection"])
-    fc.need(snapshot["content_sha256"] == content_digest(sections, unavailable), "snapshot content digest mismatch")
+    partial = snapshot.get("partial_latest", [])
+    names = [source["name"] for source in p["advanced"]["publications"]["sources"]]
+    fc.need(isinstance(partial, list) and partial == [name for name in names if name in partial]
+            and ("partial_latest" not in snapshot or 0 < len(partial) < len(names))
+            and (not partial or "latest" not in unavailable)
+            and all(row["source"] not in partial for row in sections["latest"]),
+            "invalid unavailable publication sources")
+    fc.need(snapshot["content_sha256"] == content_digest(sections, unavailable, partial),
+            "snapshot content digest mismatch")
 
 
 def previous_selection(p, previous, now):
@@ -371,7 +400,7 @@ def previous_selection(p, previous, now):
     if previous["schema"] != SCHEMA or previous.get("policy_sha256") != digest(p):
         return None
     validate_snapshot(p, previous, now)
-    if previous.get("unavailable"):
+    if incomplete(previous):
         return None
     if now - fc.utc(previous["as_of"]) > timedelta(days=p["snapshot"]["state_max_age_days"]):
         return None
@@ -421,6 +450,12 @@ def render(p, snapshot, now, template):
             f'<a class="update-item" href="{e(row["url"])}"><span class="update-icon" aria-hidden="true">{icon}</span>'
             f'<span><small>{e(row["source"])}</small> <strong>{e(row["title"])}</strong> '
             + (f'<em>{e(" · ".join(details))}</em>' if details else "") + "</span></a>")
+    if snapshot.get("partial_latest"):
+        if not blocks["latest"]:
+            blocks["latest"].append('<p class="curation-empty">No qualifying public items from available sources.</p>')
+        names = ", ".join(snapshot["partial_latest"])
+        blocks["latest"].append('<p class="curation-empty">Updates temporarily unavailable: ' +
+                                e(names) + '.</p>')
     labels = {"report": "Technical report", "upstream_fix": "Verified upstream fix",
               "merged_pr": "Merged contribution"}
     for row in sections["notable"]:

@@ -14,6 +14,8 @@ import focus_curation as fc
 from test_curation_preview import fixture, NOW
 
 real_collect_impact = ac.collect_impact
+real_collect_latest = ac.collect_latest
+real_latest_cards = cp.latest_cards
 
 
 class IsolationTest(unittest.TestCase):
@@ -92,6 +94,78 @@ class IsolationTest(unittest.TestCase):
                 self.assertEqual(s["sections"]["notable"], self.cards["notable"])
                 with self.assertRaisesRegex(fc.CollectionError, "invalid public source encoding"):
                     cp.collect(self.p, None, None, NOW)
+
+    def test_real_partial_publication_source_discards_incomplete_origin(self):
+        class Client:
+            def get(self, url, host, limit, accept):
+                if url.endswith("/index.xml") or url.endswith("/rss/"):
+                    links = ["first", "second"] if host == "ek.ox0.uk" else ["first"]
+                    items = "".join(
+                        f"<item><title>Public article {slug}</title><link>https://{host}/{slug}/</link>"
+                        "<pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate></item>" for slug in links)
+                    return ("<rss><channel>" + items + "</channel></rss>").encode()
+                if url.endswith("/sitemap.xml"):
+                    return b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>'
+                if url == "https://ek.ox0.uk/second/":
+                    raise fc.CollectionError("page outage")
+                return f'<html lang="en"><head><link rel="canonical" href="{url}"></head></html>'.encode()
+
+        self.latest.side_effect = lambda *args: real_collect_latest(
+            Client(), self.p, NOW, None, *args[4:])
+        cp.latest_cards.side_effect = real_latest_cards
+        with patch.object(ac, "collect_locales", return_value={"first": "en"}):
+            result, coverage = cp.collect(self.p, None, None, NOW, isolate=True)
+            self.assertEqual(result["partial_latest"], ["Knowledge"])
+            self.assertNotIn("unavailable", result)
+            self.assertEqual({row["source"] for row in result["sections"]["latest"]},
+                             {"Research", "Writing"})
+            self.assertEqual(coverage["latest"]["Knowledge"]["status"], "unavailable")
+            self.assertEqual(coverage["latest"]["Research"]["status"], "complete")
+            self.assertIsNone(cp.previous_selection(self.p, result, NOW))
+            html = cp.render(self.p, result, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
+            self.assertIn("Updates temporarily unavailable: Knowledge.", html)
+            self.assertNotIn('href="https://ek.ox0.uk/first/"', html)
+            with self.assertRaisesRegex(fc.CollectionError, "page outage"):
+                cp.collect(self.p, None, None, NOW)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                state = root / "state.json"
+                state.write_text("previous observation")
+                with patch.object(pub, "live_matches", return_value=False):
+                    decision = pub.refresh(self.p, None, None, NOW, root / "preview", state)
+                self.assertEqual(decision["mode"], "degraded")
+                self.assertFalse(decision["fresh"])
+                self.assertTrue(decision["deploy"])
+                self.assertEqual(state.read_text(), "previous observation")
+
+    def test_partial_latest_status_is_validated_and_digest_bound(self):
+        self.cards["latest"] = [self.cards["latest"][1]]
+        cp.latest_cards.return_value = self.cards["latest"]
+        self.latest.return_value = ([], {"Knowledge": {"status": "unavailable"},
+                                         "Writing": {"status": "complete"},
+                                         "Research": {"status": "complete"}})
+        s = self.collect()
+        for partial in (["Writing"], ["Unknown"], ["Knowledge", "Knowledge"],
+                        ["Knowledge", "Research", "Writing"], []):
+            with self.subTest(partial=partial):
+                bad = deepcopy(s)
+                bad["partial_latest"] = partial
+                bad["content_sha256"] = cp.content_digest(bad["sections"], (), partial)
+                with self.assertRaises(fc.CollectionError):
+                    cp.validate_snapshot(self.p, bad, NOW)
+        bad = deepcopy(s)
+        bad.pop("partial_latest")
+        with self.assertRaisesRegex(fc.CollectionError, "snapshot content digest mismatch"):
+            cp.validate_snapshot(self.p, bad, NOW)
+
+    def test_all_publication_origins_failed_preserves_visibility_error(self):
+        for failure in (fc.CollectionError("outage"), fc.VisibilityError("revoked")):
+            with self.subTest(failure=type(failure)), patch.object(
+                    ac, "collect_publication_source", side_effect=failure):
+                with self.assertRaises(type(failure)) as raised:
+                    real_collect_latest(None, self.p, NOW, isolate=True)
+                self.assertIs(type(raised.exception), type(failure))
 
     def test_real_repository_identity_failure_suppresses_both_project_sections(self):
         class API:

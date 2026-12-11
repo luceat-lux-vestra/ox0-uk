@@ -179,7 +179,7 @@ def refresh(p, api, client, now, target, state_path):
     def prepare(snapshot, public):
         files = manifest(public)
         prepared["files"] = files
-        if not snapshot.get("unavailable"):
+        if not cp.incomplete(snapshot):
             data = json.dumps({"snapshot": snapshot, "files": files}, sort_keys=True,
                               ensure_ascii=True, allow_nan=False) + "\n"
             if len(data.encode("utf-8")) > settings(p)["max_state_bytes"]:
@@ -213,7 +213,7 @@ def refresh(p, api, client, now, target, state_path):
     validate_public(public)
     files = manifest(public)
     fc.need(files == prepared["files"], "committed artifact changed")
-    if snapshot.get("unavailable"):
+    if cp.incomplete(snapshot):
         # No stale cards are copied into a degraded artifact and no partial
         # observation advances the persisted selection state.
         return {"mode": "degraded", "deploy": not live_matches(p, files),
