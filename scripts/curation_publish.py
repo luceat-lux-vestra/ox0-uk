@@ -175,9 +175,19 @@ def refresh(p, api, client, now, target, state_path):
     settings(p)
     cp.require_new_destination(target)
     state = load_state(p, state_path, now)
+    prepared = {}
+    def prepare(snapshot, public):
+        files = manifest(public)
+        prepared["files"] = files
+        if not snapshot.get("unavailable"):
+            data = json.dumps({"snapshot": snapshot, "files": files}, sort_keys=True,
+                              ensure_ascii=True, allow_nan=False) + "\n"
+            if len(data.encode("utf-8")) > settings(p)["max_state_bytes"]:
+                raise cp.PreviewCommitError("state size exceeded")
+            prepared["data"] = data
     try:
         snapshot = cp.build(p, api, client, now, target, state["snapshot"] if state else None,
-                            isolate=True)
+                            isolate=True, before_commit=prepare)
     except cp.PreviewCommitError:
         # A local destination conflict is not an external source outage.
         # Never attempt a fallback publication into the occupied destination.
@@ -202,6 +212,7 @@ def refresh(p, api, client, now, target, state_path):
     public = target / "public"
     validate_public(public)
     files = manifest(public)
+    fc.need(files == prepared["files"], "committed artifact changed")
     if snapshot.get("unavailable"):
         # No stale cards are copied into a degraded artifact and no partial
         # observation advances the persisted selection state.
@@ -210,9 +221,7 @@ def refresh(p, api, client, now, target, state_path):
     state_path.parent.mkdir(parents=True, exist_ok=True)
     fc.need(not state_path.parent.is_symlink(), "invalid state parent")
     # The restored cache is data only. Atomically replace, never follow a restored symlink.
-    data = json.dumps({"snapshot": snapshot, "files": files}, sort_keys=True,
-                      ensure_ascii=True, allow_nan=False) + "\n"
-    fc.need(len(data.encode("utf-8")) <= settings(p)["max_state_bytes"], "state size exceeded")
+    data = prepared["data"]
     fd, name = tempfile.mkstemp(prefix=".state-", dir=state_path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:
