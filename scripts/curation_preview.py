@@ -37,8 +37,8 @@ def catalogue(p):
     return {row["id"]: row for row in p["projects"] if row["role"] == "product"}
 
 
-def plain(value, p):
-    limit = p["advanced"]["publications"]["max_title_chars"]
+def plain(value, p, *, section="publications"):
+    limit = p["advanced"][section]["max_title_chars"]
     fc.need(isinstance(value, str) and ac.english_title(value, limit) == value,
             "invalid public display text")
     return value
@@ -104,6 +104,16 @@ def content_digest(sections, unavailable=()):
     return digest({"sections": sections, "unavailable": list(unavailable)}) if unavailable else digest(sections)
 
 
+def recheck_projects(api, p, families, featured):
+    """Confirm selected project identities/eligibility at the end of collection."""
+    families = set(families)
+    selected = {row["id"] for row in featured}
+    for row in p["projects"]:
+        if row["id"] in selected or (row["focus"] and row["family"] in families):
+            if not fc.metadata(api, p, row)[0]:
+                raise fc.VisibilityError("selected project no longer eligible")
+
+
 def collect(p, api, client, now, previous=None, *, isolate=False):
     # Preview is strict; production can emit only fully collected fresh sections.
     sections = {name: [] for name in SECTIONS}
@@ -143,27 +153,23 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
     attempt("latest", latest)
     attempt("notable", notable)
 
-    # Shared project visibility is a joint trust boundary, even when one
-    # ranking failed. Never publish another section's earlier project evidence
-    # after a known visibility failure. Otherwise recheck selected project IDs
-    # when either project collector failed (including ambiguous HTTP failures).
+    # All selected projects share a visibility boundary. Recheck after every
+    # collector, even when collection succeeded; strict previews fail closed.
     project_names = ("focus", "featured")
-    if isolate and any(name in errors for name in project_names):
-        failure = next((errors[name] for name in project_names
-                        if isinstance(errors.get(name), fc.VisibilityError)), None)
-        if failure is None:
-            try:
-                families = set(selection["selected"])
-                selected = {row["id"] for row in sections["featured"]}
-                for row in p["projects"]:
-                    if row["id"] in selected or (row["focus"] and row["family"] in families):
-                        if not fc.metadata(api, p, row)[0]:
-                            raise fc.VisibilityError("selected project no longer eligible")
-            except (fc.CollectionError, ET.ParseError) as exc:
-                failure = exc
-        if failure is not None:
-            for name in project_names:
-                errors[name] = failure
+    failure = next((errors[name] for name in project_names
+                    if isinstance(errors.get(name), fc.VisibilityError)), None)
+    if failure is None:
+        try:
+            recheck_projects(api, p, selection["selected"], sections["featured"])
+        except (fc.CollectionError, ET.ParseError) as exc:
+            # Unconfirmed final eligibility is a visibility failure, so stale
+            # retained project evidence cannot bypass the final gate either.
+            failure = fc.VisibilityError("final selected project eligibility not confirmed")
+    if failure is not None:
+        if not isolate:
+            raise failure
+        for name in project_names:
+            errors[name] = failure
 
     unavailable = [name for name in SECTIONS if name in errors]
     if unavailable:
@@ -288,7 +294,7 @@ def validate_snapshot(p, snapshot, now):
                 repo.casefold() not in repos and fc.positive(row["number"]),
                 "invalid upstream identity")
         repos.add(repo.casefold())
-        plain(row["title"], p)
+        plain(row["title"], p, section="impact")
         kind = row["kind"]
         fc.need(kind in {"report", "upstream_fix", "merged_pr"}, "invalid contribution kind")
         base = "https://github.com/" + repo
