@@ -77,11 +77,11 @@ class TransportTest(unittest.TestCase):
     def test_pr_file_budget_separate_and_covers_configured_limit(self):
         limits = self.p["collection"]
         self.assertGreaterEqual(limits["max_pr_file_pages"] * limits["page_size"], limits["max_pr_files"])
-        api = Scripted([[i, i+1] for i in range(0, 60, 2)])
+        api = Scripted([[{"id": i}, {"id": i+1}] for i in range(0, 60, 2)])
         self.assertEqual(len(api.pages("/repos/example/product/pulls/7/files", expected=60)), 60)
         self.assertEqual(len(api.calls), 30)
         with self.assertRaisesRegex(fc.CollectionError, "pagination cap"):
-            Scripted([[1, 2], [3, 4], [5]]).pages("/repos/example/product/releases")
+            Scripted([[{"id": 1}, {"id": 2}], [{"id": 3}, {"id": 4}], [{"id": 5}]]).pages("/repos/example/product/releases")
 
 
 class SourcePolicyTest(unittest.TestCase):
