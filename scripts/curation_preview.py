@@ -110,14 +110,21 @@ def content_digest(sections, unavailable=()):
     return digest({"sections": sections, "unavailable": list(unavailable)}) if unavailable else digest(sections)
 
 
-def recheck_projects(api, p, families, featured):
+def recheck_projects(api, p, families, featured, focus_coverage=None):
     """Confirm selected project identities/eligibility at the end of collection."""
     families = set(families)
     selected = {row["id"] for row in featured}
     for row in p["projects"]:
         if row["id"] in selected or (row["focus"] and row["family"] in families):
-            if not fc.metadata(api, p, row)[0]:
-                raise fc.VisibilityError("selected project no longer eligible")
+            state = fc.metadata(api, p, row)
+            if row["id"] in selected or row["role"] == "product" or focus_coverage is None:
+                if not state[0]:
+                    raise fc.VisibilityError("selected project no longer eligible")
+            if focus_coverage is not None and row["focus"] and row["family"] in families:
+                initial = focus_coverage.get(str(row["id"]))
+                if (not isinstance(initial, dict) or type(initial.get("eligible")) is not bool or
+                        state != (initial["eligible"], initial.get("default_branch"))):
+                    raise fc.VisibilityError("selected Focus member eligibility changed")
 
 
 def collect(p, api, client, now, previous=None, *, isolate=False):
@@ -175,7 +182,7 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
                     if isinstance(errors.get(name), fc.VisibilityError)), None)
     if failure is None:
         try:
-            recheck_projects(api, p, selection["selected"], sections["featured"])
+            recheck_projects(api, p, selection["selected"], sections["featured"], coverage.get("focus"))
         except SECTION_ERRORS:
             # Unconfirmed final eligibility is a visibility failure, so stale
             # retained project evidence cannot bypass the final gate either.
@@ -359,7 +366,9 @@ def previous_selection(p, previous, now):
     # A different schema/policy deliberately resets selection state. Never use
     # previous data as publication authority or use old rows as fresh evidence.
     fc.need(isinstance(previous, dict), "invalid previous snapshot")
-    if previous.get("schema") != SCHEMA or previous.get("policy_sha256") != digest(p):
+    if type(previous.get("schema")) is not int:
+        raise fc.CollectionError("invalid previous snapshot schema")
+    if previous["schema"] != SCHEMA or previous.get("policy_sha256") != digest(p):
         return None
     validate_snapshot(p, previous, now)
     if previous.get("unavailable"):
@@ -438,7 +447,8 @@ def render(p, snapshot, now, template):
                and all(x[1:] in parser.ids for x in parser.links if x.startswith("#")),
                "rendered site contract")
     vs.check_public_text("".join(parser.text), "rendered HTML text")
-    fc.need(vs.public_characters_allowed(template), "non-English or invalid site text")
+    fc.need(vs.public_characters_allowed(template) and
+            vs.public_characters_allowed("".join(parser.text)), "non-English or invalid site text")
     return template
 
 
@@ -485,17 +495,20 @@ def commit_directory(source, target):
 def staged_directory(target):
     """Build privately; commit only on successful exit, clean up on failure."""
     require_new_destination(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix=".curation-", dir=target.parent))
     try:
-        yield tmp
-        commit_directory(tmp, target)
-    finally:
-        if tmp.exists():
-            shutil.rmtree(tmp)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix=".curation-", dir=target.parent))
+        try:
+            yield tmp
+            commit_directory(tmp, target)
+        finally:
+            if tmp.exists():
+                shutil.rmtree(tmp)
+    except OSError as exc:
+        raise PreviewCommitError("local output staging failed") from exc
 
 
-def build(p, api, client, now, target, previous=None, *, isolate=False):
+def build(p, api, client, now, target, previous=None, *, isolate=False, before_commit=None):
     require_new_destination(target)
     snapshot_policy(p)
     state = previous_selection(p, previous, now)
@@ -518,6 +531,8 @@ def build(p, api, client, now, target, previous=None, *, isolate=False):
                                       ensure_ascii=True, allow_nan=False) + "\n", encoding="utf-8")
         (tmp / "coverage.json").write_text(json.dumps(coverage, indent=2, sort_keys=True,
                                       ensure_ascii=True, allow_nan=False) + "\n", encoding="utf-8")
+        if before_commit is not None:
+            before_commit(snapshot, public)
     return snapshot
 
 
@@ -528,7 +543,7 @@ def main():
     args = parser.parse_args()
     p = ac.load()
     now = datetime.now(timezone.utc)
-    previous = json.loads(args.previous.read_text(encoding="utf-8")) if args.previous else None
+    previous = fc.decode_json(args.previous.read_bytes(), "previous snapshot") if args.previous else None
     snapshot = build(p, fc.GitHub(p, os.getenv("GITHUB_TOKEN")), ac.FeedClient(p), now,
                      args.output, previous)
     print("CURATION_PREVIEW_SHA256=" + snapshot["content_sha256"])
