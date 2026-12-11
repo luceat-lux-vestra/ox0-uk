@@ -3,7 +3,6 @@ from datetime import timedelta
 import json
 from pathlib import Path
 import tempfile
-import sys
 import unittest
 from unittest.mock import patch
 
@@ -173,7 +172,7 @@ class PublicationTest(unittest.TestCase):
 
     def test_nested_cache_is_discarded_before_fresh_collection(self):
         self.state.parent.mkdir()
-        depth = sys.getrecursionlimit() + 100
+        depth = fc.MAX_JSON_DEPTH + 1
         self.state.write_text("[" * depth + "0" + "]" * depth, encoding="utf-8")
         self.assertIsNone(pub.load_state(self.p, self.state, NOW))
         self.assertEqual(self.fresh(False)["mode"], "fresh")
