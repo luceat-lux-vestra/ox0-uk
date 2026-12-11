@@ -58,7 +58,7 @@ class PublicationTest(unittest.TestCase):
         self.assertTrue(result["deploy"])
         self.assertFalse(result["fresh"])
         self.assertFalse(self.state.exists())
-        html = (self.target / "public" / "index.html").read_text()
+        html = (self.target / "public" / "index.html").read_text(encoding="utf-8")
         self.assertEqual(html.count("Automatic updates are temporarily unavailable."), 4)
         self.assertNotIn("upstream/project", html)
         self.assertEqual(set(result["files"]), set(vs.PUBLIC))
