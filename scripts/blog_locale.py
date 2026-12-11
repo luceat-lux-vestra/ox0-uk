@@ -16,6 +16,7 @@ def collect_locales(api, policy, source, repo_meta):
     branch = meta.get("default_branch")
     fc.need(isinstance(branch, str) and branch, "Blog default branch unavailable")
     commit = api.get(root + "/commits/" + quote(branch, safe=""))
+    fc.need(isinstance(commit, dict), "invalid Blog commit response")
     sha = commit.get("sha")
     fc.need(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha),
             "Blog locale source revision unavailable")
@@ -24,6 +25,7 @@ def collect_locales(api, policy, source, repo_meta):
             "Blog locale listing unavailable or capped")
     locales = {}
     for entry in entries:
+        fc.need(isinstance(entry, dict), "invalid Blog listing entry")
         if entry.get("type") != "dir":
             continue
         name = entry.get("name")
@@ -31,7 +33,8 @@ def collect_locales(api, policy, source, repo_meta):
                 "invalid Blog article directory")
         obj = api.get(root + "/contents/" + c["directory"] + "/" +
                       quote(name, safe="") + "/" + c["manifest"], ref=sha)
-        fc.need(obj.get("encoding") == "base64" and isinstance(obj.get("content"), str),
+        fc.need(isinstance(obj, dict) and obj.get("encoding") == "base64" and
+                isinstance(obj.get("content"), str),
                 "Blog manifest unavailable")
         try:
             manifest = json.loads(base64.b64decode("".join(obj["content"].split()), validate=True))
