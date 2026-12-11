@@ -99,6 +99,20 @@ class SnapshotTest(unittest.TestCase):
             with self.assertRaises(fc.CollectionError):
                 cp.validate_snapshot(self.p, rehash(bad), NOW)
 
+    def test_notable_title_uses_impact_limit_independently(self):
+        self.p["advanced"]["impact"]["max_title_chars"] = 200
+        self.p["advanced"]["publications"]["max_title_chars"] = 100
+        s = fixture(self.p)
+        s["sections"]["notable"][0]["title"] = "A" * 150
+        cp.validate_snapshot(self.p, rehash(s), NOW)
+        s["sections"]["latest"][0]["title"] = "A" * 150
+        with self.assertRaisesRegex(fc.CollectionError, "invalid public display text"):
+            cp.validate_snapshot(self.p, rehash(s), NOW)
+        s = fixture(self.p)
+        s["sections"]["notable"][0]["title"] = "A" * 201
+        with self.assertRaisesRegex(fc.CollectionError, "invalid public display text"):
+            cp.validate_snapshot(self.p, rehash(s), NOW)
+
     def test_upstream_fix_must_be_same_repository(self):
         bad = deepcopy(self.s)
         bad["sections"]["notable"][0]["fix_url"] = "https://github.com/another/project/pull/30"
@@ -134,7 +148,7 @@ class SnapshotTest(unittest.TestCase):
                 cp.build(self.p, None, None, NOW, target)
             self.assertEqual({x.name for x in (target / "public").iterdir()}, set(vs.PUBLIC))
             self.assertEqual({x.name for x in target.iterdir()}, {"public", "snapshot.json", "coverage.json"})
-            self.assertEqual((target / "public" / "index.html").read_text(),
+            self.assertEqual((target / "public" / "index.html").read_text(encoding="utf-8"),
                              cp.render(self.p, self.s, NOW, self.template))
             with self.assertRaisesRegex(fc.CollectionError, "already exists"):
                 cp.build(self.p, None, None, NOW, target)
