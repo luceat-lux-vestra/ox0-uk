@@ -240,27 +240,27 @@ class FixAPI:
     SHA = "a" * 40
 
     def __init__(self, body="Fixes #12", merged=True, repo="upstream/product",
-                 confirmed=True, merge_sha=None, closure_sha=None, closure_date=PAST):
+                 confirmed=True, merge_sha=None, closure_date=PAST,
+                 merged_at="2026-12-09T00:00:00Z"):
         self.body, self.merged, self.repo = body, merged, repo
         self.confirmed = confirmed
         self.merge_sha = self.SHA if merge_sha is None else merge_sha
-        self.closure_sha = self.SHA if closure_sha is None else closure_sha
-        self.closure_date = closure_date
+        self.closure_date, self.merged_at = closure_date, merged_at
 
-    def pages(self, path):
-        events = [{"event": "cross-referenced", "source": {"issue": {
-            "number": 30, "repository_url": fc.API + "/repos/" + self.repo,
-            "pull_request": {"url": fc.API + "/repos/" + self.repo + "/pulls/30"}}}}]
-        events.append({"event": "closed", "created_at": self.closure_date,
-                       "commit_id": self.closure_sha if self.confirmed else None,
-                       "commit_url": fc.API + "/repos/" + self.repo + "/commits/" + self.closure_sha
-                                     if self.confirmed else None})
-        return events
-
-    def get(self, path):
-        return {"number": 30, "base": {"repo": {"full_name": self.repo}},
-                "merged": self.merged, "merged_at": "2026-12-09T00:00:00Z",
-                "merge_commit_sha": self.merge_sha, "body": self.body}
+    def issue_closure(self, repo, number):
+        base = "https://github.com/" + repo
+        pr_repo = {"nameWithOwner": self.repo, "isPrivate": False, "visibility": "PUBLIC"}
+        closer = {"__typename": "PullRequest", "number": 30,
+                  "url": "https://github.com/" + self.repo + "/pull/30",
+                  "merged": self.merged, "mergedAt": self.merged_at,
+                  "repository": pr_repo, "mergeCommit": {"oid": self.merge_sha}}
+        return {"nameWithOwner": repo, "isPrivate": False, "visibility": "PUBLIC",
+                "issue": {"number": number, "url": base + "/issues/" + str(number),
+                          "createdAt": "2025-01-01T00:00:00Z",
+                          "closedAt": self.closure_date, "state": "CLOSED", "stateReason": "COMPLETED",
+                          "timelineItems": {"nodes": [{"__typename": "ClosedEvent",
+                              "createdAt": self.closure_date,
+                              "closer": closer if self.confirmed else None}]}}}
 
 
 class ImpactTest(unittest.TestCase):
@@ -289,26 +289,57 @@ class ImpactTest(unittest.TestCase):
                 self.assertIsNone(ac.verified_fix(FixAPI(body, confirmed=False), "upstream/product",
                                                   self.issue, NOW, self.cfg))
 
-    def test_closing_commit_must_match_current_merged_pr(self):
+    def test_closer_must_identify_same_repository_merged_pr(self):
         for api in (FixAPI(merged=False), FixAPI(repo="another/project"),
-                    FixAPI(merge_sha="b" * 40), FixAPI(closure_sha="invalid"),
-                    FixAPI(closure_date="2026-12-08T10:00:00Z")):
+                    FixAPI(merged_at="2026-12-10T00:00:00Z")):
             with self.subTest(api=vars(api)):
                 self.assertIsNone(ac.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg))
 
-    def test_ambiguous_or_missing_closure_never_proves_fix(self):
+    def test_latest_closure_event_and_visibility_must_match(self):
+        from copy import deepcopy
+        from unittest.mock import patch
         api = FixAPI()
-        events = api.pages("unused")
-        for timeline in (events[:1], events + [events[-1]],
-                         events[:1] + [dict(events[-1], commit_url=fc.API + "/repos/other/project/commits/" + api.SHA)],
-                         events[:1] + [dict(events[-1], commit_id=None)]):
-            with self.subTest(timeline=timeline):
-                original = api.pages
-                api.pages = lambda path: timeline
-                try:
-                    self.assertIsNone(ac.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg))
-                finally:
-                    api.pages = original
+        original = api.issue_closure("upstream/product", 12)
+        for kind in ("missing", "commit", "project", "no_merge_commit", "delayed_event"):
+            with self.subTest(kind=kind):
+                data = deepcopy(original)
+                nodes = data["issue"]["timelineItems"]["nodes"]
+                if kind == "missing":
+                    nodes.clear()
+                elif kind in ("commit", "project"):
+                    nodes[0]["closer"] = {"__typename": "Commit" if kind == "commit" else "ProjectV2"}
+                elif kind == "no_merge_commit":
+                    nodes[0]["closer"]["mergeCommit"] = None
+                else:
+                    nodes[0]["createdAt"] = "2026-12-09T10:00:01Z"
+                with patch.object(api, "issue_closure", return_value=data):
+                    result = ac.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg)
+                self.assertEqual(result is not None, kind == "delayed_event")
+        for kind in ("reopened", "stale_event", "ambiguous", "changed_state", "wrong_issue",
+                     "private_repository", "private_pr", "bad_sha", "wrong_url"):
+            with self.subTest(kind=kind):
+                data = deepcopy(original)
+                nodes = data["issue"]["timelineItems"]["nodes"]
+                if kind == "reopened":
+                    nodes[0]["__typename"] = "ReopenedEvent"
+                elif kind == "stale_event":
+                    nodes[0]["createdAt"] = "2026-12-08T10:00:00Z"
+                elif kind == "ambiguous":
+                    nodes.append(deepcopy(nodes[0]))
+                elif kind == "changed_state":
+                    data["issue"]["closedAt"] = "2026-12-08T10:00:00Z"
+                elif kind == "wrong_issue":
+                    data["issue"]["number"] = True
+                elif kind == "private_repository":
+                    data["visibility"] = "PRIVATE"
+                elif kind == "private_pr":
+                    nodes[0]["closer"]["repository"]["isPrivate"] = True
+                elif kind == "bad_sha":
+                    nodes[0]["closer"]["mergeCommit"]["oid"] = "invalid"
+                elif kind == "wrong_url":
+                    nodes[0]["closer"]["url"] = "https://github.com/another/project/pull/30"
+                with patch.object(api, "issue_closure", return_value=data), self.assertRaises(fc.CollectionError):
+                    ac.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg)
 
     def test_closed_not_planned_not_fix(self):
         self.issue["state_reason"] = "not_planned"
