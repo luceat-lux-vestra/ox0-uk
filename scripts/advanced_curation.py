@@ -20,92 +20,7 @@ from marketplace import collect_marketplace, update_url_allowed
 
 
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.ASCII)
-CLOSING = r"(?im)^ {0,3}(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)[ \t]+"
-FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
-CONTAINER_PREFIX = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t])|>")
-INDENT = re.compile(r"[ \t]*")
-INLINE_MARKER = re.compile(r"<!--|\x60+|<[A-Za-z/!?]")
-BACKTICK_RUN = re.compile(r"\x60+")
-
-
-def container_fence(line):
-    """Consume each prefix and whitespace run once; no regex backtracking."""
-    pos = 0
-    while True:
-        pos = INDENT.match(line, pos).end()
-        if line.startswith(("`" * 3, "~~~"), pos):
-            return True
-        marker = CONTAINER_PREFIX.match(line, pos)
-        if marker is None:
-            return False
-        pos = marker.end()
-
-
-def closing_prose(body):
-    # Recognize only unambiguous closing prose, not arbitrary GFM.
-    # Track comments, fences and same-line code spans in source order.
-    # Ambiguous multiline spans or raw markup suppress inferred evidence.
-    fence, comment = None, False
-    prose = []
-    # GFM recognizes CRLF, CR and LF, not Python's broader splitlines set.
-    for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        match = FENCE.match(line)
-        if fence:
-            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip(" \t"):
-                fence = None
-            continue
-        if not comment and match:
-            # A backtick fence info string cannot itself contain backticks.
-            if match[1][0] == "`" and "`" in match[2]:
-                return ""
-            fence = match[1]
-            continue
-        # Without a GFM block parser we cannot prove the scope of a fence
-        # opened in a list, block quote or deeply indented container. Abstain
-        # from inferred closing evidence for that body rather than guess.
-        if not comment and container_fence(line):
-            return ""
-        pos, parts = 0, []
-        while pos < len(line):
-            if comment:
-                end = line.find("-->", pos)
-                stop = len(line) if end < 0 else end + 3
-                parts.append(" " * (stop - pos))
-                pos = stop
-                comment = end < 0
-            else:
-                marker = INLINE_MARKER.search(line, pos)
-                if marker is None:
-                    parts.append(line[pos:])
-                    break
-                begin, token = marker.start(), marker[0]
-                parts.append(line[pos:begin])
-                if token == "<!--":
-                    if begin and line[begin - 1] == "\\":
-                        return ""
-                    pos = begin
-                    comment = True
-                elif token[0] == "<":
-                    # Raw HTML can change block/inline interpretation across
-                    # lines. Do not infer closing prose from ambiguous markup.
-                    return ""
-                else:
-                    # An escaped opener can change delimiter pairing. Abstain
-                    # rather than misread its later run as an inline closer.
-                    if begin and line[begin - 1] == "\\":
-                        return ""
-                    close = next((run for run in BACKTICK_RUN.finditer(line, marker.end())
-                                  if len(run[0]) == len(token)), None)
-                    if close is None:
-                        # The span may cross lines (or be unmatched). No
-                        # complete GFM parser is available; fail closed.
-                        return ""
-                    # Keep a non-whitespace barrier: a leading code span
-                    # must not turn a following keyword into a line start.
-                    parts.append("\x00" * (close.end() - begin))
-                    pos = close.end()
-        prose.append("".join(parts))
-    return "\n".join(prose)
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 
 
 def english_title(value, limit):
@@ -351,7 +266,7 @@ class PageMeta(HTMLParser):
         data = dict(attrs)
         if tag == "html":
             self.langs.append(data.get("lang") or "")
-        if tag == "link" and "canonical" in (data.get("rel") or "").lower().split():
+        if tag == "link" and "canonical" in re.split(r"[ \t\r\n\f]+", (data.get("rel") or "").lower()):
             self.canonicals.append(data.get("href"))
         if tag == "meta" and data.get("property") == "og:url":
             self.og_urls.append(data.get("content"))
@@ -555,14 +470,22 @@ def verified_fix(api, repo, issue, now, cfg):
     if not recent_outcome(closed, now, cfg):
         return None
     number = issue["number"]
-    target = (r"(?:" + re.escape(repo) + r")?#" + str(number) +
-              r"|https://github\.com/" + re.escape(repo) + "/issues/" + str(number))
-    # Match the entire reference token; permit ordinary terminal punctuation
-    # only when followed by whitespace or end of input, not a URL suffix.
-    closing = re.compile(CLOSING + "(?:" + target + r")(?=[.,;:!?]?(?:[ \t\n]|$))", re.I | re.M)
     root = "/repos/" + repo
+    timeline = api.pages(root + "/issues/" + str(number) + "/timeline")
+    # GitHub's closed event commit_id identifies the commit that closed the
+    # issue via closing syntax. Require the current closure, not an old
+    # close/reopen cycle. A cross-reference or PR body alone is not proof.
+    closures = [event for event in timeline if event.get("event") == "closed" and
+                event.get("created_at") and fc.utc(event["created_at"]) == closed]
+    if len(closures) != 1:
+        return None
+    sha = closures[0].get("commit_id")
+    if not isinstance(sha, str) or not COMMIT_SHA.fullmatch(sha):
+        return None
+    if closures[0].get("commit_url") != fc.API + root + "/commits/" + sha:
+        return None
     fixes = {}
-    for event in api.pages(root + "/issues/" + str(number) + "/timeline"):
+    for event in timeline:
         if event.get("event") != "cross-referenced":
             continue
         source = (event.get("source") or {}).get("issue") or {}
@@ -578,12 +501,13 @@ def verified_fix(api, repo, issue, now, cfg):
         if pr.get("merged") is not True or not pr.get("merged_at"):
             continue
         merged = fc.utc(pr["merged_at"])
-        # Closing keyword in real PR prose; code examples do not prove resolution.
-        body = closing_prose(pr.get("body") or "")
-        if recent_outcome(merged, now, cfg) and fc.utc(issue.get("created_at")) <= merged <= closed and closing.search(body):
+        # Require the same repository's merged PR to identify the exact
+        # closing commit. Rebase/other ambiguous closure evidence abstains.
+        if (pr.get("merge_commit_sha") == sha and recent_outcome(merged, now, cfg) and
+                fc.utc(issue.get("created_at")) <= merged <= closed):
             fixes[pr_num] = {"fix_url": "https://github.com/" + repo + "/pull/" + str(pr_num),
                              "merged": merged.isoformat()}
-    return max(fixes.values(), key=lambda x: (x["merged"], x["fix_url"]), default=None)
+    return next(iter(fixes.values())) if len(fixes) == 1 else None
 
 
 def impact_rank(rows, cfg):
