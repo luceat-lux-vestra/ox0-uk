@@ -89,9 +89,43 @@ def need(condition, message):
 DATA_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError)
 
 
+# Input format contract, not a ranking parameter or interpreter recursion limit.
+# All consumed source schemas are shallow; 64 container levels allow ample
+# schema evolution while bounding work before the JSON parser is entered.
+MAX_JSON_DEPTH = 64
+
+
+def check_json_depth(text):
+    """Linear, string-aware container scan; json.loads owns syntax validation."""
+    depth = 0
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting limit exceeded")
+        elif char in "]}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("unmatched JSON container")
+
+
 def decode_json(raw, context):
     try:
-        return json.loads(raw)
+        # Public network JSON and stored files use UTF-8. Retain optional
+        # UTF-8 BOM handling for bytes; never guess an alternate wire encoding.
+        text = raw.decode("utf-8-sig") if isinstance(raw, bytes) else raw
+        check_json_depth(text)
+        return json.loads(text)
     except (ValueError, UnicodeError, RecursionError):
         raise CollectionError("invalid " + context + " JSON") from None
 
