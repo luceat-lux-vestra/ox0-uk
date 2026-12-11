@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import xml.etree.ElementTree as ET
 
 import advanced_curation as ac
 import focus_curation as fc
@@ -99,21 +100,90 @@ def notable_cards(rows):
              "fix_url": (row.get("fix") or {}).get("fix_url")} for row in rows]
 
 
-def collect(p, api, client, now, previous=None):
-    eligible, events, focus_coverage = fc.collect(api, p, now)
-    ranked = fc.rank(p, eligible, events, now)
-    selection = fc.select(p, ranked, now, previous)
-    featured = ac.collect_featured(api, p, now, selection["selected"], client)
-    latest, latest_coverage = ac.collect_latest(client, p, now, api)
-    notable, notable_coverage = ac.collect_impact(api, p, now)
-    sections = {"focus": focus_cards(p, ranked, selection),
-                "featured": featured_cards(p, featured),
-                "latest": latest_cards(p, latest), "notable": notable_cards(notable)}
+def content_digest(sections, unavailable=()):
+    return digest({"sections": sections, "unavailable": list(unavailable)}) if unavailable else digest(sections)
+
+
+def collect(p, api, client, now, previous=None, *, isolate=False):
+    # Preview is strict; production can emit only fully collected fresh sections.
+    sections = {name: [] for name in SECTIONS}
+    coverage, errors = {}, {}
+    selection = {"selected": [], "challenge": None, "date": now.date().isoformat()}
+
+    def attempt(name, operation):
+        try:
+            operation()
+        except (fc.CollectionError, ET.ParseError) as exc:
+            if not isolate:
+                raise
+            errors[name] = exc
+
+    def focus():
+        nonlocal selection
+        eligible, events, report = fc.collect(api, p, now)
+        ranked = fc.rank(p, eligible, events, now)
+        chosen = fc.select(p, ranked, now, previous)
+        cards = focus_cards(p, ranked, chosen)
+        selection, sections["focus"], coverage["focus"] = chosen, cards, report
+
+    def featured():
+        rows = ac.collect_featured(api, p, now, selection["selected"], client)
+        sections["featured"] = featured_cards(p, rows)
+
+    def latest():
+        rows, report = ac.collect_latest(client, p, now, api)
+        sections["latest"], coverage["latest"] = latest_cards(p, rows), report
+
+    def notable():
+        rows, report = ac.collect_impact(api, p, now)
+        sections["notable"], coverage["notable"] = notable_cards(rows), report
+
+    attempt("focus", focus)
+    attempt("featured", featured)
+    attempt("latest", latest)
+    attempt("notable", notable)
+
+    # Shared project visibility is a joint trust boundary, even when one
+    # ranking failed. Never publish another section's earlier project evidence
+    # after a known visibility failure. Otherwise recheck selected project IDs
+    # when either project collector failed (including ambiguous HTTP failures).
+    project_names = ("focus", "featured")
+    if isolate and any(name in errors for name in project_names):
+        failure = next((errors[name] for name in project_names
+                        if isinstance(errors.get(name), fc.VisibilityError)), None)
+        if failure is None:
+            try:
+                families = set(selection["selected"])
+                selected = {row["id"] for row in sections["featured"]}
+                for row in p["projects"]:
+                    if row["id"] in selected or (row["focus"] and row["family"] in families):
+                        if not fc.metadata(api, p, row)[0]:
+                            raise fc.VisibilityError("selected project no longer eligible")
+            except (fc.CollectionError, ET.ParseError) as exc:
+                failure = exc
+        if failure is not None:
+            for name in project_names:
+                errors[name] = failure
+
+    unavailable = [name for name in SECTIONS if name in errors]
+    if unavailable:
+        for name in unavailable:
+            sections[name] = []
+            coverage.pop(name, None)
+            print("CURATION_SECTION_ERROR=" + name + ":" + type(errors[name]).__name__)
+        if "focus" in errors:
+            selection = {"selected": [], "challenge": None, "date": now.date().isoformat()}
+        if len(unavailable) == len(SECTIONS):
+            # Existing all-source failure policy decides retention or safe shell.
+            if any(isinstance(exc, fc.VisibilityError) for exc in errors.values()):
+                raise fc.VisibilityError("section visibility not confirmed")
+            raise fc.CollectionError("no section completed")
     snapshot = {"schema": SCHEMA, "policy_sha256": digest(p), "as_of": now.isoformat(),
                 "selection": selection, "sections": sections,
-                "content_sha256": digest(sections)}
+                "content_sha256": content_digest(sections, unavailable)}
+    if unavailable:
+        snapshot["unavailable"] = unavailable
     validate_snapshot(p, snapshot, now)
-    coverage = {"focus": focus_coverage, "latest": latest_coverage, "notable": notable_coverage}
     return snapshot, coverage
 
 
@@ -141,7 +211,8 @@ def validate_selection(p, selection, now):
 
 def validate_snapshot(p, snapshot, now):
     snapshot_policy(p)
-    keys(snapshot, "schema policy_sha256 as_of selection sections content_sha256")
+    keys(snapshot, "schema policy_sha256 as_of selection sections content_sha256" +
+         (" unavailable" if "unavailable" in snapshot else ""))
     fc.need(type(snapshot["schema"]) is int and snapshot["schema"] == SCHEMA and
             snapshot["policy_sha256"] == digest(p), "snapshot schema or policy mismatch")
     stamp = fc.utc(snapshot["as_of"])
@@ -149,6 +220,12 @@ def validate_snapshot(p, snapshot, now):
     validate_selection(p, snapshot["selection"], stamp)
     sections = snapshot["sections"]
     keys(sections, "focus featured latest notable")
+    unavailable = snapshot.get("unavailable", [])
+    fc.need(isinstance(unavailable, list) and unavailable == [name for name in SECTIONS if name in unavailable]
+            and ("unavailable" not in snapshot or 0 < len(unavailable) < len(SECTIONS))
+            and all(sections[name] == [] for name in unavailable), "invalid unavailable sections")
+    if "focus" in unavailable:
+        fc.need(snapshot["selection"]["challenge"] is None, "unavailable focus challenge")
     limits = {"focus": p["focus"]["slots"], "featured": p["advanced"]["portfolio"]["slots"],
               "latest": p["advanced"]["publications"]["max_items"],
               "notable": sum(p["advanced"]["impact"][k] for k in ("report_slots", "outcome_slots"))}
@@ -234,7 +311,7 @@ def validate_snapshot(p, snapshot, now):
     impact = p["advanced"]["impact"]
     fc.need(outcomes <= impact["outcome_slots"] and reports <= impact["report_slots"],
             "contribution slot mismatch")
-    fc.need(snapshot["content_sha256"] == digest(sections), "snapshot content digest mismatch")
+    fc.need(snapshot["content_sha256"] == content_digest(sections, unavailable), "snapshot content digest mismatch")
 
 
 def previous_selection(p, previous, now):
@@ -246,6 +323,8 @@ def previous_selection(p, previous, now):
     if previous.get("schema") != SCHEMA or previous.get("policy_sha256") != digest(p):
         return None
     validate_snapshot(p, previous, now)
+    if previous.get("unavailable"):
+        return None
     if now - fc.utc(previous["as_of"]) > timedelta(days=p["snapshot"]["state_max_age_days"]):
         return None
     return previous["selection"]
@@ -257,6 +336,10 @@ def e(value):
 
 def empty():
     return '<p class="curation-empty">No qualifying public items at the latest refresh.</p>'
+
+
+def unavailable_message():
+    return '<p class="curation-empty">Automatic updates are temporarily unavailable.</p>'
 
 
 def render(p, snapshot, now, template):
@@ -304,7 +387,8 @@ def render(p, snapshot, now, template):
     for section in SECTIONS:
         marker = "<!-- CURATION:" + section.upper() + " -->"
         fc.need(template.count(marker) == 1, "template marker mismatch")
-        template = template.replace(marker, "\n            ".join(blocks[section]) or empty())
+        fallback = unavailable_message() if section in snapshot.get("unavailable", []) else empty()
+        template = template.replace(marker, "\n            ".join(blocks[section]) or fallback)
     fc.need("<!-- CURATION:" not in template, "unexpected template marker")
     parser = vs.Site()
     parser.feed(template)
@@ -319,14 +403,15 @@ def render(p, snapshot, now, template):
     return template
 
 
-def build(p, api, client, now, target, previous=None):
+def build(p, api, client, now, target, previous=None, *, isolate=False):
     fc.need(not target.exists() and not target.is_symlink(), "preview destination already exists")
     snapshot_policy(p)
     state = previous_selection(p, previous, now)
-    snapshot, coverage = collect(p, api, client, now, state)
+    snapshot, coverage = collect(p, api, client, now, state, isolate=isolate)
     html = render(p, snapshot, now, TEMPLATE.read_text(encoding="utf-8"))
     # Build into a sibling temporary directory; publish the preview only after
-    # all sections have completed. Never modify the source tree or previous output.
+    # the selected sections and their explicit failure status validate. Never modify
+    # the source tree or previous output.
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=".curation-", dir=target.parent))
     try:
