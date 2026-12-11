@@ -32,7 +32,8 @@ class ManifestAPI:
 class LocaleTest(unittest.TestCase):
     def setUp(self):
         self.p = ac.load()
-        self.source = self.p["advanced"]["publications"]["sources"][2]
+        self.source = next(row for row in self.p["advanced"]["publications"]["sources"]
+                           if row["host"] == "blog.ox0.uk")
         self.api = ManifestAPI()
         self.checked = []
 
@@ -102,7 +103,7 @@ class LocaleTest(unittest.TestCase):
             rows, coverage = ac.collect_latest(Feed(), self.p, NOW, self.api)
         self.assertEqual([x["url"] for x in rows], ["https://blog.ox0.uk/english/"])
         self.assertEqual(verify.call_count, 1)
-        self.assertEqual(coverage["Writing"]["rejections"], {"english_manifest_not_confirmed": 2})
+        self.assertEqual(coverage[self.source["name"]]["rejections"], {"english_manifest_not_confirmed": 2})
 
 
 if __name__ == "__main__":
