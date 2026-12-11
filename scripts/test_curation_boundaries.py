@@ -15,7 +15,7 @@ import curation_preview as cp
 import focus_curation as fc
 import marketplace as mp
 from test_advanced_curation import FixAPI, NOW, PAST
-from test_curation_preview import fixture
+from test_curation_preview import fixture, snapshot_test_policy
 import test_curation_remediation as fixtures
 
 
@@ -199,6 +199,7 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual([x["id"] for x in ac.featured_rank(self.p, rows)], [1, 2])
 
     def test_preview_validates_staged_robots_and_sitemap_before_rename(self):
+        self.p = snapshot_test_policy()
         s = fixture(self.p)
         for name, body in (("robots.txt", "Sitemap: https://wrong.example/sitemap.xml\n"),
                            ("sitemap.xml", '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://wrong.example/</loc></url></urlset>')):

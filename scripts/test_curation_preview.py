@@ -16,9 +16,28 @@ NOW = datetime(2026, 12, 10, 9, tzinfo=timezone.utc)
 STAMP = NOW.isoformat()
 
 
+def snapshot_test_policy():
+    """Real policy schema with synthetic projects, independent of catalogue eligibility."""
+    p = deepcopy(ac.load())
+    p["projects"] = [
+        {"id": identity, "family": identity, "role": "product", "name": name,
+         "display_name": label, "description": "Synthetic test product.",
+         "focus": True, "featured": True, **marketplace}
+        for identity, name, label, marketplace in (
+            (101, "fixture-editor", "Fixture Editor", {"marketplace_id": 123, "marketplace_xml_id": "com.example.fixture"}),
+            (102, "fixture-engine", "Fixture Engine", {}),
+        )
+    ]
+    p["focus"].update(slots=2, lookback_days=30, recent_days=14)
+    p["advanced"]["portfolio"]["slots"] = 2
+    p["advanced"]["publications"]["max_items"] = 3
+    p["advanced"]["impact"].update(report_slots=3, outcome_slots=1)
+    return p
+
+
 def fixture(p):
     labels = {row["host"]: row["name"] for row in p["advanced"]["publications"]["sources"]}
-    ident = next(i for i, row in cp.catalogue(p).items() if row["name"] == "MarkFlow")
+    ident = 101
     sections = {
         "focus": [{**cp.project_card(p, ident, "focus"), "completed": 5, "active_days": 3}],
         "featured": [{**cp.project_card(p, ident, "featured"), "channels": ["JetBrains Marketplace"]}],
@@ -47,7 +66,7 @@ def rehash(s):
 
 class SnapshotTest(unittest.TestCase):
     def setUp(self):
-        self.p = ac.load()
+        self.p = snapshot_test_policy()
         self.s = fixture(self.p)
         self.template = cp.TEMPLATE.read_text(encoding="utf-8")
 
@@ -114,7 +133,7 @@ class SnapshotTest(unittest.TestCase):
             for value in (" Notes ", "Two  spaces", "Release notes\u3130", "Bad\ud800"):
                 for featured in (False, True):
                     p = deepcopy(self.p)
-                    row = next(row for row in p["projects"] if row["name"] == "MarkFlow")
+                    row = cp.catalogue(p)[101]
                     row["featured"], row[key] = featured, value
                     with self.subTest(key=key, value=repr(value), featured=featured), \
                          patch.object(fc, "policy_load", return_value=p):
@@ -123,7 +142,7 @@ class SnapshotTest(unittest.TestCase):
                         with self.assertRaisesRegex(fc.CollectionError, "invalid public display text"):
                             cp.project_card(p, row["id"], "focus")
         self.assertEqual(cp.project_card(self.p, self.s["selection"]["selected"][0], "focus")["name"],
-                         "MarkFlow")
+                         "Fixture Editor")
 
     def test_adjacent_display_fields_do_not_synthesize_operations_host(self):
         row = self.s["sections"]["notable"][0]

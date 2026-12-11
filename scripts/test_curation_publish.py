@@ -10,13 +10,13 @@ import advanced_curation as ac
 import curation_preview as cp
 import curation_publish as pub
 import focus_curation as fc
-from test_curation_preview import fixture, NOW
+from test_curation_preview import fixture, NOW, snapshot_test_policy
 import validate_site as vs
 
 
 class PublicationTest(unittest.TestCase):
     def setUp(self):
-        self.p = ac.load()
+        self.p = snapshot_test_policy()
         self.s = fixture(self.p)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
