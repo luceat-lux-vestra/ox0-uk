@@ -61,8 +61,17 @@ class PublicMetadataTest(unittest.TestCase):
             ac.repo_meta(self.API(private=True, visibility="private"), "example/product", 100)
         with self.assertRaises(fc.VisibilityError):
             ac.repo_meta(self.API(visibility="internal"), "example/product", 100)
-        with self.assertRaisesRegex(fc.CollectionError, "ID changed"):
+        with self.assertRaisesRegex(fc.VisibilityError, "ID changed"):
             ac.repo_meta(api, "example/product", 200)
+
+    def test_malformed_repository_identity_is_visibility_failure(self):
+        for data in (None, [], {}, {"id": 100, "full_name": None},
+                     {"id": 100, "full_name": "example/other"},
+                     {"id": True, "full_name": "example/product"}):
+            api = self.API()
+            api.get = lambda path: data
+            with self.subTest(data=data), self.assertRaises(fc.VisibilityError):
+                ac.repo_meta(api, "example/product", 100)
 
 
 class MarketplaceTest(unittest.TestCase):
@@ -98,6 +107,16 @@ class MarketplaceTest(unittest.TestCase):
                 mp.stable_update([dict(self.UPDATE, **{key: value})], self.cfg, self.NOW)
         with self.assertRaises(fc.CollectionError):
             mp.stable_update([self.UPDATE, self.UPDATE], self.cfg, self.NOW)
+
+    def test_invalid_marketplace_payload_is_collection_failure(self):
+        class Client:
+            def get(self, *args):
+                return self.raw
+        client = Client()
+        for raw in (b"\xff", b"{broken"):
+            client.raw = raw
+            with self.subTest(raw=raw), self.assertRaisesRegex(fc.CollectionError, "invalid Marketplace JSON"):
+                mp.read_json(client, "https://plugins.jetbrains.com/api/plugins/123", self.cfg)
 
     def test_update_query_boundary(self):
         url = "https://plugins.jetbrains.com/api/plugins/123/updates?channel=&size=5"
