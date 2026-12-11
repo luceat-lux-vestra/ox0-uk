@@ -3,6 +3,9 @@ from datetime import datetime, timezone
 import unittest
 
 import advanced_curation as ac
+import contribution_source as contributions
+import publication_source as publications
+import public_source as publics
 import curation_core as core
 import curation_rank as ranking
 
@@ -16,7 +19,7 @@ class Client:
         self.html = html
 
     def get(self, url, host, limit, accept):
-        if not ac.public_url(url, host):
+        if not publics.public_url(url, host):
             raise AssertionError("unsafe URL requested")
         return self.html.encode("utf-8")
 
@@ -46,14 +49,14 @@ class PublicationTest(unittest.TestCase):
             "https://ek.ox0.uk/x#frag", "https://ek.ox0.uk/%0a",
         ):
             with self.subTest(url=url):
-                self.assertIsNone(ac.public_url(url, "ek.ox0.uk"))
-        self.assertEqual(ac.public_url(self.url, "ek.ox0.uk"), self.url)
+                self.assertIsNone(publics.public_url(url, "ek.ox0.uk"))
+        self.assertEqual(publics.public_url(self.url, "ek.ox0.uk"), self.url)
 
     def test_title_policy(self):
         for text in ("한글 제목", "English 한글", "<script>hello</script>",
                      "stats.ox0.uk", "no\u202eevil"):
-            self.assertIsNone(ac.english_title(text, 100))
-        self.assertEqual(ac.english_title("  Rust — reliability  ", 100), "Rust — reliability")
+            self.assertIsNone(publics.english_title(text, 100))
+        self.assertEqual(publics.english_title("  Rust — reliability  ", 100), "Rust — reliability")
 
     def test_rss_plain_projection(self):
         xml = b"""<rss version="2.0"><channel>
@@ -64,7 +67,7 @@ class PublicationTest(unittest.TestCase):
             <pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate></item>
             <item><title>Undated</title><link>https://ek.ox0.uk/undated</link></item>
             </channel></rss>"""
-        rows = ac.parse_feed(xml, self.source, self.cfg, NOW)
+        rows = publications.parse_feed(xml, self.source, self.cfg, NOW)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["title"], "Concurrency")
         self.assertNotIn("RAW BODY", str(rows))
@@ -72,25 +75,25 @@ class PublicationTest(unittest.TestCase):
     def test_dtd_rejected(self):
         xml = b'<!DOCTYPE rss [<!ENTITY x SYSTEM "file:///etc/passwd">]><rss><channel/></rss>'
         with self.assertRaisesRegex(core.CollectionError, "unsafe XML"):
-            ac.parse_feed(xml, self.source, self.cfg, NOW)
+            publications.parse_feed(xml, self.source, self.cfg, NOW)
 
     def test_unknown_feed_structure_fails(self):
         with self.assertRaisesRegex(core.CollectionError, "unexpected RSS"):
-            ac.parse_feed(b"<html/>", self.source, self.cfg, NOW)
+            publications.parse_feed(b"<html/>", self.source, self.cfg, NOW)
 
     def test_empty_feed_is_not_parse_error(self):
-        self.assertEqual(ac.parse_feed(b"<rss><channel/></rss>", self.source,
+        self.assertEqual(publications.parse_feed(b"<rss><channel/></rss>", self.source,
                                        self.cfg, NOW), [])
 
     def test_page_publication_evidence(self):
-        row, reason = ac.verify_publication(Client(self.html()), self.row,
+        row, reason = publications.verify_publication(Client(self.html()), self.row,
                                             self.source, self.cfg, NOW)
         self.assertIsNone(reason)
         self.assertEqual(row["published"], "2026-12-09T10:00:00+00:00")
         self.assertEqual(row["date_source"], "page_publication_metadata")
 
     def test_korean_page_labelled_not_english(self):
-        row, reason = ac.verify_publication(Client(self.html(lang="ko-KR")), self.row,
+        row, reason = publications.verify_publication(Client(self.html(lang="ko-KR")), self.row,
                                             self.source, self.cfg, NOW)
         self.assertIsNone(reason)
         self.assertEqual(row["language_label"], "Article in Korean")
@@ -98,7 +101,7 @@ class PublicationTest(unittest.TestCase):
 
     def test_blog_rejects_korean_even_with_english_title(self):
         url = "https://blog.ox0.uk/korean/"
-        row, reason = ac.verify_publication(Client(self.html(lang="ko-KR", canonical=url)),
+        row, reason = publications.verify_publication(Client(self.html(lang="ko-KR", canonical=url)),
                                             dict(self.row, url=url), self.blog,
                                             self.cfg, NOW)
         self.assertIsNone(row)
@@ -107,7 +110,7 @@ class PublicationTest(unittest.TestCase):
     def test_duplicate_page_evidence_rejected(self):
         for html in (self.html().replace('lang="en"', 'lang="ko" lang="en"'),
                      self.html().replace('rel="canonical"', 'rel="alternate" rel="canonical"')):
-            row, reason = ac.verify_publication(Client(html), self.row, self.source, self.cfg, NOW)
+            row, reason = publications.verify_publication(Client(html), self.row, self.source, self.cfg, NOW)
             self.assertIsNone(row)
             self.assertEqual(reason, "ambiguous_page_metadata")
 
@@ -115,40 +118,40 @@ class PublicationTest(unittest.TestCase):
         url = "https://blog.ox0.uk/test/"
         for delimiter, accepted in ((" ", True), ("\t", True), ("\n", True), ("\f", True),
                                     ("\r", True), ("\u00a0", False), ("\u2003", False)):
-            parser = ac.PageMeta()
+            parser = publications.PageMeta()
             parser.feed('<link rel="alternate' + delimiter + 'canonical" href="' + url + '">')
             parser.close()
             self.assertEqual(parser.canonicals, [url] if accepted else [])
 
     def test_canonical_not_guessed(self):
-        row, reason = ac.verify_publication(Client(self.html(canonical="https://ek.ox0.uk/other")),
+        row, reason = publications.verify_publication(Client(self.html(canonical="https://ek.ox0.uk/other")),
                                             self.row, self.source, self.cfg, NOW)
         self.assertIsNone(row)
         self.assertEqual(reason, "canonical_not_confirmed")
 
     def test_quartz_og_and_sitemap_agreement(self):
         html = '<html lang="ko"><head><meta property="og:url" content="' + self.url + '"></head></html>'
-        row, reason = ac.verify_publication(Client(html), self.row, self.source, self.cfg, NOW, {self.url})
+        row, reason = publications.verify_publication(Client(html), self.row, self.source, self.cfg, NOW, {self.url})
         self.assertIsNone(reason)
         self.assertEqual(row["url_evidence"], "og_url_and_public_sitemap")
         self.assertEqual(row["language_label"], "Article in Korean")
         self.assertIsNone(row["published"])
         for sitemap in (None, set(), {"https://ek.ox0.uk/other"}):
-            row, reason = ac.verify_publication(Client(html), self.row, self.source, self.cfg, NOW, sitemap)
+            row, reason = publications.verify_publication(Client(html), self.row, self.source, self.cfg, NOW, sitemap)
             self.assertIsNone(row)
             self.assertEqual(reason, "canonical_not_confirmed")
 
     def test_explicit_conflicting_canonical_never_overridden(self):
         html = self.html(canonical="https://ek.ox0.uk/other").replace(
             "</head>", '<meta property="og:url" content="' + self.url + '"></head>')
-        row, reason = ac.verify_publication(Client(html), self.row, self.source, self.cfg, NOW, {self.url})
+        row, reason = publications.verify_publication(Client(html), self.row, self.source, self.cfg, NOW, {self.url})
         self.assertIsNone(row)
         self.assertEqual(reason, "canonical_not_confirmed")
 
     def test_blog_never_uses_og_sitemap_fallback(self):
         url = "https://blog.ox0.uk/test/"
         html = '<html lang="en"><meta property="og:url" content="' + url + '"></html>'
-        row, reason = ac.verify_publication(Client(html), dict(self.row, url=url),
+        row, reason = publications.verify_publication(Client(html), dict(self.row, url=url),
                                             self.blog, self.cfg, NOW, {url})
         self.assertIsNone(row)
         self.assertEqual(reason, "canonical_not_confirmed")
@@ -157,15 +160,15 @@ class PublicationTest(unittest.TestCase):
         start = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
         entry = '<url><loc>' + self.url + '</loc></url>'
         data = (start + entry + '</urlset>').encode()
-        self.assertEqual(ac.parse_sitemap(data, "ek.ox0.uk", self.cfg), {self.url})
+        self.assertEqual(publications.parse_sitemap(data, "ek.ox0.uk", self.cfg), {self.url})
         for invalid in ((start + entry + entry + '</urlset>').encode(),
                         data.replace(b"ek.ox0.uk", b"evil.example"),
                         b'<!DOCTYPE urlset>' + data):
             with self.assertRaises(core.CollectionError):
-                ac.parse_sitemap(invalid, "ek.ox0.uk", self.cfg)
+                publications.parse_sitemap(invalid, "ek.ox0.uk", self.cfg)
 
     def test_quartz_feed_date_is_not_publication_proof(self):
-        row, reason = ac.verify_publication(Client(self.html(date=None)), self.row,
+        row, reason = publications.verify_publication(Client(self.html(date=None)), self.row,
                                             self.source, self.cfg, NOW)
         self.assertIsNone(reason)
         self.assertIsNone(row["published"])
@@ -176,7 +179,7 @@ class PublicationTest(unittest.TestCase):
         source = self.blog
         url = "https://blog.ox0.uk/real-english/"
         row = dict(self.row, source=self.blog["name"], url=url)
-        result, reason = ac.verify_publication(Client(self.html(canonical=url, date=None)),
+        result, reason = publications.verify_publication(Client(self.html(canonical=url, date=None)),
                                                row, source, self.cfg, NOW)
         self.assertIsNone(reason)
         self.assertEqual(result["date_source"], "publisher_rss_pubdate")
@@ -274,7 +277,7 @@ class ImpactTest(unittest.TestCase):
     def test_explicit_fix(self):
         for body in ("Fixes #12", "", "Edited after merge", "Related to #12"):
             with self.subTest(body=body):
-                result = ac.verified_fix(FixAPI(body), "upstream/product", self.issue, NOW, self.cfg)
+                result = contributions.verified_fix(FixAPI(body), "upstream/product", self.issue, NOW, self.cfg)
                 self.assertEqual(result["fix_url"], "https://github.com/upstream/product/pull/30")
 
     def test_unconfirmed_closing_text_never_proves_fix(self):
@@ -288,14 +291,14 @@ class ImpactTest(unittest.TestCase):
                      "- ~~~\n  Fixes #12\n  ~~~", "<pre>\nFixes #12\n</pre>",
                      " " * 65536 + "Fixes #12"):
             with self.subTest(body=body[:80]):
-                self.assertIsNone(ac.verified_fix(FixAPI(body, confirmed=False), "upstream/product",
+                self.assertIsNone(contributions.verified_fix(FixAPI(body, confirmed=False), "upstream/product",
                                                   self.issue, NOW, self.cfg))
 
     def test_closer_must_identify_same_repository_merged_pr(self):
         for api in (FixAPI(merged=False), FixAPI(repo="another/project"),
                     FixAPI(merged_at="2026-12-10T00:00:00Z")):
             with self.subTest(api=vars(api)):
-                self.assertIsNone(ac.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg))
+                self.assertIsNone(contributions.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg))
 
     def test_latest_closure_event_and_visibility_must_match(self):
         from copy import deepcopy
@@ -315,7 +318,7 @@ class ImpactTest(unittest.TestCase):
                 else:
                     nodes[0]["createdAt"] = "2026-12-09T10:00:01Z"
                 with patch.object(api, "issue_closure", return_value=data):
-                    result = ac.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg)
+                    result = contributions.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg)
                 self.assertEqual(result is not None, kind == "delayed_event")
         for kind in ("reopened", "stale_event", "ambiguous", "changed_state", "wrong_issue",
                      "private_repository", "private_pr", "bad_sha", "wrong_url"):
@@ -341,11 +344,11 @@ class ImpactTest(unittest.TestCase):
                 elif kind == "wrong_url":
                     nodes[0]["closer"]["url"] = "https://github.com/another/project/pull/30"
                 with patch.object(api, "issue_closure", return_value=data), self.assertRaises(core.CollectionError):
-                    ac.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg)
+                    contributions.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg)
 
     def test_closed_not_planned_not_fix(self):
         self.issue["state_reason"] = "not_planned"
-        self.assertIsNone(ac.verified_fix(FixAPI(), "upstream/product", self.issue,
+        self.assertIsNone(contributions.verified_fix(FixAPI(), "upstream/product", self.issue,
                                           NOW, self.cfg))
 
     def test_short_report_not_notable(self):

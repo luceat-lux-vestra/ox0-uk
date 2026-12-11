@@ -7,7 +7,10 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-import advanced_curation as ac
+import contribution_source as contributions
+import portfolio_source as portfolio
+import publication_source as publications
+import repository_source as repositories
 import curation_preview as cp
 import curation_publish as pub
 import curation_core as core
@@ -16,8 +19,8 @@ import curation_rank as ranking
 import focus_curation as fc
 from test_curation_preview import fixture, NOW, snapshot_test_policy
 
-real_collect_impact = ac.collect_impact
-real_collect_latest = ac.collect_latest
+real_collect_impact = contributions.collect_impact
+real_collect_latest = publications.collect_latest
 real_latest_cards = cp.latest_cards
 
 
@@ -36,11 +39,11 @@ class IsolationTest(unittest.TestCase):
         mock(ranking, "focus_rank", return_value=[])
         mock(ranking, "focus_select", return_value=self.s["selection"])
         mock(cp, "focus_cards", return_value=self.cards["focus"])
-        self.featured = mock(ac, "collect_featured", return_value=[])
+        self.featured = mock(portfolio, "collect_featured", return_value=[])
         mock(cp, "featured_cards", return_value=self.cards["featured"])
-        self.latest = mock(ac, "collect_latest", return_value=([], {}))
+        self.latest = mock(publications, "collect_latest", return_value=([], {}))
         mock(cp, "latest_cards", return_value=self.cards["latest"])
-        self.notable = mock(ac, "collect_impact", return_value=([], {}))
+        self.notable = mock(contributions, "collect_impact", return_value=([], {}))
         mock(cp, "notable_cards", return_value=self.cards["notable"])
         self.meta = mock(fc, "metadata", return_value=(True, "main"))
 
@@ -99,9 +102,9 @@ class IsolationTest(unittest.TestCase):
         client = Client()
         row = {"url": "https://ek.ox0.uk/test"}
         for parser in (
-            lambda: ac.parse_feed(b"\xff", source, cfg, NOW),
-            lambda: ac.parse_sitemap(b"\xff", source["host"], cfg),
-            lambda: ac.verify_publication(client, row, source, cfg, NOW),
+            lambda: publications.parse_feed(b"\xff", source, cfg, NOW),
+            lambda: publications.parse_sitemap(b"\xff", source["host"], cfg),
+            lambda: publications.verify_publication(client, row, source, cfg, NOW),
         ):
             with self.subTest(parser=parser):
                 self.latest.side_effect = lambda *args: parser()
@@ -131,7 +134,7 @@ class IsolationTest(unittest.TestCase):
         self.latest.side_effect = lambda *args: real_collect_latest(
             Client(), self.p, NOW, None, *args[4:])
         cp.latest_cards.side_effect = real_latest_cards
-        with patch.object(ac, "collect_locales", return_value={"first": "en"}):
+        with patch.object(publications, "collect_locales", return_value={"first": "en"}):
             result, coverage = cp.collect(self.p, None, None, NOW, isolate=True)
             self.assertEqual(result["partial_latest"], ["Knowledge"])
             self.assertNotIn("unavailable", result)
@@ -180,7 +183,7 @@ class IsolationTest(unittest.TestCase):
     def test_all_publication_origins_failed_preserves_visibility_error(self):
         for failure in (core.CollectionError("outage"), core.VisibilityError("revoked")):
             with self.subTest(failure=type(failure)), patch.object(
-                    ac, "collect_publication_source", side_effect=failure):
+                    publications, "collect_publication_source", side_effect=failure):
                 with self.assertRaises(type(failure)) as raised:
                     real_collect_latest(None, self.p, NOW, isolate=True)
                 self.assertIs(type(raised.exception), type(failure))
@@ -189,7 +192,7 @@ class IsolationTest(unittest.TestCase):
         class API:
             def get(self, path):
                 return {"id": 123, "full_name": "example/product"}
-        self.featured.side_effect = lambda *args: ac.repo_meta(API(), "example/product", 456)
+        self.featured.side_effect = lambda *args: repositories.repo_meta(API(), "example/product", 456)
         s = self.collect()
         self.assertEqual(s["unavailable"], ["focus", "featured"])
         self.assertEqual(s["sections"]["latest"], self.cards["latest"])

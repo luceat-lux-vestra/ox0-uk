@@ -6,7 +6,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import advanced_curation as ac
+import contribution_source as contributions
+import portfolio_source as portfolio
+import publication_source as publications
+import repository_source as repositories
 import curation_preview as cp
 import curation_publish as pub
 import curation_core as core
@@ -193,12 +196,12 @@ class PublicationTest(unittest.TestCase):
             with self.subTest(matches=matches), \
                  patch.object(pub, "live_matches", side_effect=matches) as live, \
                  patch.object(fc, "metadata", return_value=(True, {})), \
-                 patch.object(ac, "collect_featured", return_value=[]), \
+                 patch.object(portfolio, "collect_featured", return_value=[]), \
                  patch.object(cp, "featured_cards", return_value=sections["featured"]), \
-                 patch.object(ac, "collect_latest", return_value=([], {})), \
+                 patch.object(publications, "collect_latest", return_value=([], {})), \
                  patch.object(cp, "latest_cards", return_value=sections["latest"]), \
-                 patch.object(ac, "repo_meta", return_value={"id": 123, "fork": False, "archived": False}), \
-                 patch.object(ac, "verified_fix", return_value={"fix_url": upstream["fix_url"], "merged": upstream["outcome_at"]}):
+                 patch.object(repositories, "repo_meta", return_value={"id": 123, "fork": False, "archived": False}), \
+                 patch.object(contributions, "verified_fix", return_value={"fix_url": upstream["fix_url"], "merged": upstream["outcome_at"]}):
                 self.assertEqual(pub.revalidate_prior(self.p, API(), None, state, NOW), expected)
                 self.assertEqual(live.call_count, len(matches))
 
@@ -229,9 +232,9 @@ class PublicationTest(unittest.TestCase):
                     return []
                 with patch.object(pub, "live_matches", return_value=True) as live, \
                      patch.object(fc, "metadata", side_effect=metadata), \
-                     patch.object(ac, "collect_featured", side_effect=featured), \
+                     patch.object(portfolio, "collect_featured", side_effect=featured), \
                      patch.object(cp, "featured_cards", return_value=sections["featured"]), \
-                     patch.object(ac, "collect_latest", side_effect=latest), \
+                     patch.object(publications, "collect_latest", side_effect=latest), \
                      patch.object(cp, "latest_cards", return_value=sections["latest"]):
                     self.assertEqual(pub.revalidate_prior(self.p, None, None, state, NOW), revoked is None)
                     self.assertEqual(live.call_count, 2 if revoked is None else 1)
@@ -267,11 +270,11 @@ class PublicationTest(unittest.TestCase):
             with self.subTest(age=age), \
                  patch.object(pub, "live_matches", return_value=True), \
                  patch.object(fc, "metadata", return_value=(True, {})), \
-                 patch.object(ac, "collect_featured", return_value=[]), \
+                 patch.object(portfolio, "collect_featured", return_value=[]), \
                  patch.object(cp, "featured_cards", return_value=sections["featured"]), \
-                 patch.object(ac, "collect_latest", return_value=([], {})), \
+                 patch.object(publications, "collect_latest", return_value=([], {})), \
                  patch.object(cp, "latest_cards", return_value=sections["latest"]), \
-                 patch.object(ac, "repo_meta", return_value={"id": 123, "fork": False, "archived": False}):
+                 patch.object(repositories, "repo_meta", return_value={"id": 123, "fork": False, "archived": False}):
                 self.assertEqual(pub.revalidate_prior(self.p, API(), None, state, NOW + age), expected)
 
     def test_invalid_cache_is_not_authority(self):

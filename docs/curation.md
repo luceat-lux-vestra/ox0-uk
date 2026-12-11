@@ -7,7 +7,7 @@ is not active on production until the reviewed candidate is merged and deployed.
 
 ## Module boundaries
 
-The build-time implementation separates shared policy/data contracts (`curation_core.py`), bounded HTTP framing (`curation_http.py`), GitHub read-only transport and pagination (`github_source.py`), pure rankers and hysteresis (`curation_rank.py`), Focus evidence collection (`focus_curation.py`), advanced source adapters (`advanced_curation.py`, `blog_locale.py`, `marketplace.py`), preview/snapshot rendering (`curation_preview.py`) and publication decisions (`curation_publish.py`). Rankers do not import collectors, HTTP clients, or publication code. Existing CLI entry points are unchanged. All network and visibility checks remain in collectors/transports.
+The build-time implementation separates shared policy/data contracts (`curation_core.py`), bounded HTTP framing (`curation_http.py`), GitHub read-only transport and pagination (`github_source.py`), pure rankers and hysteresis (`curation_rank.py`), Focus evidence collection (`focus_curation.py`), public web source contract/transport (`public_source.py`), shared repository evidence (`repository_source.py`), independent Featured, Latest and Notable adapters (`portfolio_source.py`, `publication_source.py`, `contribution_source.py`), external Blog/Marketplace contracts (`blog_locale.py`, `marketplace.py`), advanced CLI/policy (`advanced_curation.py`), preview/snapshot rendering (`curation_preview.py`) and publication decisions (`curation_publish.py`). Rankers do not import collectors, HTTP clients, or publication code. Existing CLI entry points are unchanged. All network and visibility checks remain in collectors/transports.
 
 ## Public source and eligibility
 

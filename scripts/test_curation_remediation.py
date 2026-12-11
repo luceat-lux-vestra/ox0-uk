@@ -7,6 +7,8 @@ import json
 from test_curation_review import response
 
 import advanced_curation as ac
+import public_source as publics
+import repository_source as repositories
 import curation_core as core
 import github_source as gh
 import marketplace as mp
@@ -59,14 +61,14 @@ class PublicMetadataTest(unittest.TestCase):
 
     def test_public_flags_and_identity_required(self):
         api = self.API()
-        self.assertEqual(ac.repo_meta(api, "example/product", 100)["id"], 100)
+        self.assertEqual(repositories.repo_meta(api, "example/product", 100)["id"], 100)
         self.assertEqual(api.calls, [("/repos/example/product", {})])
         with self.assertRaises(core.VisibilityError):
-            ac.repo_meta(self.API(private=True, visibility="private"), "example/product", 100)
+            repositories.repo_meta(self.API(private=True, visibility="private"), "example/product", 100)
         with self.assertRaises(core.VisibilityError):
-            ac.repo_meta(self.API(visibility="internal"), "example/product", 100)
+            repositories.repo_meta(self.API(visibility="internal"), "example/product", 100)
         with self.assertRaisesRegex(core.VisibilityError, "ID changed"):
-            ac.repo_meta(api, "example/product", 200)
+            repositories.repo_meta(api, "example/product", 200)
 
     def test_malformed_repository_identity_is_visibility_failure(self):
         valid = self.API().get("/repos/example/product")
@@ -75,7 +77,7 @@ class PublicMetadataTest(unittest.TestCase):
             api = self.API()
             api.get = lambda path: data
             with self.subTest(data=data), self.assertRaisesRegex(core.VisibilityError, "repository identity mismatch"):
-                ac.repo_meta(api, "example/product", 100)
+                repositories.repo_meta(api, "example/product", 100)
 
 
 class MarketplaceTest(unittest.TestCase):
@@ -135,7 +137,7 @@ class MarketplaceTest(unittest.TestCase):
     def test_public_plugin_and_updates_identity(self):
         calls = []
         updates = f'https://plugins.jetbrains.com/api/plugins/123/updates?channel=&size={self.cfg["updates_page_size"]}'
-        client = ac.FeedClient(self.policy)
+        client = publics.FeedClient(self.policy)
 
         def open_response(request, **kwargs):
             url = request.full_url

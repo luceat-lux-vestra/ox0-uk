@@ -13,6 +13,8 @@ import curation_core as core
 import github_source as gh
 import curation_rank as ranking
 import focus_curation as fc
+import portfolio_source as portfolio
+import repository_source as repositories
 
 
 NOW = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
@@ -265,7 +267,6 @@ class CollectorTest(unittest.TestCase):
         self.assertNotIn("feat:", snapshot)
 
     def test_release_observation_shared_by_real_focus_and_featured_collectors(self):
-        import advanced_curation as ac
         row = self.p["projects"][0]
         row.update(featured=True, display_name="Alpha", description="Synthetic product.")
         self.p["projects"][1]["featured"] = False
@@ -278,23 +279,23 @@ class CollectorTest(unittest.TestCase):
                 return {"size": 1}
             return original(path, **query)
         self.api.get = get
-        evidence = fc.ReleaseEvidence(self.api)
+        evidence = repositories.ReleaseEvidence(self.api)
         _, events, _ = fc.collect(self.api, self.p, NOW, evidence)
-        selected = ac.collect_featured(self.api, self.p, NOW, releases=evidence)
+        selected = portfolio.collect_featured(self.api, self.p, NOW, releases=evidence)
         self.assertEqual([r["id"] for r in selected], [101])
         self.assertTrue(any(e.kind == "release" for e in events))
         self.assertEqual(self.api.calls.count("/repos/example/alpha/releases"), 1)
         self.assertEqual(self.api.meta_count, 5)
         self.api.private = True
         with self.assertRaises(core.VisibilityError):
-            ac.collect_featured(self.api, self.p, NOW, releases=evidence)
+            portfolio.collect_featured(self.api, self.p, NOW, releases=evidence)
         self.assertEqual(self.api.calls.count("/repos/example/alpha/releases"), 1)
         self.api.private = False
-        ac.collect_featured(self.api, self.p, NOW)
+        portfolio.collect_featured(self.api, self.p, NOW)
         self.assertEqual(self.api.calls.count("/repos/example/alpha/releases"), 2)
 
     def test_release_observation_does_not_cache_failed_or_partial_reads(self):
-        evidence = fc.ReleaseEvidence(self.api)
+        evidence = repositories.ReleaseEvidence(self.api)
         original = self.api.pages
         valid = {"id": 22, "draft": False, "prerelease": False,
                  "published_at": NOW.isoformat(), "tag_name": "v1"}

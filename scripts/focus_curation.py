@@ -15,6 +15,7 @@ from curation_core import (POLICY, CollectionError, VisibilityError, decode_json
                            need, policy_load, positive, utc)
 from github_source import API, GitHub, get_object
 from curation_rank import focus_rank, focus_select
+from repository_source import ReleaseEvidence
 
 
 @dataclass(frozen=True)
@@ -61,44 +62,6 @@ def metadata(api, policy, row):
     return (not data["archived"] and not data["fork"], branch)
 
 
-@dataclass(frozen=True)
-class StableRelease:
-    identity: int
-    published: datetime
-    tag: object
-
-
-class ReleaseEvidence:
-    """One collection's complete, normalized stable-release observations.
-
-    The caller must independently verify repository eligibility before and after
-    using this evidence. No repository metadata, failed fetches or raw bodies
-    are cached, and this object is never restored from persisted state.
-    """
-    def __init__(self, api):
-        self.api = api
-        self._observations = {}
-
-    def get(self, repository_id, repo):
-        need(positive(repository_id), "invalid release repository identity")
-        key = (repository_id, repo)
-        if key not in self._observations:
-            rows = self.api.pages("/repos/" + repo + "/releases")
-            stable, seen = [], set()
-            for row in rows:
-                identity = row.get("id")
-                need(positive(identity) and identity not in seen, "duplicate release identity")
-                seen.add(identity)
-                if row.get("draft") is not False or row.get("prerelease") is not False:
-                    continue
-                tag = row.get("tag_name")
-                stable.append(StableRelease(identity, utc(row.get("published_at")),
-                                            tag if isinstance(tag, str) else None))
-            self._observations[key] = tuple(stable)
-        return self._observations[key]
-
-    def clear(self):
-        self._observations.clear()
 
 
 def collect(api, policy, as_of, releases=None):

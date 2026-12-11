@@ -1,0 +1,244 @@
+"""RSS, sitemap and document-metadata evidence for public publications."""
+from datetime import timezone
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+import re
+from urllib.parse import unquote, urlsplit
+import xml.etree.ElementTree as ET
+
+import curation_core as core
+import curation_rank as ranking
+from public_source import english_title, public_url
+from repository_source import repo_meta
+from blog_locale import collect_locales
+
+
+class PageMeta(HTMLParser):
+    # Treat scripting-enabled noscript and other text-only elements as
+    # opaque, including fake nested tags in their literal text.
+    CDATA_CONTENT_ELEMENTS = HTMLParser.CDATA_CONTENT_ELEMENTS + (
+        "noscript", "title", "textarea", "xmp", "iframe", "noembed", "noframes")
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.langs, self.canonicals, self.published, self.og_urls = [], [], [], []
+        self.ambiguous = False
+        self.template_depth = 0
+        self.foreign_roots = []
+        self.plaintext = False
+
+    def handle_endtag(self, tag):
+        if self.foreign_roots:
+            if tag == self.foreign_roots[-1]:
+                self.foreign_roots.pop()
+            return
+        if tag == "template" and self.template_depth:
+            self.template_depth -= 1
+
+    def handle_startendtag(self, tag, attrs):
+        # HTML non-void elements are not closed by a trailing slash.
+        self.handle_starttag(tag, attrs)
+        if tag in {"svg", "math"} and self.foreign_roots:
+            self.handle_endtag(tag)
+        if tag in self.CDATA_CONTENT_ELEMENTS and not self.foreign_roots:
+            self.set_cdata_mode(tag)
+
+    def handle_starttag(self, tag, attrs):
+        # Conservative evidence boundary: ignore all foreign subtrees, even
+        # HTML integration points. Never use embedded SVG/MathML as metadata.
+        if tag in {"svg", "math"}:
+            self.foreign_roots.append(tag)
+            return
+        if self.foreign_roots:
+            return
+        if tag == "plaintext":
+            self.plaintext = True
+        if self.plaintext:
+            return
+        if tag == "template":
+            self.template_depth += 1
+        if self.template_depth:
+            return
+        relevant = {"html": {"lang"}, "link": {"rel", "href"},
+                    "meta": {"property", "itemprop", "content"}, "time": {"itemprop", "datetime"}}
+        names = [key for key, _ in attrs if key in relevant.get(tag, set())]
+        if len(names) != len(set(names)):
+            self.ambiguous = True
+            return
+        data = dict(attrs)
+        if tag == "html":
+            self.langs.append(data.get("lang") or "")
+        if tag == "link" and "canonical" in re.split(r"[ \t\r\n\f]+", (data.get("rel") or "").lower()):
+            self.canonicals.append(data.get("href"))
+        if tag == "meta" and data.get("property") == "og:url":
+            self.og_urls.append(data.get("content"))
+        if tag == "meta" and (data.get("property") or data.get("itemprop")) in {
+                "article:published_time", "datePublished"}:
+            self.published.append(data.get("content"))
+        if tag == "time" and data.get("itemprop") == "datePublished":
+            self.published.append(data.get("datetime"))
+
+
+def decode_public_text(data, encoding):
+    try:
+        return data.decode(encoding)
+    except UnicodeError:
+        raise core.CollectionError("invalid public source encoding") from None
+
+
+def parse_feed(data, source, cfg, now):
+    core.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data,
+            "invalid feed encoding or size")
+    # Accept UTF-8 only; reject DTD/entity declarations before XML parsing.
+    text = decode_public_text(data, "utf-8-sig")
+    core.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I),
+            "unsafe XML declaration")
+    root = ET.fromstring(text)
+    channel = root.find("channel")
+    core.need(root.tag == "rss" and channel is not None, "unexpected RSS structure")
+    items = channel.findall("item")
+    core.need(len(items) <= cfg["max_items_per_feed"], "feed item cap")
+    result, seen = [], set()
+    for item in items:
+        title = english_title(item.findtext("title"), cfg["max_title_chars"])
+        link = public_url((item.findtext("link") or "").strip(), source["host"])
+        if not title or not link:
+            continue
+        try:
+            date = parsedate_to_datetime(item.findtext("pubDate") or "")
+            core.need(date.tzinfo is not None, "timezone required in RSS item date")
+        except (ValueError, TypeError, core.CollectionError):
+            continue
+        if date > now:
+            continue
+        core.need(link not in seen, "duplicate feed item URL")
+        seen.add(link)
+        result.append({"source": source["name"], "title": title, "url": link,
+                       "feed_date": date.astimezone(timezone.utc).isoformat()})
+    return result
+
+
+def parse_sitemap(data, host, cfg):
+    core.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data, "invalid sitemap encoding or size")
+    text = decode_public_text(data, "utf-8-sig")
+    core.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I), "unsafe sitemap XML")
+    root = ET.fromstring(text)
+    ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+    core.need(root.tag == ns + "urlset", "unexpected sitemap structure")
+    items = list(root.findall(ns + "url"))
+    core.need(len(items) <= cfg["max_sitemap_urls"], "sitemap URL cap")
+    urls = set()
+    for item in items:
+        locs = item.findall(ns + "loc")
+        core.need(len(locs) == 1 and locs[0].text is not None, "invalid sitemap entry")
+        url = public_url(locs[0].text.strip(), host, root=True)
+        core.need(url and url not in urls, "invalid or duplicate sitemap URL")
+        urls.add(url)
+    return urls
+
+
+def verify_publication(client, row, source, cfg, now, sitemap=None):
+    meta = PageMeta()
+    meta.feed(decode_public_text(client.get(row["url"], source["host"],
+                                            cfg["max_page_bytes"], "text/html"), "utf-8"))
+    meta.close()
+    if meta.ambiguous:
+        return None, "ambiguous_page_metadata"
+    if len(meta.langs) != 1 or not re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]+)*", meta.langs[0]):
+        return None, "page_language_not_confirmed"
+    lang = meta.langs[0].split("-")[0].lower()
+    if lang not in source["allowed_languages"]:
+        return None, "page_language_not_allowed"
+    host, url = source["host"], row["url"]
+    # A contradictory explicit canonical is never overridden by fallback evidence.
+    if meta.canonicals:
+        if len(meta.canonicals) != 1 or public_url(meta.canonicals[0], host) != url:
+            return None, "canonical_not_confirmed"
+        url_evidence = "canonical"
+    elif (source["url_authority"] == "canonical_or_og_sitemap" and
+          len(meta.og_urls) == 1 and public_url(meta.og_urls[0], host) == url and
+          sitemap is not None and url in sitemap):
+        url_evidence = "og_url_and_public_sitemap"
+    else:
+        return None, "canonical_not_confirmed"
+    dates = {core.utc(value) for value in meta.published if value}
+    if len(dates) > 1:
+        return None, "conflicting_publication_date"
+    if dates:
+        published = dates.pop()
+        date_source = "page_publication_metadata"
+    elif source["date_authority"] == "feed":
+        published = core.utc(row["feed_date"])
+        date_source = "publisher_rss_pubdate"
+    elif source["date_authority"] == "page_or_feed_order":
+        published = None
+        date_source = "feed_order_only"
+    else:
+        return None, "publication_date_not_confirmed"
+    sort_at = published or core.utc(row["feed_date"])
+    if sort_at > now:
+        return None, "future_publication"
+    return {**row, "published": published.isoformat() if published else None,
+            "sort_at": sort_at.isoformat(), "date_source": date_source, "url_evidence": url_evidence,
+            "language": meta.langs[0], "language_label": "Article in Korean" if lang == "ko" else None}, None
+
+
+
+
+def collect_publication_source(client, source, cfg, now, api, p):
+    """Return evidence from one origin only after its entire collection completes."""
+    verified = []
+    host = source["host"]
+    data = client.get("https://" + host + source["path"], host,
+                      cfg["max_feed_bytes"], "application/rss+xml, application/xml")
+    candidates = parse_feed(data, source, cfg, now)
+    sitemap = (parse_sitemap(client.get("https://" + host + source["sitemap_path"], host,
+                                        cfg["max_feed_bytes"], "application/xml"), host, cfg)
+               if source["url_authority"] == "canonical_or_og_sitemap" else None)
+    core.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
+            "Writing requires public locale catalogue")
+    locales = collect_locales(api, p, source, repo_meta) if "locale_catalogue" in source else None
+    reasons, admitted = {}, 0
+    for row in candidates:
+        if locales is not None:
+            slug = unquote(urlsplit(row["url"]).path.rstrip("/").rsplit("/", 1)[-1])
+            if locales.get(slug) != "en":
+                reasons["english_manifest_not_confirmed"] = reasons.get("english_manifest_not_confirmed", 0) + 1
+                continue
+        result, reason = verify_publication(client, row, source, cfg, now, sitemap) if sitemap is not None else verify_publication(client, row, source, cfg, now)
+        if result:
+            verified.append(result)
+            admitted += 1
+        else:
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return verified, {"status": "complete", "feed_candidates": len(candidates),
+                      "verified": admitted, "rejections": reasons}
+
+
+def collect_latest(client, p, now, api=None, isolate=False, validate=None):
+    """Strict by default; production can isolate a failed publication origin."""
+    cfg = p["advanced"]["publications"]
+    verified, coverage, failures = [], {}, []
+    for source in cfg["sources"]:
+        name = source["name"]
+        try:
+            rows, report = collect_publication_source(client, source, cfg, now, api, p)
+            # Validate the origin's potential card before it participates in
+            # cross-origin selection. A later source failure cannot leak an
+            # earlier, partially collected card from that same origin.
+            if validate is not None:
+                validate(ranking.latest_rank(rows, 1))
+        except (core.CollectionError, ET.ParseError) + core.DATA_ERRORS as exc:
+            if not isolate:
+                raise
+            failures.append(exc)
+            coverage[name] = {"status": "unavailable", "error": type(exc).__name__}
+            continue
+        verified.extend(rows)
+        coverage[name] = report
+    if failures and len(failures) == len(cfg["sources"]):
+        # Preserve visibility errors so the all-section retention gate cannot
+        # reuse an unconfirmed public snapshot.
+        raise next((exc for exc in failures if isinstance(exc, core.VisibilityError)),
+                   core.CollectionError("no publication source completed"))
+    return ranking.latest_rank(verified, cfg["max_items"]), coverage

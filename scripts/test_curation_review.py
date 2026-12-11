@@ -14,6 +14,9 @@ import curation_core as core
 import github_source as gh
 import curation_http as transport
 import advanced_curation as ac
+import portfolio_source as portfolio
+import public_source as publics
+import repository_source as repositories
 import curation_publish as pub
 from test_focus_curation import Scripted
 import validate_site as vs
@@ -47,7 +50,7 @@ class TransportTest(unittest.TestCase):
                 transport.read_bounded(res, 10)
 
     def test_feed_incomplete_chunk_and_length_route_to_collection_error(self):
-        client = ac.FeedClient(self.p)
+        client = publics.FeedClient(self.p)
         url = "https://ek.ox0.uk/test"
         for res in (response(error=IncompleteRead(b"{}")), response(length=3)):
             with patch.object(client.opener, "open", return_value=res), \
@@ -145,8 +148,8 @@ class SourcePolicyTest(unittest.TestCase):
         def meta(api, repo, expected):
             calls.append(repo)
             return {"id": ids[repo], "fork": False, "archived": False, "stargazers_count": 1}
-        with patch.object(ac, "repo_meta", side_effect=meta):
-            selected = ac.collect_featured(API(), p, NOW)
+        with patch.object(repositories, "repo_meta", side_effect=meta):
+            selected = portfolio.collect_featured(API(), p, NOW)
         self.assertEqual(len(selected), 2)
         self.assertEqual(calls[:4], [repo for repo in ids for _ in range(2)])
         self.assertCountEqual(calls[4:], list(ids))
@@ -156,9 +159,9 @@ class SourcePolicyTest(unittest.TestCase):
                 value["archived"] = True
             return value
         calls.clear()
-        with patch.object(ac, "repo_meta", side_effect=revoked), \
+        with patch.object(repositories, "repo_meta", side_effect=revoked), \
              self.assertRaises(core.VisibilityError):
-            ac.collect_featured(API(), p, NOW)
+            portfolio.collect_featured(API(), p, NOW)
 
 
 if __name__ == "__main__":

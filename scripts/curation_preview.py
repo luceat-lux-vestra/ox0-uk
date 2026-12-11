@@ -16,6 +16,11 @@ from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
 import advanced_curation as ac
+import contribution_source as contributions
+import portfolio_source as portfolio
+import publication_source as publications
+import public_source as publics
+import repository_source as repositories
 import curation_core as core
 import github_source as gh
 import curation_rank as ranking
@@ -47,7 +52,7 @@ def catalogue(p):
 
 def plain(value, p, *, section="publications"):
     limit = p["advanced"][section]["max_title_chars"]
-    core.need(ac.editorial_text_allowed(value, limit),
+    core.need(publics.editorial_text_allowed(value, limit),
             "invalid public display text")
     return value
 
@@ -141,7 +146,7 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
     # Preview is strict; production can emit only fully collected fresh sections.
     sections = {name: [] for name in SECTIONS}
     coverage, errors = {}, {}
-    release_evidence = fc.ReleaseEvidence(api)
+    release_evidence = repositories.ReleaseEvidence(api)
     selection = {"selected": [], "challenge": None, "date": now.date().isoformat()}
 
     def attempt(name, operation):
@@ -172,18 +177,18 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
         selection, sections["focus"], coverage["focus"] = chosen, cards, report
 
     def featured():
-        rows = ac.collect_featured(api, p, now, selection["selected"], client, release_evidence)
+        rows = portfolio.collect_featured(api, p, now, selection["selected"], client, release_evidence)
         sections["featured"] = featured_cards(p, rows)
 
     def latest():
         def validate_origin(rows):
             validate_section(p, "latest", latest_cards(p, rows), now, selection)
 
-        rows, report = ac.collect_latest(client, p, now, api, isolate, validate_origin)
+        rows, report = publications.collect_latest(client, p, now, api, isolate, validate_origin)
         sections["latest"], coverage["latest"] = latest_cards(p, rows), report
 
     def notable():
-        rows, report = ac.collect_impact(api, p, now)
+        rows, report = contributions.collect_impact(api, p, now)
         sections["notable"], coverage["notable"] = notable_cards(rows), report
 
     attempt("focus", focus)
@@ -308,7 +313,7 @@ def validate_section(p, section, rows, stamp, selection):
         for row in rows:
             keys(row, "source title url language published date_source url_evidence")
             source = sources.get(row["source"])
-            core.need(source and row["source"] not in used and ac.public_url(row["url"], source["host"]),
+            core.need(source and row["source"] not in used and publics.public_url(row["url"], source["host"]),
                     "invalid publication source")
             used.add(row["source"])
             plain(row["source"], p)
@@ -333,7 +338,7 @@ def validate_section(p, section, rows, stamp, selection):
         for row in rows:
             keys(row, "repo number kind title url created outcome_at fix_url")
             repo = row["repo"]
-            core.need(isinstance(repo, str) and ac.REPO.fullmatch(repo) and
+            core.need(isinstance(repo, str) and repositories.REPO.fullmatch(repo) and
                     all(x not in {".", ".."} for x in repo.split("/")) and
                     repo.split("/")[0].casefold() != p["owner"].casefold() and
                     repo.casefold() not in repos and core.positive(row["number"]),
@@ -591,7 +596,7 @@ def main():
     p = ac.load()
     now = datetime.now(timezone.utc)
     previous = core.decode_json(args.previous.read_bytes(), "previous snapshot") if args.previous else None
-    snapshot = build(p, gh.GitHub(p, os.getenv("GITHUB_TOKEN")), ac.FeedClient(p), now,
+    snapshot = build(p, gh.GitHub(p, os.getenv("GITHUB_TOKEN")), publics.FeedClient(p), now,
                      args.output, previous)
     print("CURATION_PREVIEW_SHA256=" + snapshot["content_sha256"])
 

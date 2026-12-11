@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import advanced_curation as ac
+import publication_source as publications
 import blog_locale as bl
 import curation_core as core
 from test_advanced_curation import NOW
@@ -102,11 +103,11 @@ class LocaleTest(unittest.TestCase):
                     <item><title>RSS only</title><link>https://blog.ox0.uk/rss-only/</link>
                     <pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate></item>
                     </channel></rss>"""
-        with patch.object(ac, "collect_locales", return_value={"english": "en",
+        with patch.object(publications, "collect_locales", return_value={"english": "en",
                           "korean": "ko-KR", "unpublished": "en"}), \
-             patch.object(ac, "verify_publication", side_effect=lambda client, row, source, cfg, now:
+             patch.object(publications, "verify_publication", side_effect=lambda client, row, source, cfg, now:
                           ({**row, "published": row["feed_date"]}, None)) as verify:
-            rows, coverage = ac.collect_latest(Feed(), self.p, NOW, self.api)
+            rows, coverage = publications.collect_latest(Feed(), self.p, NOW, self.api)
         self.assertEqual([x["url"] for x in rows], ["https://blog.ox0.uk/english/"])
         self.assertEqual(verify.call_count, 1)
         self.assertEqual(coverage[self.source["name"]]["rejections"], {"english_manifest_not_confirmed": 2})

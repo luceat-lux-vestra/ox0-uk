@@ -11,6 +11,9 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import advanced_curation as ac
+import contribution_source as contributions
+import publication_source as publications
+import public_source as publics
 import curation_preview as cp
 import curation_core as core
 import github_source as gh
@@ -119,12 +122,12 @@ class BoundaryTest(unittest.TestCase):
         for tag in ("noscript", "title", "textarea", "xmp", "iframe", "noembed", "noframes"):
             for suffix in ("", "/"):
                 with self.subTest(tag=tag, suffix=suffix):
-                    parser = ac.PageMeta()
+                    parser = publications.PageMeta()
                     parser.feed('<html lang="en"><head><' + tag + suffix + '>' + link +
                                 '</' + tag + '>' + link + '</head></html>')
                     parser.close()
                     self.assertEqual(parser.canonicals, ["https://blog.ox0.uk/test/"])
-        parser = ac.PageMeta()
+        parser = publications.PageMeta()
         parser.feed('<html lang="en"><plaintext>' + link)
         self.assertEqual(parser.canonicals, [])
 
@@ -134,21 +137,21 @@ class BoundaryTest(unittest.TestCase):
         for foreign in ("<svg>" + link + "</svg>", "<math><svg>" + link + "</svg></math>",
                         "<svg><foreignObject>" + link + "</foreignObject></svg>"):
             with self.subTest(foreign=foreign):
-                parser = ac.PageMeta()
+                parser = publications.PageMeta()
                 parser.feed('<html lang="en">' + foreign)
                 parser.close()
                 self.assertEqual(parser.canonicals, [])
-                parser = ac.PageMeta()
+                parser = publications.PageMeta()
                 parser.feed('<html lang="en">' + foreign + "<head>" + link + "</head>")
                 parser.close()
                 self.assertEqual(parser.canonicals, [url])
-        parser = ac.PageMeta()
+        parser = publications.PageMeta()
         parser.feed('<html lang="en"><svg/><head>' + link + "</head>")
         self.assertEqual(parser.canonicals, [url])
 
     def test_public_url_matches_navigation_scheme(self):
-        self.assertIsNone(ac.public_url("HTTPS://ek.ox0.uk/notes/a", "ek.ox0.uk"))
-        self.assertEqual(ac.public_url("https://ek.ox0.uk/notes/a", "ek.ox0.uk"),
+        self.assertIsNone(publics.public_url("HTTPS://ek.ox0.uk/notes/a", "ek.ox0.uk"))
+        self.assertEqual(publics.public_url("https://ek.ox0.uk/notes/a", "ek.ox0.uk"),
                          "https://ek.ox0.uk/notes/a")
 
     def test_schema_version_rejects_boolean_and_float(self):
@@ -163,13 +166,13 @@ class BoundaryTest(unittest.TestCase):
 
     def test_template_metadata_not_document_evidence(self):
         link = '<link rel="canonical" href="https://blog.ox0.uk/test/">'
-        parser = ac.PageMeta()
+        parser = publications.PageMeta()
         parser.feed('<html lang="en"><head><template><template>' + link +
                     '</template><meta property="og:url" content="https://blog.ox0.uk/test/"></template></head></html>')
         parser.close()
         self.assertEqual(parser.canonicals, [])
         self.assertEqual(parser.og_urls, [])
-        parser = ac.PageMeta()
+        parser = publications.PageMeta()
         parser.feed('<html lang="en"><head><template>' + link + '</template>' + link + '</head></html>')
         parser.close()
         self.assertEqual(parser.canonicals, ["https://blog.ox0.uk/test/"])
@@ -182,7 +185,7 @@ class BoundaryTest(unittest.TestCase):
             api = FixAPI(closure_date=issue["closed_at"],
                          merged_at=(NOW - timedelta(days=cfg["recent_fix_days"]) +
                                     timedelta(seconds=seconds)).isoformat())
-            result = ac.verified_fix(api, "upstream/product", issue, NOW, cfg)
+            result = contributions.verified_fix(api, "upstream/product", issue, NOW, cfg)
             self.assertEqual(result is not None, accepted)
 
     def test_marketplace_absence_preserves_other_evidence(self):

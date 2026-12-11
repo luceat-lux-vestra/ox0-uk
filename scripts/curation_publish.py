@@ -15,6 +15,11 @@ from urllib.request import Request, build_opener
 import xml.etree.ElementTree as ET
 
 import advanced_curation as ac
+import contribution_source as contributions
+import portfolio_source as portfolio
+import publication_source as publications
+import public_source as publics
+import repository_source as repositories
 import curation_preview as cp
 import curation_core as core
 import github_source as gh
@@ -104,29 +109,29 @@ def revalidate_prior(p, api, client, state, now):
     except cp.SECTION_ERRORS:
         return False
     if sections["featured"]:
-        current = cp.featured_cards(p, ac.collect_featured(api, p, now, families, client))
+        current = cp.featured_cards(p, portfolio.collect_featured(api, p, now, families, client))
         if any(row not in current for row in sections["featured"]):
             return False
     if sections["latest"]:
-        rows, _ = ac.collect_latest(client, p, now, api)
+        rows, _ = publications.collect_latest(client, p, now, api)
         current = cp.latest_cards(p, rows)
         if any(row not in current for row in sections["latest"]):
             return False
     # Recheck exact selected upstream thread identities, title and fix.
     for row in sections["notable"]:
-        meta = ac.repo_meta(api, row["repo"])
+        meta = repositories.repo_meta(api, row["repo"])
         if meta["fork"] or meta["archived"]:
             return False
         route = "pulls" if row["kind"] == "merged_pr" else "issues"
         item = gh.get_object(api, "/repos/" + row["repo"] + "/" + route + "/" + str(row["number"]))
-        title = ac.english_title(item.get("title"), p["advanced"]["impact"]["max_title_chars"])
+        title = publics.english_title(item.get("title"), p["advanced"]["impact"]["max_title_chars"])
         if (item.get("number") != row["number"] or
                 item.get("html_url", "").casefold() != row["url"].casefold() or
                 (item.get("user") or {}).get("login") != p["owner"] or
                 title != row["title"] or core.utc(item["created_at"]) != core.utc(row["created"])):
             return False
         if row["kind"] == "upstream_fix":
-            fix = ac.verified_fix(api, row["repo"], item, now, p["advanced"]["impact"])
+            fix = contributions.verified_fix(api, row["repo"], item, now, p["advanced"]["impact"])
             if (not fix or fix["fix_url"] != row["fix_url"] or
                     core.utc(fix["merged"]) != core.utc(row["outcome_at"])):
                 return False
@@ -141,7 +146,7 @@ def revalidate_prior(p, api, client, state, now):
             score, _ = ranking.evidence_score(item.get("body"), p["advanced"]["impact"])
             if score < p["advanced"]["impact"]["min_score"]:
                 return False
-        final = ac.repo_meta(api, row["repo"], meta["id"])
+        final = repositories.repo_meta(api, row["repo"], meta["id"])
         if final["fork"] or final["archived"]:
             return False
     # Other collectors may observe a newer repository state. Recheck the
@@ -261,7 +266,7 @@ def main():
         verify(p, json.loads(os.environ["CURATION_FILE_MANIFEST"]))
         return
     now = datetime.now(timezone.utc)
-    decision = refresh(p, gh.GitHub(p, os.getenv("GITHUB_TOKEN")), ac.FeedClient(p),
+    decision = refresh(p, gh.GitHub(p, os.getenv("GITHUB_TOKEN")), publics.FeedClient(p),
                        now, args.output, args.state)
     print("CURATION_PUBLICATION=" + json.dumps(decision, sort_keys=True))
     if os.getenv("GITHUB_OUTPUT"):
