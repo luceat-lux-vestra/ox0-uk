@@ -2,7 +2,8 @@
 from datetime import datetime, timezone
 import unittest
 
-import focus_curation as fc
+import curation_core as core
+import github_source as gh
 from test_focus_curation import fixture_policy, Scripted, search_page
 
 
@@ -36,71 +37,71 @@ class HistoryTest(unittest.TestCase):
     def test_normal_query_no_extra_calls(self):
         rows = [item(1, "2008-01-03")]
         api = FakeSearch({QUERY: rows})
-        self.assertEqual(fc.search_history(api, QUERY, NOW, self.p), rows)
+        self.assertEqual(gh.search_history(api, QUERY, NOW, self.p), rows)
         self.assertEqual(api.calls, [QUERY])
 
     def test_overflow_uses_disjoint_ranges_including_boundary(self):
         rows = [item(1, "2008-01-02"), item(2, "2008-01-03")]
-        api = FakeSearch({QUERY: fc.SearchCapacityError(2),
+        api = FakeSearch({QUERY: gh.SearchCapacityError(2),
                           self.left: rows[:1], self.right: rows[1:]})
-        self.assertEqual(fc.search_history(api, QUERY, NOW, self.p), rows)
+        self.assertEqual(gh.search_history(api, QUERY, NOW, self.p), rows)
         self.assertEqual(api.calls, [QUERY, self.left, self.right])
 
     def test_recursive_overflow_preserves_open_lower_range(self):
         rows = [item(1, "2007-01-01"), item(2, "2008-01-02"), item(3, "2008-01-03")]
-        api = FakeSearch({QUERY: fc.SearchCapacityError(3),
-                          self.left: fc.SearchCapacityError(2),
+        api = FakeSearch({QUERY: gh.SearchCapacityError(3),
+                          self.left: gh.SearchCapacityError(2),
                           QUERY + " created:<2008-01-02": rows[:1],
                           QUERY + " created:>=2008-01-02 created:<2008-01-03": rows[1:2],
                           self.right: rows[2:]})
-        self.assertEqual(fc.search_history(api, QUERY, NOW, self.p), rows)
+        self.assertEqual(gh.search_history(api, QUERY, NOW, self.p), rows)
 
     def test_parent_child_count_mismatch_fails(self):
-        api = FakeSearch({QUERY: fc.SearchCapacityError(3),
+        api = FakeSearch({QUERY: gh.SearchCapacityError(3),
                           self.left: [item(1, "2008-01-02")],
                           self.right: [item(2, "2008-01-03")]})
-        with self.assertRaisesRegex(fc.CollectionError, "total changed"):
-            fc.search_history(api, QUERY, NOW, self.p)
+        with self.assertRaisesRegex(core.CollectionError, "total changed"):
+            gh.search_history(api, QUERY, NOW, self.p)
 
     def test_out_of_range_item_fails(self):
-        api = FakeSearch({QUERY: fc.SearchCapacityError(2),
+        api = FakeSearch({QUERY: gh.SearchCapacityError(2),
                           self.left: [item(1, "2008-01-03")],
                           self.right: [item(2, "2008-01-04")]})
-        with self.assertRaisesRegex(fc.CollectionError, "out-of-range"):
-            fc.search_history(api, QUERY, NOW, self.p)
+        with self.assertRaisesRegex(core.CollectionError, "out-of-range"):
+            gh.search_history(api, QUERY, NOW, self.p)
 
     def test_duplicate_across_partitions_fails(self):
-        api = FakeSearch({QUERY: fc.SearchCapacityError(2),
+        api = FakeSearch({QUERY: gh.SearchCapacityError(2),
                           self.left: [item(1, "2008-01-02")],
                           self.right: [item(1, "2008-01-03")]})
-        with self.assertRaisesRegex(fc.CollectionError, "duplicate"):
-            fc.search_history(api, QUERY, NOW, self.p)
+        with self.assertRaisesRegex(core.CollectionError, "duplicate"):
+            gh.search_history(api, QUERY, NOW, self.p)
 
     def test_budget_and_single_day_overflow_fail(self):
         self.p["collection"]["max_history_queries"] = 1
-        api = FakeSearch({QUERY: fc.SearchCapacityError(2)})
-        with self.assertRaisesRegex(fc.CollectionError, "budget exhausted"):
-            fc.search_history(api, QUERY, NOW, self.p)
+        api = FakeSearch({QUERY: gh.SearchCapacityError(2)})
+        with self.assertRaisesRegex(core.CollectionError, "budget exhausted"):
+            gh.search_history(api, QUERY, NOW, self.p)
         self.p["collection"]["max_history_queries"] = 32
-        api = FakeSearch({QUERY: fc.SearchCapacityError(2),
-                          self.left: fc.SearchCapacityError(2),
-                          QUERY + " created:<2008-01-02": fc.SearchCapacityError(2)})
-        with self.assertRaisesRegex(fc.CollectionError, "day exceeds capacity"):
-            fc.search_history(api, QUERY, NOW, self.p)
+        api = FakeSearch({QUERY: gh.SearchCapacityError(2),
+                          self.left: gh.SearchCapacityError(2),
+                          QUERY + " created:<2008-01-02": gh.SearchCapacityError(2)})
+        with self.assertRaisesRegex(core.CollectionError, "day exceeds capacity"):
+            gh.search_history(api, QUERY, NOW, self.p)
 
     def test_other_collection_errors_do_not_split(self):
-        api = FakeSearch({QUERY: fc.CollectionError("incomplete search")})
-        with self.assertRaisesRegex(fc.CollectionError, "incomplete search"):
-            fc.search_history(api, QUERY, NOW, self.p)
+        api = FakeSearch({QUERY: core.CollectionError("incomplete search")})
+        with self.assertRaisesRegex(core.CollectionError, "incomplete search"):
+            gh.search_history(api, QUERY, NOW, self.p)
         self.assertEqual(api.calls, [QUERY])
 
     def test_only_first_page_overflow_is_capacity_error(self):
         api = Scripted([search_page(1001, 1)])
-        with self.assertRaises(fc.SearchCapacityError) as caught:
+        with self.assertRaises(gh.SearchCapacityError) as caught:
             api.search(QUERY)
         self.assertEqual(caught.exception.count, 1001)
         api = Scripted([search_page(3, 1, 2), search_page(1001, 3)])
-        with self.assertRaisesRegex(fc.CollectionError, "total changed"):
+        with self.assertRaisesRegex(core.CollectionError, "total changed"):
             api.search(QUERY)
 
 

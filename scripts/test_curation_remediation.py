@@ -7,20 +7,21 @@ import json
 from test_curation_review import response
 
 import advanced_curation as ac
-import focus_curation as fc
+import curation_core as core
+import github_source as gh
 import marketplace as mp
 
 
 class RateLimitTest(unittest.TestCase):
     def setUp(self):
-        self.limits = dict(fc.policy_load()["collection"], max_rate_wait_seconds=120,
+        self.limits = dict(core.policy_load()["collection"], max_rate_wait_seconds=120,
                            secondary_backoff_seconds=60)
 
     def error(self, status, **values):
         headers = Message()
         for key, value in values.items():
             headers[key.replace("_", "-")] = str(value)
-        return fc.GitHubHTTPError(status, "/repos/example/product", headers)
+        return gh.GitHubHTTPError(status, "/repos/example/product", headers)
 
     def test_primary_wait_respects_reset(self):
         err = self.error(403, X_RateLimit_Remaining=0, X_RateLimit_Reset=1030,
@@ -60,11 +61,11 @@ class PublicMetadataTest(unittest.TestCase):
         api = self.API()
         self.assertEqual(ac.repo_meta(api, "example/product", 100)["id"], 100)
         self.assertEqual(api.calls, [("/repos/example/product", {})])
-        with self.assertRaises(fc.VisibilityError):
+        with self.assertRaises(core.VisibilityError):
             ac.repo_meta(self.API(private=True, visibility="private"), "example/product", 100)
-        with self.assertRaises(fc.VisibilityError):
+        with self.assertRaises(core.VisibilityError):
             ac.repo_meta(self.API(visibility="internal"), "example/product", 100)
-        with self.assertRaisesRegex(fc.VisibilityError, "ID changed"):
+        with self.assertRaisesRegex(core.VisibilityError, "ID changed"):
             ac.repo_meta(api, "example/product", 200)
 
     def test_malformed_repository_identity_is_visibility_failure(self):
@@ -73,7 +74,7 @@ class PublicMetadataTest(unittest.TestCase):
                      dict(valid, full_name="example/other"), dict(valid, id=True)):
             api = self.API()
             api.get = lambda path: data
-            with self.subTest(data=data), self.assertRaisesRegex(fc.VisibilityError, "repository identity mismatch"):
+            with self.subTest(data=data), self.assertRaisesRegex(core.VisibilityError, "repository identity mismatch"):
                 ac.repo_meta(api, "example/product", 100)
 
 
@@ -91,10 +92,10 @@ class MarketplaceTest(unittest.TestCase):
 
     def test_metadata_identity_and_visibility(self):
         self.assertEqual(mp.project_metadata(self.META, self.ID, 123), 278)
-        with self.assertRaises(fc.CollectionError):
+        with self.assertRaises(core.CollectionError):
             mp.project_metadata(self.META, self.ID, 321)
         for flag in ("isHidden", "isBlocked"):
-            with self.assertRaises(fc.VisibilityError):
+            with self.assertRaises(core.VisibilityError):
                 mp.project_metadata(dict(self.META, **{flag: True}), self.ID, 123)
         self.assertIsNone(mp.project_metadata(dict(self.META, downloads=None), self.ID, 123))
 
@@ -106,9 +107,9 @@ class MarketplaceTest(unittest.TestCase):
                 self.assertIsNone(mp.stable_update([dict(self.UPDATE, **{key: value})], self.cfg, self.NOW))
         self.assertIsNone(mp.stable_update([], self.cfg, self.NOW))
         for key, value in (("version", "1.0-SNAPSHOT"), ("approve", None), ("channel", None)):
-            with self.subTest(key=key), self.assertRaises(fc.CollectionError):
+            with self.subTest(key=key), self.assertRaises(core.CollectionError):
                 mp.stable_update([dict(self.UPDATE, **{key: value})], self.cfg, self.NOW)
-        with self.assertRaises(fc.CollectionError):
+        with self.assertRaises(core.CollectionError):
             mp.stable_update([self.UPDATE, self.UPDATE], self.cfg, self.NOW)
 
     def test_invalid_marketplace_payload_is_collection_failure(self):
@@ -116,11 +117,11 @@ class MarketplaceTest(unittest.TestCase):
             def get(self, *args):
                 return self.raw
         client = Client()
-        depth = fc.MAX_JSON_DEPTH + 1
+        depth = core.MAX_JSON_DEPTH + 1
         nested = b'{"unused":' + b"[" * depth + b"0" + b"]" * depth + b"}"
         for raw in (b"\xff", b"{broken", nested):
             client.raw = raw
-            with self.subTest(payload_length=len(raw)), self.assertRaisesRegex(fc.CollectionError, "invalid Marketplace JSON"):
+            with self.subTest(payload_length=len(raw)), self.assertRaisesRegex(core.CollectionError, "invalid Marketplace JSON"):
                 mp.read_json(client, "https://plugins.jetbrains.com/api/plugins/123", self.cfg)
 
     def test_update_query_boundary(self):

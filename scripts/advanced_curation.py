@@ -13,6 +13,10 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import Request, build_opener
 import xml.etree.ElementTree as ET
 
+import curation_core as core
+import github_source as gh
+import curation_rank as ranking
+import curation_http as transport
 import focus_curation as fc
 import validate_site as vs
 from blog_locale import collect_locales
@@ -63,7 +67,7 @@ def public_url(value, host, *, root=False):
 
 
 def load():
-    p = fc.policy_load()
+    p = core.policy_load()
     a = p["advanced"]
     for section, keys in (
         ("portfolio", ("slots", "min_score", "max_adoption_band")),
@@ -72,111 +76,81 @@ def load():
         ("impact", ("report_slots", "outcome_slots", "recent_fix_days",
                     "min_body_chars", "min_score", "max_title_chars")),
     ):
-        fc.need(all(fc.positive(a[section][key]) for key in keys),
+        core.need(all(core.positive(a[section][key]) for key in keys),
                 "invalid advanced policy")
     v = a["portfolio"]
-    fc.need(set(v["weights"]) == {"documented", "stable_release", "adoption"} and
-            all(fc.positive(x) for x in v["weights"].values()) and
-            all(fc.positive(x) for x in v["star_thresholds"]) and
+    core.need(set(v["weights"]) == {"documented", "stable_release", "adoption"} and
+            all(core.positive(x) for x in v["weights"].values()) and
+            all(core.positive(x) for x in v["star_thresholds"]) and
             sorted(set(v["star_thresholds"])) == v["star_thresholds"],
             "invalid portfolio policy")
     market = v["marketplace"]
-    fc.need(market["host"] == "plugins.jetbrains.com" and fc.positive(market["max_bytes"]) and
-            fc.positive(market["updates_page_size"]) and market["updates_page_size"] <= 20 and
-            all(fc.positive(x) for x in market["download_thresholds"]) and
+    core.need(market["host"] == "plugins.jetbrains.com" and core.positive(market["max_bytes"]) and
+            core.positive(market["updates_page_size"]) and market["updates_page_size"] <= 20 and
+            all(core.positive(x) for x in market["download_thresholds"]) and
             sorted(set(market["download_thresholds"])) == market["download_thresholds"],
             "invalid Marketplace policy")
     sources = a["publications"]["sources"]
-    fc.need(all(isinstance(x, dict) and
+    core.need(all(isinstance(x, dict) and
                 editorial_text_allowed(x.get("name"), a["publications"]["max_title_chars"])
                 for x in sources), "invalid publication display name")
-    fc.need(len({x["name"] for x in sources}) == len(sources) and
+    core.need(len({x["name"] for x in sources}) == len(sources) and
             len({x["host"] for x in sources}) == len(sources), "duplicate feed source")
     for source in sources:
         host = source["host"]
-        fc.need(host in {"ek.ox0.uk", "r2a.ox0.uk", "blog.ox0.uk"} and
+        core.need(host in {"ek.ox0.uk", "r2a.ox0.uk", "blog.ox0.uk"} and
                 public_url("https://" + host + source["path"], host) and
                 source["date_authority"] in {"page", "feed", "page_or_feed_order"} and
                 source["allowed_languages"] == (["en"] if host == "blog.ox0.uk" else ["en", "ko"]),
                 "invalid feed policy")
-        fc.need(source["url_authority"] == ("canonical" if host == "blog.ox0.uk" else "canonical_or_og_sitemap") and
+        core.need(source["url_authority"] == ("canonical" if host == "blog.ox0.uk" else "canonical_or_og_sitemap") and
                 (host == "blog.ox0.uk" or source.get("sitemap_path") == "/sitemap.xml"),
                 "invalid public URL evidence policy")
-        fc.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
+        core.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
                 "Writing requires public locale catalogue")
         if "locale_catalogue" in source:
             c = source["locale_catalogue"]
-            fc.need(host == "blog.ox0.uk" and fc.positive(c["id"]) and
-                    all(fc.SLUG.fullmatch(c[k]) and c[k] not in {".", ".."}
+            core.need(host == "blog.ox0.uk" and core.positive(c["id"]) and
+                    all(core.SLUG.fullmatch(c[k]) and c[k] not in {".", ".."}
                         for k in ("repo", "directory", "manifest")) and
-                    fc.positive(c["max_entries"]) and c["max_entries"] <= 1000,
+                    core.positive(c["max_entries"]) and c["max_entries"] <= 1000,
                     "invalid public locale catalogue")
     for signal in a["impact"]["signals"].values():
         re.compile(signal["pattern"], re.I)
-        fc.need(fc.positive(signal["points"]), "invalid evidence weight")
+        core.need(core.positive(signal["points"]), "invalid evidence weight")
     for row in p["projects"]:
-        fc.need(type(row["featured"]) is bool, "invalid featured eligibility")
+        core.need(type(row["featured"]) is bool, "invalid featured eligibility")
         if "marketplace_xml_id" in row:
-            fc.need(fc.SLUG.fullmatch(row["marketplace_xml_id"]) and row["marketplace_xml_id"] not in {".", ".."} and
-                    fc.positive(row["marketplace_id"]),
+            core.need(core.SLUG.fullmatch(row["marketplace_xml_id"]) and row["marketplace_xml_id"] not in {".", ".."} and
+                    core.positive(row["marketplace_id"]),
                     "invalid Marketplace plugin identity")
-        fc.need(not row["featured"] or row["role"] == "product", "invalid featured eligibility")
+        core.need(not row["featured"] or row["role"] == "product", "invalid featured eligibility")
         if row["role"] == "product" and (row["focus"] or row["featured"]):
             limit = a["publications"]["max_title_chars"]
-            fc.need(all(editorial_text_allowed(row.get(key), limit)
+            core.need(all(editorial_text_allowed(row.get(key), limit)
                         for key in ("display_name", "description")), "invalid project editorial text")
     return p
 
 
 def repo_meta(api, repo, expected=None):
-    fc.need(REPO.fullmatch(repo) and all(s not in {".", ".."} for s in repo.split("/")),
+    core.need(REPO.fullmatch(repo) and all(s not in {".", ".."} for s in repo.split("/")),
             "invalid repository slug")
     # The caller supplies only a site-scoped read-only/public-read credential.
     # Public eligibility is checked on the actual metadata before any detail reads.
     data = api.get("/repos/" + repo)
-    if (not isinstance(data, dict) or not fc.positive(data.get("id")) or
+    if (not isinstance(data, dict) or not core.positive(data.get("id")) or
             not isinstance(data.get("full_name"), str) or
             data["full_name"].casefold() != repo.casefold()):
-        raise fc.VisibilityError("repository identity mismatch")
+        raise core.VisibilityError("repository identity mismatch")
     if expected is not None and data["id"] != expected:
-        raise fc.VisibilityError("repository ID changed")
+        raise core.VisibilityError("repository ID changed")
     if data.get("private") is not False or data.get("visibility") != "public":
-        raise fc.VisibilityError("repository no longer confirmed public")
-    fc.need(type(data.get("fork")) is bool and type(data.get("archived")) is bool,
+        raise core.VisibilityError("repository no longer confirmed public")
+    core.need(type(data.get("fork")) is bool and type(data.get("archived")) is bool,
             "missing public repository metadata")
     return data
 
 
-def featured_rank(p, candidates, focus=()):
-    """Rank documented products with verified stable distribution; adoption is optional."""
-    cfg = p["advanced"]["portfolio"]
-    w = cfg["weights"]
-    ranked = []
-    for row in candidates:
-        # A README or popularity alone cannot establish portfolio maturity.
-        if not row["documented"] or not (row["stable_release"] or row.get("marketplace")):
-            continue
-        reasons = ["reviewable documentation", "stable distribution"]
-        score = w["documented"] + w["stable_release"]
-        stars = row.get("stars")
-        downloads = (row.get("marketplace") or {}).get("downloads")
-        bands = []
-        if type(stars) is int and stars >= 0:
-            bands.append(sum(stars >= t for t in cfg["star_thresholds"]))
-        if type(downloads) is int and downloads >= 0:
-            bands.append(sum(downloads >= t for t in cfg["marketplace"]["download_thresholds"]))
-        if bands:
-            band = min(cfg["max_adoption_band"], max(bands))
-            score += band * w["adoption"]
-            if band:
-                reasons.append("public adoption signal")
-        else:
-            reasons.append("adoption unverified")
-        if score >= cfg["min_score"]:
-            ranked.append({**row, "score": score, "reasons": reasons})
-    # Focus overlap is a tie-breaker, not a reason to select weak candidates.
-    return sorted(ranked, key=lambda row: (-row["score"], row["id"] in focus,
-                                           row["id"]))[:cfg["slots"]]
 
 
 def collect_featured(api, p, now, focus=(), marketplace_client=None, releases=None):
@@ -195,25 +169,25 @@ def collect_featured(api, p, now, focus=(), marketplace_client=None, releases=No
         # README presence is an explicit documentation signal, not a quality assessment.
         # GitHub readme 404 is not distinguishable from a transport/permission failure
         # in the shared transport; do not convert it into a zero-quality metric.
-        readme = fc.get_object(api, "/repos/" + repo + "/readme")
-        fc.need(isinstance(readme, dict) and fc.positive(readme.get("size")),
+        readme = gh.get_object(api, "/repos/" + repo + "/readme")
+        core.need(isinstance(readme, dict) and core.positive(readme.get("size")),
                 "documentation evidence unavailable")
         stable = [release.published for release in releases.get(row["id"], repo)
                   if release.published <= now]
         marketplace = collect_marketplace(marketplace_client, p, row["marketplace_xml_id"], row["marketplace_id"], now) if row.get("marketplace_xml_id") else None
         final = repo_meta(api, repo, row["id"])
         if final["fork"] != meta["fork"] or final["archived"] != meta["archived"]:
-            raise fc.VisibilityError("portfolio eligibility changed")
+            raise core.VisibilityError("portfolio eligibility changed")
         candidates.append({"id": row["id"], "name": row["display_name"],
                            "description": row["description"], "url": "https://github.com/" + repo,
                            "documented": True, "stable_release": bool(stable), "marketplace": marketplace,
                            "stars": final.get("stargazers_count"),
                            "latest_release": max(stable).isoformat() if stable else None})
-    selected = featured_rank(p, candidates, focus)
+    selected = ranking.featured_rank(p, candidates, focus)
     for row in selected:
         meta = repo_meta(api, row["url"].removeprefix("https://github.com/"), row["id"])
         if meta["fork"] or meta["archived"]:
-            raise fc.VisibilityError("selected portfolio eligibility changed")
+            raise core.VisibilityError("selected portfolio eligibility changed")
     return selected
 
 
@@ -287,45 +261,45 @@ class FeedClient:
     def __init__(self, p):
         self.timeout = p["collection"]["timeout_seconds"]
         self.marketplace = p["advanced"]["portfolio"]["marketplace"]
-        self.opener = build_opener(fc.NoRedirect())
+        self.opener = build_opener(transport.NoRedirect())
 
     def get(self, url, host, limit, accept):
-        fc.need(public_url(url, host) or (host == self.marketplace["host"] and
+        core.need(public_url(url, host) or (host == self.marketplace["host"] and
                 update_url_allowed(url, self.marketplace)), "invalid publication source URL")
         try:
             with self.opener.open(Request(url, headers={"User-Agent": "ox0-public-curation",
                                                         "Accept": accept}),
                                   timeout=self.timeout) as response:
-                fc.need(response.geturl() == url, "publication redirect rejected")
-                data = fc.read_bounded(response, limit)
+                core.need(response.geturl() == url, "publication redirect rejected")
+                data = transport.read_bounded(response, limit)
                 return data
         except HTTPError as exc:
             code = exc.code
             exc.close()
-            raise fc.CollectionError("public source HTTP " + str(code) + ": " + host + urlsplit(url).path) from None
+            raise core.CollectionError("public source HTTP " + str(code) + ": " + host + urlsplit(url).path) from None
         except (URLError, OSError, TimeoutError, HTTPException):
-            raise fc.CollectionError("public source transport unavailable: " + host + urlsplit(url).path) from None
+            raise core.CollectionError("public source transport unavailable: " + host + urlsplit(url).path) from None
 
 
 def decode_public_text(data, encoding):
     try:
         return data.decode(encoding)
     except UnicodeError:
-        raise fc.CollectionError("invalid public source encoding") from None
+        raise core.CollectionError("invalid public source encoding") from None
 
 
 def parse_feed(data, source, cfg, now):
-    fc.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data,
+    core.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data,
             "invalid feed encoding or size")
     # Accept UTF-8 only; reject DTD/entity declarations before XML parsing.
     text = decode_public_text(data, "utf-8-sig")
-    fc.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I),
+    core.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I),
             "unsafe XML declaration")
     root = ET.fromstring(text)
     channel = root.find("channel")
-    fc.need(root.tag == "rss" and channel is not None, "unexpected RSS structure")
+    core.need(root.tag == "rss" and channel is not None, "unexpected RSS structure")
     items = channel.findall("item")
-    fc.need(len(items) <= cfg["max_items_per_feed"], "feed item cap")
+    core.need(len(items) <= cfg["max_items_per_feed"], "feed item cap")
     result, seen = [], set()
     for item in items:
         title = english_title(item.findtext("title"), cfg["max_title_chars"])
@@ -334,12 +308,12 @@ def parse_feed(data, source, cfg, now):
             continue
         try:
             date = parsedate_to_datetime(item.findtext("pubDate") or "")
-            fc.need(date.tzinfo is not None, "timezone required in RSS item date")
-        except (ValueError, TypeError, fc.CollectionError):
+            core.need(date.tzinfo is not None, "timezone required in RSS item date")
+        except (ValueError, TypeError, core.CollectionError):
             continue
         if date > now:
             continue
-        fc.need(link not in seen, "duplicate feed item URL")
+        core.need(link not in seen, "duplicate feed item URL")
         seen.add(link)
         result.append({"source": source["name"], "title": title, "url": link,
                        "feed_date": date.astimezone(timezone.utc).isoformat()})
@@ -347,20 +321,20 @@ def parse_feed(data, source, cfg, now):
 
 
 def parse_sitemap(data, host, cfg):
-    fc.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data, "invalid sitemap encoding or size")
+    core.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data, "invalid sitemap encoding or size")
     text = decode_public_text(data, "utf-8-sig")
-    fc.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I), "unsafe sitemap XML")
+    core.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I), "unsafe sitemap XML")
     root = ET.fromstring(text)
     ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
-    fc.need(root.tag == ns + "urlset", "unexpected sitemap structure")
+    core.need(root.tag == ns + "urlset", "unexpected sitemap structure")
     items = list(root.findall(ns + "url"))
-    fc.need(len(items) <= cfg["max_sitemap_urls"], "sitemap URL cap")
+    core.need(len(items) <= cfg["max_sitemap_urls"], "sitemap URL cap")
     urls = set()
     for item in items:
         locs = item.findall(ns + "loc")
-        fc.need(len(locs) == 1 and locs[0].text is not None, "invalid sitemap entry")
+        core.need(len(locs) == 1 and locs[0].text is not None, "invalid sitemap entry")
         url = public_url(locs[0].text.strip(), host, root=True)
-        fc.need(url and url not in urls, "invalid or duplicate sitemap URL")
+        core.need(url and url not in urls, "invalid or duplicate sitemap URL")
         urls.add(url)
     return urls
 
@@ -389,21 +363,21 @@ def verify_publication(client, row, source, cfg, now, sitemap=None):
         url_evidence = "og_url_and_public_sitemap"
     else:
         return None, "canonical_not_confirmed"
-    dates = {fc.utc(value) for value in meta.published if value}
+    dates = {core.utc(value) for value in meta.published if value}
     if len(dates) > 1:
         return None, "conflicting_publication_date"
     if dates:
         published = dates.pop()
         date_source = "page_publication_metadata"
     elif source["date_authority"] == "feed":
-        published = fc.utc(row["feed_date"])
+        published = core.utc(row["feed_date"])
         date_source = "publisher_rss_pubdate"
     elif source["date_authority"] == "page_or_feed_order":
         published = None
         date_source = "feed_order_only"
     else:
         return None, "publication_date_not_confirmed"
-    sort_at = published or fc.utc(row["feed_date"])
+    sort_at = published or core.utc(row["feed_date"])
     if sort_at > now:
         return None, "future_publication"
     return {**row, "published": published.isoformat() if published else None,
@@ -411,18 +385,6 @@ def verify_publication(client, row, source, cfg, now, sitemap=None):
             "language": meta.langs[0], "language_label": "Article in Korean" if lang == "ko" else None}, None
 
 
-def latest_rank(rows, limit):
-    selected, sources, urls = [], set(), set()
-    for row in sorted(rows, key=lambda x: (-fc.utc(x.get("sort_at") or x["published"]).timestamp(),
-                                          x["source"], x["url"])):
-        if row["source"] in sources or row["url"] in urls:
-            continue
-        selected.append(row)
-        sources.add(row["source"])
-        urls.add(row["url"])
-        if len(selected) == limit:
-            break
-    return selected
 
 
 def collect_publication_source(client, source, cfg, now, api, p):
@@ -435,7 +397,7 @@ def collect_publication_source(client, source, cfg, now, api, p):
     sitemap = (parse_sitemap(client.get("https://" + host + source["sitemap_path"], host,
                                         cfg["max_feed_bytes"], "application/xml"), host, cfg)
                if source["url_authority"] == "canonical_or_og_sitemap" else None)
-    fc.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
+    core.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
             "Writing requires public locale catalogue")
     locales = collect_locales(api, p, source, repo_meta) if "locale_catalogue" in source else None
     reasons, admitted = {}, 0
@@ -467,8 +429,8 @@ def collect_latest(client, p, now, api=None, isolate=False, validate=None):
             # cross-origin selection. A later source failure cannot leak an
             # earlier, partially collected card from that same origin.
             if validate is not None:
-                validate(latest_rank(rows, 1))
-        except (fc.CollectionError, ET.ParseError) + fc.DATA_ERRORS as exc:
+                validate(ranking.latest_rank(rows, 1))
+        except (core.CollectionError, ET.ParseError) + core.DATA_ERRORS as exc:
             if not isolate:
                 raise
             failures.append(exc)
@@ -479,115 +441,79 @@ def collect_latest(client, p, now, api=None, isolate=False, validate=None):
     if failures and len(failures) == len(cfg["sources"]):
         # Preserve visibility errors so the all-section retention gate cannot
         # reuse an unconfirmed public snapshot.
-        raise next((exc for exc in failures if isinstance(exc, fc.VisibilityError)),
-                   fc.CollectionError("no publication source completed"))
-    return latest_rank(verified, cfg["max_items"]), coverage
+        raise next((exc for exc in failures if isinstance(exc, core.VisibilityError)),
+                   core.CollectionError("no publication source completed"))
+    return ranking.latest_rank(verified, cfg["max_items"]), coverage
 
 
-def evidence_score(body, cfg):
-    if not isinstance(body, str) or len(body) < cfg["min_body_chars"]:
-        return 0, []
-    reasons = sorted(name for name, rule in cfg["signals"].items()
-                     if re.search(rule["pattern"], body, re.I))
-    return sum(cfg["signals"][name]["points"] for name in reasons), reasons
-
-
-def recent_outcome(at, now, cfg):
-    return now - timedelta(days=cfg["recent_fix_days"]) <= at <= now
 
 
 def closure_repository(data, repo):
     if (not isinstance(data, dict) or not isinstance(data.get("nameWithOwner"), str) or
             data["nameWithOwner"].casefold() != repo.casefold() or
             data.get("isPrivate") is not False or data.get("visibility") != "PUBLIC"):
-        raise fc.VisibilityError("closure repository identity or visibility not confirmed")
+        raise core.VisibilityError("closure repository identity or visibility not confirmed")
 
 
 def verified_fix(api, repo, issue, now, cfg):
     if issue.get("state") != "closed" or issue.get("state_reason") != "completed":
         return None
-    closed = fc.utc(issue.get("closed_at"))
-    if not recent_outcome(closed, now, cfg):
+    closed = core.utc(issue.get("closed_at"))
+    if not ranking.recent_outcome(closed, now, cfg):
         return None
     number = issue["number"]
-    created = fc.utc(issue["created_at"])
+    created = core.utc(issue["created_at"])
     base = "https://github.com/" + repo
     data = api.issue_closure(repo, number)
     closure_repository(data, repo)
     current = data.get("issue")
-    fc.need(isinstance(current, dict) and type(current.get("number")) is int and
+    core.need(isinstance(current, dict) and type(current.get("number")) is int and
             current["number"] == number and current.get("url") == base + "/issues/" + str(number) and
-            fc.utc(current.get("createdAt")) == created, "closure issue identity mismatch")
-    fc.need(current.get("state") == "CLOSED" and current.get("stateReason") == "COMPLETED" and
-            fc.utc(current.get("closedAt")) == closed, "issue closure changed during collection")
+            core.utc(current.get("createdAt")) == created, "closure issue identity mismatch")
+    core.need(current.get("state") == "CLOSED" and current.get("stateReason") == "COMPLETED" and
+            core.utc(current.get("closedAt")) == closed, "issue closure changed during collection")
     connection = current.get("timelineItems")
-    fc.need(isinstance(connection, dict), "invalid closure timeline")
+    core.need(isinstance(connection, dict), "invalid closure timeline")
     events = connection.get("nodes")
-    fc.need(isinstance(events, list) and len(events) <= 1 and
+    core.need(isinstance(events, list) and len(events) <= 1 and
             all(isinstance(event, dict) for event in events), "invalid closure event response")
     if not events:
         return None
     # The most recent close/reopen event must be the current closure. GitHub's
     # event timestamp can follow closedAt (observed one second in live data).
     event = events[0]
-    fc.need(event.get("__typename") == "ClosedEvent" and
-            closed <= fc.utc(event.get("createdAt")) <= now, "current closure event not confirmed")
+    core.need(event.get("__typename") == "ClosedEvent" and
+            closed <= core.utc(event.get("createdAt")) <= now, "current closure event not confirmed")
     closer = event.get("closer")
     if closer is None:
         return None
-    fc.need(isinstance(closer, dict) and isinstance(closer.get("__typename"), str),
+    core.need(isinstance(closer, dict) and isinstance(closer.get("__typename"), str),
             "invalid closure identity")
     if closer["__typename"] != "PullRequest":
         # A commit/project closure does not directly identify a merged PR.
         return None
     pr_repo = closer.get("repository")
-    fc.need(isinstance(pr_repo, dict) and isinstance(pr_repo.get("nameWithOwner"), str),
+    core.need(isinstance(pr_repo, dict) and isinstance(pr_repo.get("nameWithOwner"), str),
             "invalid closure PR repository")
     if pr_repo["nameWithOwner"].casefold() != repo.casefold():
         return None
     closure_repository(pr_repo, repo)
     pr_num = closer.get("number")
-    fc.need(fc.positive(pr_num) and closer.get("url") == base + "/pull/" + str(pr_num) and
+    core.need(core.positive(pr_num) and closer.get("url") == base + "/pull/" + str(pr_num) and
             type(closer.get("merged")) is bool, "closure PR identity mismatch")
     if not closer["merged"]:
         return None
-    merged = fc.utc(closer.get("mergedAt"))
+    merged = core.utc(closer.get("mergedAt"))
     commit = closer.get("mergeCommit")
     if commit is None:
         return None
-    fc.need(isinstance(commit, dict) and isinstance(commit.get("oid"), str) and
+    core.need(isinstance(commit, dict) and isinstance(commit.get("oid"), str) and
             COMMIT_SHA.fullmatch(commit["oid"]), "invalid closure merge commit")
-    if not (created <= merged <= closed and recent_outcome(merged, now, cfg)):
+    if not (created <= merged <= closed and ranking.recent_outcome(merged, now, cfg)):
         return None
     return {"fix_url": base + "/pull/" + str(pr_num), "merged": merged.isoformat()}
 
 
-def impact_rank(rows, cfg):
-    outcomes = sorted((row for row in rows if row.get("fix") or row["kind"] == "merged_pr"),
-                      key=lambda x: (-fc.utc(x["outcome_at"]).timestamp(), -x["score"], x["url"]))
-    selected, repos, urls = [], set(), set()
-    for row in outcomes:
-        if row["repo"].casefold() in repos:
-            continue
-        selected.append(row)
-        repos.add(row["repo"].casefold())
-        urls.add(row["url"])
-        if len(selected) == cfg["outcome_slots"]:
-            break
-    reports = sorted((row for row in rows if row["score"] >= cfg["min_score"] and
-                      row["kind"] == "report" and not row.get("fix")),
-                     key=lambda x: (-x["score"], -fc.utc(x["created"]).timestamp(), x["url"]))
-    count = 0
-    for row in reports:
-        if row["url"] in urls or row["repo"].casefold() in repos:
-            continue
-        selected.append(row)
-        repos.add(row["repo"].casefold())
-        urls.add(row["url"])
-        count += 1
-        if count == cfg["report_slots"]:
-            break
-    return selected
 
 
 def collect_impact(api, p, now):
@@ -595,25 +521,25 @@ def collect_impact(api, p, now):
     states, candidates, seen = {}, [], set()
     for kind in ("issue", "pr"):
         query = "author:" + owner + " is:" + kind + " is:public -user:" + owner
-        for item in fc.search_history(api, query, now, p):
+        for item in gh.search_history(api, query, now, p):
             repo_url = item.get("repository_url") or ""
-            fc.need(repo_url.startswith(fc.API + "/repos/"), "invalid external source host")
-            repo = repo_url.removeprefix(fc.API + "/repos/")
-            fc.need(REPO.fullmatch(repo) and all(s not in {".", ".."} for s in repo.split("/")),
+            core.need(repo_url.startswith(gh.API + "/repos/"), "invalid external source host")
+            repo = repo_url.removeprefix(gh.API + "/repos/")
+            core.need(REPO.fullmatch(repo) and all(s not in {".", ".."} for s in repo.split("/")),
                     "invalid external repository source")
             if repo.split("/")[0].casefold() == owner.casefold():
                 continue
             number = item.get("number")
-            fc.need(fc.positive(number), "invalid external issue number")
+            core.need(core.positive(number), "invalid external issue number")
             key = repo.casefold(), number
-            fc.need(key not in seen, "duplicate external thread")
+            core.need(key not in seen, "duplicate external thread")
             seen.add(key)
             if (item.get("user") or {}).get("login") != owner:
-                raise fc.CollectionError("external author mismatch")
-            score, reasons = evidence_score(item.get("body"), cfg)
+                raise core.CollectionError("external author mismatch")
+            score, reasons = ranking.evidence_score(item.get("body"), cfg)
             closed = item.get("closed_at")
             recent_closed = (item.get("state") == "closed" and closed and
-                             recent_outcome(fc.utc(closed), now, cfg))
+                             ranking.recent_outcome(core.utc(closed), now, cfg))
             if score < cfg["min_score"] and not recent_closed:
                 continue
             if repo not in states:
@@ -622,18 +548,18 @@ def collect_impact(api, p, now):
             if meta["fork"] or meta["archived"]:
                 continue
             route = "pulls" if kind == "pr" else "issues"
-            raw = fc.get_object(api, "/repos/" + repo + "/" + route + "/" + str(number))
-            fc.need(raw.get("number") == number and (raw.get("user") or {}).get("login") == owner and
+            raw = gh.get_object(api, "/repos/" + repo + "/" + route + "/" + str(number))
+            core.need(raw.get("number") == number and (raw.get("user") or {}).get("login") == owner and
                     (raw.get("html_url") or "").casefold() ==
                     ("https://github.com/" + repo + ("/pull/" if kind == "pr" else "/issues/") +
                      str(number)).casefold(), "external contribution identity mismatch")
             title = english_title(raw.get("title"), cfg["max_title_chars"])
             if not title:
                 continue
-            created = fc.utc(raw.get("created_at"))
+            created = core.utc(raw.get("created_at"))
             if created > now:
                 continue
-            score, reasons = evidence_score(raw.get("body"), cfg)
+            score, reasons = ranking.evidence_score(raw.get("body"), cfg)
             row = {"repo": repo, "number": number, "title": title, "created": created.isoformat(),
                    "score": score, "reasons": reasons,
                    "url": "https://github.com/" + repo + ("/pull/" if kind == "pr" else "/issues/") +
@@ -641,8 +567,8 @@ def collect_impact(api, p, now):
             if kind == "pr":
                 if raw.get("merged") is not True or not raw.get("merged_at"):
                     continue
-                merged = fc.utc(raw["merged_at"])
-                if not recent_outcome(merged, now, cfg):
+                merged = core.utc(raw["merged_at"])
+                if not ranking.recent_outcome(merged, now, cfg):
                     continue
                 row.update(kind="merged_pr", outcome_at=merged.isoformat())
             else:
@@ -655,8 +581,8 @@ def collect_impact(api, p, now):
     for repo, initial in states.items():
         final = repo_meta(api, repo, initial["id"])
         if final["fork"] != initial["fork"] or final["archived"] != initial["archived"]:
-            raise fc.VisibilityError("upstream eligibility changed")
-    return impact_rank(candidates, cfg), {"searched_threads": len(seen),
+            raise core.VisibilityError("upstream eligibility changed")
+    return ranking.impact_rank(candidates, cfg), {"searched_threads": len(seen),
                                          "candidate_count": len(candidates)}
 
 
@@ -668,7 +594,7 @@ def main():
     try:
         p = load()
         now = datetime.now(timezone.utc)
-        api = fc.GitHub(p, os.getenv("GITHUB_TOKEN"))
+        api = gh.GitHub(p, os.getenv("GITHUB_TOKEN"))
         if args.section == "featured":
             rows, coverage = collect_featured(api, p, now, args.focus), {}
         elif args.section == "latest":
@@ -678,9 +604,9 @@ def main():
         print(json.dumps({"section": args.section, "as_of": now.isoformat(),
                           "items": rows, "coverage": coverage},
                          sort_keys=True, indent=2, allow_nan=False))
-    except (fc.CollectionError, ET.ParseError, ValueError, TypeError, KeyError,
+    except (core.CollectionError, ET.ParseError, ValueError, TypeError, KeyError,
             AttributeError, OSError, re.error) as exc:
-        raise SystemExit("Advanced curation failed: " + str(exc) if isinstance(exc, fc.CollectionError)
+        raise SystemExit("Advanced curation failed: " + str(exc) if isinstance(exc, core.CollectionError)
                          else "Advanced curation failed: invalid source or policy") from None
 
 

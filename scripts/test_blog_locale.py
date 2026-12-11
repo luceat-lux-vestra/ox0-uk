@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import advanced_curation as ac
 import blog_locale as bl
-import focus_curation as fc
+import curation_core as core
 from test_advanced_curation import NOW
 
 
@@ -55,12 +55,12 @@ class LocaleTest(unittest.TestCase):
 
     def test_duplicate_slug_is_error(self):
         self.api.variants.append({"slug": "english", "locale": "ko-KR"})
-        with self.assertRaisesRegex(fc.CollectionError, "duplicate Blog locale"):
+        with self.assertRaisesRegex(core.CollectionError, "duplicate Blog locale"):
             bl.collect_locales(self.api, self.p, self.source, self.metadata)
 
     def test_malformed_manifest_is_collection_failure(self):
         original = self.api.get
-        depth = fc.MAX_JSON_DEPTH + 1
+        depth = core.MAX_JSON_DEPTH + 1
         nested = b'{"variants":[{"slug":"english","locale":"en"}],"unused":' + b"[" * depth + b"0" + b"]" * depth + b"}"
         for payload in ("%%%", base64.b64encode(b"\xff").decode(),
                         base64.b64encode(nested).decode(),
@@ -72,7 +72,7 @@ class LocaleTest(unittest.TestCase):
                     return {"encoding": "base64", "content": payload}
                 return original(path, **query)
             with self.subTest(payload_length=len(payload)), patch.object(self.api, "get", side_effect=get):
-                with self.assertRaises(fc.CollectionError):
+                with self.assertRaises(core.CollectionError):
                     bl.collect_locales(self.api, self.p, self.source, self.metadata)
 
     def test_malformed_api_shapes_fail_as_collection_error(self):
@@ -84,7 +84,7 @@ class LocaleTest(unittest.TestCase):
                     return payload
                 return original(path, **query)
             with self.subTest(path_part=path_part, payload=payload), patch.object(self.api, "get", side_effect=get):
-                with self.assertRaises(fc.CollectionError):
+                with self.assertRaises(core.CollectionError):
                     bl.collect_locales(self.api, self.p, self.source, self.metadata)
 
     def test_publication_requires_locale_and_rss_intersection(self):

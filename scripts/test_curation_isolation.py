@@ -10,6 +10,9 @@ import xml.etree.ElementTree as ET
 import advanced_curation as ac
 import curation_preview as cp
 import curation_publish as pub
+import curation_core as core
+import github_source as gh
+import curation_rank as ranking
 import focus_curation as fc
 from test_curation_preview import fixture, NOW, snapshot_test_policy
 
@@ -30,8 +33,8 @@ class IsolationTest(unittest.TestCase):
         self.focus_report = {str(row["id"]): {"eligible": True, "default_branch": "main"}
                              for row in self.p["projects"] if row["focus"]}
         self.focus = mock(fc, "collect", return_value=(set(), [], self.focus_report))
-        mock(fc, "rank", return_value=[])
-        mock(fc, "select", return_value=self.s["selection"])
+        mock(ranking, "focus_rank", return_value=[])
+        mock(ranking, "focus_select", return_value=self.s["selection"])
         mock(cp, "focus_cards", return_value=self.cards["focus"])
         self.featured = mock(ac, "collect_featured", return_value=[])
         mock(cp, "featured_cards", return_value=self.cards["featured"])
@@ -45,7 +48,7 @@ class IsolationTest(unittest.TestCase):
         return cp.collect(self.p, None, None, NOW, isolate=True)[0]
 
     def test_marketplace_failure_preserves_focus_and_other_sections(self):
-        self.featured.side_effect = fc.CollectionError("Marketplace down")
+        self.featured.side_effect = core.CollectionError("Marketplace down")
         s = self.collect()
         self.assertEqual(s["unavailable"], ["featured"])
         self.assertEqual(s["sections"]["focus"], self.cards["focus"])
@@ -54,7 +57,7 @@ class IsolationTest(unittest.TestCase):
         self.assertEqual(s["sections"]["featured"], [])
 
     def test_focus_failure_removes_tie_breaker_and_challenge(self):
-        self.focus.side_effect = fc.CollectionError("search unavailable")
+        self.focus.side_effect = core.CollectionError("search unavailable")
         s = self.collect()
         self.assertEqual(s["unavailable"], ["focus"])
         self.assertEqual(s["selection"]["selected"], [])
@@ -70,7 +73,7 @@ class IsolationTest(unittest.TestCase):
                 # by the section boundary after this failed observation.
                 self.release_evidence = evidence
             evidence.clear = self.release_clear
-            raise fc.CollectionError("incomplete Focus")
+            raise core.CollectionError("incomplete Focus")
         self.focus.side_effect = focus
         s = self.collect()
         self.assertEqual(s["unavailable"], ["focus"])
@@ -107,7 +110,7 @@ class IsolationTest(unittest.TestCase):
                 self.assertEqual(s["sections"]["focus"], self.cards["focus"])
                 self.assertEqual(s["sections"]["featured"], self.cards["featured"])
                 self.assertEqual(s["sections"]["notable"], self.cards["notable"])
-                with self.assertRaisesRegex(fc.CollectionError, "invalid public source encoding"):
+                with self.assertRaisesRegex(core.CollectionError, "invalid public source encoding"):
                     cp.collect(self.p, None, None, NOW)
 
     def test_real_partial_publication_source_discards_incomplete_origin(self):
@@ -122,7 +125,7 @@ class IsolationTest(unittest.TestCase):
                 if url.endswith("/sitemap.xml"):
                     return b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>'
                 if url == "https://ek.ox0.uk/second/":
-                    raise fc.CollectionError("page outage")
+                    raise core.CollectionError("page outage")
                 return f'<html lang="en"><head><link rel="canonical" href="{url}"></head></html>'.encode()
 
         self.latest.side_effect = lambda *args: real_collect_latest(
@@ -140,7 +143,7 @@ class IsolationTest(unittest.TestCase):
             html = cp.render(self.p, result, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
             self.assertIn("Updates temporarily unavailable: Knowledge.", html)
             self.assertNotIn('href="https://ek.ox0.uk/first/"', html)
-            with self.assertRaisesRegex(fc.CollectionError, "page outage"):
+            with self.assertRaisesRegex(core.CollectionError, "page outage"):
                 cp.collect(self.p, None, None, NOW)
 
             with tempfile.TemporaryDirectory() as tmp:
@@ -167,15 +170,15 @@ class IsolationTest(unittest.TestCase):
                 bad = deepcopy(s)
                 bad["partial_latest"] = partial
                 bad["content_sha256"] = cp.content_digest(bad["sections"], (), partial)
-                with self.assertRaises(fc.CollectionError):
+                with self.assertRaises(core.CollectionError):
                     cp.validate_snapshot(self.p, bad, NOW)
         bad = deepcopy(s)
         bad.pop("partial_latest")
-        with self.assertRaisesRegex(fc.CollectionError, "snapshot content digest mismatch"):
+        with self.assertRaisesRegex(core.CollectionError, "snapshot content digest mismatch"):
             cp.validate_snapshot(self.p, bad, NOW)
 
     def test_all_publication_origins_failed_preserves_visibility_error(self):
-        for failure in (fc.CollectionError("outage"), fc.VisibilityError("revoked")):
+        for failure in (core.CollectionError("outage"), core.VisibilityError("revoked")):
             with self.subTest(failure=type(failure)), patch.object(
                     ac, "collect_publication_source", side_effect=failure):
                 with self.assertRaises(type(failure)) as raised:
@@ -193,29 +196,29 @@ class IsolationTest(unittest.TestCase):
         self.meta.assert_not_called()
 
     def test_shared_project_visibility_failure_suppresses_both_project_sections(self):
-        self.featured.side_effect = fc.VisibilityError("revoked")
+        self.featured.side_effect = core.VisibilityError("revoked")
         s = self.collect()
         self.assertEqual(s["unavailable"], ["focus", "featured"])
         self.assertEqual(s["selection"]["selected"], [])
         self.assertEqual(s["sections"]["latest"], self.cards["latest"])
 
     def test_ambiguous_failure_requires_fresh_selected_project_metadata(self):
-        self.featured.side_effect = fc.CollectionError("unavailable")
-        self.meta.side_effect = fc.CollectionError("unknown identity")
+        self.featured.side_effect = core.CollectionError("unavailable")
+        self.meta.side_effect = core.CollectionError("unknown identity")
         s = self.collect()
         self.assertEqual(s["unavailable"], ["focus", "featured"])
 
     def test_final_project_gate_runs_on_success_in_both_modes(self):
-        self.meta.side_effect = fc.CollectionError("metadata unavailable")
+        self.meta.side_effect = core.CollectionError("metadata unavailable")
         s = self.collect()
         self.assertEqual(s["unavailable"], ["focus", "featured"])
         self.assertEqual(s["sections"]["notable"], self.cards["notable"])
-        with self.assertRaises(fc.VisibilityError):
+        with self.assertRaises(core.VisibilityError):
             cp.collect(self.p, None, None, NOW)
         self.meta.side_effect = None
         self.meta.return_value = (False, "main")
         self.assertEqual(self.collect()["unavailable"], ["focus", "featured"])
-        with self.assertRaises(fc.VisibilityError):
+        with self.assertRaises(core.VisibilityError):
             cp.collect(self.p, None, None, NOW)
         self.meta.return_value = (True, "main")
         self.assertEqual(cp.collect(self.p, None, None, NOW)[0]["sections"], self.cards)
@@ -253,7 +256,7 @@ class IsolationTest(unittest.TestCase):
             def search(self, query):
                 if "is:pr" in query:
                     return []
-                return [{"id": 12, "number": 12, "repository_url": fc.API + "/repos/upstream/product",
+                return [{"id": 12, "number": 12, "repository_url": gh.API + "/repos/upstream/product",
                          "user": {"login": owner}, "state": "closed", "closed_at": NOW.isoformat()}]
 
             def get(self, path):
@@ -269,13 +272,13 @@ class IsolationTest(unittest.TestCase):
         self.assertEqual(result["unavailable"], ["notable"])
         for name in ("focus", "featured", "latest"):
             self.assertEqual(result["sections"][name], self.cards[name])
-        with self.assertRaisesRegex(fc.CollectionError, "invalid GitHub object response"):
+        with self.assertRaisesRegex(core.CollectionError, "invalid GitHub object response"):
             cp.collect(self.p, None, None, NOW)
 
     def test_external_data_exceptions_stay_inside_each_section(self):
         for name, collector in (("focus", self.focus), ("featured", self.featured),
                                 ("latest", self.latest), ("notable", self.notable)):
-            for error in fc.DATA_ERRORS:
+            for error in core.DATA_ERRORS:
                 with self.subTest(name=name, error=error):
                     collector.side_effect = error("malformed source")
                     result = self.collect()
@@ -296,7 +299,7 @@ class IsolationTest(unittest.TestCase):
         html = cp.render(self.p, result, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
         self.assertNotIn("stats%2Eox0.uk", html)
         self.assertEqual(html.count("Automatic updates are temporarily unavailable."), 1)
-        with self.assertRaisesRegex(fc.CollectionError, "operations host in public card URL"):
+        with self.assertRaisesRegex(core.CollectionError, "operations host in public card URL"):
             cp.collect(self.p, None, None, NOW)
 
     def test_disallowed_output_characters_are_isolated_before_render(self):
@@ -314,7 +317,7 @@ class IsolationTest(unittest.TestCase):
                     html = cp.render(self.p, result, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
                     self.assertEqual(html.count("Automatic updates are temporarily unavailable."), 1)
                     html.encode("utf-8")
-                    with self.assertRaisesRegex(fc.CollectionError, "invalid public display text"):
+                    with self.assertRaisesRegex(core.CollectionError, "invalid public display text"):
                         cp.collect(self.p, None, None, NOW)
             row["title"] = original
 
@@ -333,30 +336,30 @@ class IsolationTest(unittest.TestCase):
 
     def test_total_failure_retains_original_exception_boundary(self):
         for method in (self.focus, self.featured, self.latest, self.notable):
-            method.side_effect = fc.CollectionError("unavailable")
-        with self.assertRaises(fc.CollectionError) as ordinary:
+            method.side_effect = core.CollectionError("unavailable")
+        with self.assertRaises(core.CollectionError) as ordinary:
             self.collect()
-        self.assertIs(type(ordinary.exception), fc.CollectionError)
-        self.featured.side_effect = fc.VisibilityError("revoked")
-        with self.assertRaises(fc.VisibilityError):
+        self.assertIs(type(ordinary.exception), core.CollectionError)
+        self.featured.side_effect = core.VisibilityError("revoked")
+        with self.assertRaises(core.VisibilityError):
             self.collect()
 
     def test_strict_preview_does_not_allow_degraded_collection(self):
-        self.latest.side_effect = fc.CollectionError("unavailable")
-        with self.assertRaises(fc.CollectionError):
+        self.latest.side_effect = core.CollectionError("unavailable")
+        with self.assertRaises(core.CollectionError):
             cp.collect(self.p, None, None, NOW)
 
     def test_unavailable_section_cannot_contain_cards_even_with_new_digest(self):
-        self.latest.side_effect = fc.CollectionError("unavailable")
+        self.latest.side_effect = core.CollectionError("unavailable")
         s = self.collect()
         bad = deepcopy(s)
         bad["sections"]["latest"] = self.cards["latest"]
         bad["content_sha256"] = cp.content_digest(bad["sections"], bad["unavailable"])
-        with self.assertRaises(fc.CollectionError):
+        with self.assertRaises(core.CollectionError):
             cp.validate_snapshot(self.p, bad, NOW)
 
     def test_degraded_publication_preserves_cache_and_verifies_changed_bytes(self):
-        self.latest.side_effect = fc.CollectionError("unavailable")
+        self.latest.side_effect = core.CollectionError("unavailable")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             state = root / "state.json"

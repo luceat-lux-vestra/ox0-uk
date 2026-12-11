@@ -16,20 +16,23 @@ from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
 import advanced_curation as ac
+import curation_core as core
+import github_source as gh
+import curation_rank as ranking
 import focus_curation as fc
 import validate_site as vs
 
-ROOT = fc.ROOT
+ROOT = core.ROOT
 TEMPLATE = ROOT / "templates" / "index.html"
 SCHEMA = 1
 SECTIONS = ("focus", "featured", "latest", "notable")
-SECTION_ERRORS = (fc.CollectionError, ET.ParseError) + fc.DATA_ERRORS
+SECTION_ERRORS = (core.CollectionError, ET.ParseError) + core.DATA_ERRORS
 
 
 def snapshot_policy(p):
     cfg = p["snapshot"]
-    fc.need(set(cfg) == {"state_max_age_days", "render_max_age_hours"} and
-            all(fc.positive(v) for v in cfg.values()), "invalid snapshot policy")
+    core.need(set(cfg) == {"state_max_age_days", "render_max_age_hours"} and
+            all(core.positive(v) for v in cfg.values()), "invalid snapshot policy")
     return cfg
 
 
@@ -44,7 +47,7 @@ def catalogue(p):
 
 def plain(value, p, *, section="publications"):
     limit = p["advanced"][section]["max_title_chars"]
-    fc.need(ac.editorial_text_allowed(value, limit),
+    core.need(ac.editorial_text_allowed(value, limit),
             "invalid public display text")
     return value
 
@@ -60,7 +63,7 @@ def display_title(value, host):
 
 def project_card(p, identity, section):
     row = catalogue(p).get(identity)
-    fc.need(row and row[section], "project is not eligible for section")
+    core.need(row and row[section], "project is not eligible for section")
     return {"id": identity, "name": plain(row["display_name"], p),
             "description": plain(row["description"], p),
             "url": "https://github.com/" + p["owner"] + "/" + row["name"]}
@@ -71,7 +74,7 @@ def focus_cards(p, ranked, selection):
     result = []
     for identity in selection["selected"]:
         row = by_id[identity]
-        fc.need(fc.positive(row["completed"]) and fc.positive(row["active_days"]),
+        core.need(core.positive(row["completed"]) and core.positive(row["active_days"]),
                 "invalid completed activity evidence")
         result.append({**project_card(p, identity, "focus"),
                        "completed": row["completed"], "active_days": row["active_days"]})
@@ -126,12 +129,12 @@ def recheck_projects(api, p, families, featured, focus_coverage=None):
             state = fc.metadata(api, p, row)
             if row["id"] in selected or row["role"] == "product" or focus_coverage is None:
                 if not state[0]:
-                    raise fc.VisibilityError("selected project no longer eligible")
+                    raise core.VisibilityError("selected project no longer eligible")
             if focus_coverage is not None and row["focus"] and row["family"] in families:
                 initial = focus_coverage.get(str(row["id"]))
                 if (not isinstance(initial, dict) or type(initial.get("eligible")) is not bool or
                         state != (initial["eligible"], initial.get("default_branch"))):
-                    raise fc.VisibilityError("selected Focus member eligibility changed")
+                    raise core.VisibilityError("selected Focus member eligibility changed")
 
 
 def collect(p, api, client, now, previous=None, *, isolate=False):
@@ -163,8 +166,8 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
     def focus():
         nonlocal selection
         eligible, events, report = fc.collect(api, p, now, release_evidence)
-        ranked = fc.rank(p, eligible, events, now)
-        chosen = fc.select(p, ranked, now, previous)
+        ranked = ranking.focus_rank(p, eligible, events, now)
+        chosen = ranking.focus_select(p, ranked, now, previous)
         cards = focus_cards(p, ranked, chosen)
         selection, sections["focus"], coverage["focus"] = chosen, cards, report
 
@@ -192,14 +195,14 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
     # collector, even when collection succeeded; strict previews fail closed.
     project_names = ("focus", "featured")
     failure = next((errors[name] for name in project_names
-                    if isinstance(errors.get(name), fc.VisibilityError)), None)
+                    if isinstance(errors.get(name), core.VisibilityError)), None)
     if failure is None:
         try:
             recheck_projects(api, p, selection["selected"], sections["featured"], coverage.get("focus"))
         except SECTION_ERRORS:
             # Unconfirmed final eligibility is a visibility failure, so stale
             # retained project evidence cannot bypass the final gate either.
-            failure = fc.VisibilityError("final selected project eligibility not confirmed")
+            failure = core.VisibilityError("final selected project eligibility not confirmed")
     if failure is not None:
         if not isolate:
             raise failure
@@ -216,15 +219,15 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
             selection = {"selected": [], "challenge": None, "date": now.date().isoformat()}
         if len(unavailable) == len(SECTIONS):
             # Existing all-source failure policy decides retention or safe shell.
-            if any(isinstance(exc, fc.VisibilityError) for exc in errors.values()):
-                raise fc.VisibilityError("section visibility not confirmed")
-            raise fc.CollectionError("no section completed")
+            if any(isinstance(exc, core.VisibilityError) for exc in errors.values()):
+                raise core.VisibilityError("section visibility not confirmed")
+            raise core.CollectionError("no section completed")
     partial_latest = [
         source["name"] for source in p["advanced"]["publications"]["sources"]
         if coverage.get("latest", {}).get(source["name"], {}).get("status") == "unavailable"
     ]
     if partial_latest:
-        fc.need(isolate, "strict preview requires every publication source")
+        core.need(isolate, "strict preview requires every publication source")
         for name in partial_latest:
             print("CURATION_PUBLICATION_SOURCE_UNAVAILABLE=" + name)
     snapshot = {"schema": SCHEMA, "policy_sha256": digest(p), "as_of": now.isoformat(),
@@ -239,7 +242,7 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
 
 
 def keys(row, expected):
-    fc.need(isinstance(row, dict) and set(row) == set(expected.split()),
+    core.need(isinstance(row, dict) and set(row) == set(expected.split()),
             "unexpected snapshot fields")
 
 
@@ -247,16 +250,16 @@ def validate_selection(p, selection, now):
     keys(selection, "selected challenge date")
     ids = selection["selected"]
     allowed = {i for i, row in catalogue(p).items() if row["focus"]}
-    fc.need(isinstance(ids, list) and all(type(x) is int and x in allowed for x in ids)
+    core.need(isinstance(ids, list) and all(type(x) is int and x in allowed for x in ids)
             and len(set(ids)) == len(ids) <= p["focus"]["slots"], "invalid selection IDs")
     date = selection["date"]
-    fc.need(isinstance(date, str) and date == now.date().isoformat(), "invalid selection date")
+    core.need(isinstance(date, str) and date == now.date().isoformat(), "invalid selection date")
     challenge = selection["challenge"]
     if challenge is not None:
         keys(challenge, "challenger incumbent count")
-        fc.need(type(challenge["challenger"]) is int and challenge["challenger"] in allowed - set(ids)
+        core.need(type(challenge["challenger"]) is int and challenge["challenger"] in allowed - set(ids)
                 and type(challenge["incumbent"]) is int and challenge["incumbent"] in ids
-                and fc.positive(challenge["count"]) and challenge["count"] < p["focus"]["confirm_days"],
+                and core.positive(challenge["count"]) and challenge["count"] < p["focus"]["confirm_days"],
                 "invalid challenger")
 
 
@@ -264,10 +267,10 @@ def validate_section(p, section, rows, stamp, selection):
     limits = {"focus": p["focus"]["slots"], "featured": p["advanced"]["portfolio"]["slots"],
               "latest": p["advanced"]["publications"]["max_items"],
               "notable": sum(p["advanced"]["impact"][k] for k in ("report_slots", "outcome_slots"))}
-    fc.need(isinstance(rows, list) and len(rows) <= limits[section], "section size invalid")
+    core.need(isinstance(rows, list) and len(rows) <= limits[section], "section size invalid")
     seen = set()
     for row in rows:
-        fc.need(isinstance(row, dict) and isinstance(row.get("url"), str) and
+        core.need(isinstance(row, dict) and isinstance(row.get("url"), str) and
                 row["url"] not in seen, "invalid or duplicate card")
         seen.add(row["url"])
     # Same operations-host policy as the final Site parser; check serialized
@@ -275,29 +278,29 @@ def validate_section(p, section, rows, stamp, selection):
     for row in rows:
         for value in row.values():
             if isinstance(value, str):
-                fc.need(vs.public_text_allowed(value), "operations host in public card")
-                fc.need(vs.public_characters_allowed(value), "invalid public display text")
+                core.need(vs.public_text_allowed(value), "operations host in public card")
+                core.need(vs.public_characters_allowed(value), "invalid public display text")
         for key in ("url", "fix_url"):
             if isinstance(row.get(key), str):
-                fc.need(vs.public_text_allowed(unquote(row[key])), "operations host in public card URL")
+                core.need(vs.public_text_allowed(unquote(row[key])), "operations host in public card URL")
     if section in ("focus", "featured"):
         for row in rows:
             keys(row, "id name description url " + ("completed active_days" if section == "focus" else "channels"))
-            fc.need(type(row["id"]) is int, "invalid project ID")
+            core.need(type(row["id"]) is int, "invalid project ID")
             expected = project_card(p, row["id"], section)
-            fc.need(all(row[k] == v for k, v in expected.items()), "project projection mismatch")
+            core.need(all(row[k] == v for k, v in expected.items()), "project projection mismatch")
             if section == "focus":
-                fc.need(fc.positive(row["completed"]) and fc.positive(row["active_days"]) and
+                core.need(core.positive(row["completed"]) and core.positive(row["active_days"]) and
                         row["active_days"] <= p["focus"]["lookback_days"] + 1 and
                         row["active_days"] <= row["completed"], "invalid focus counts")
             else:
-                fc.need(row["channels"] in (["GitHub Release"], ["JetBrains Marketplace"],
+                core.need(row["channels"] in (["GitHub Release"], ["JetBrains Marketplace"],
                                             ["GitHub Release", "JetBrains Marketplace"]), "invalid channel")
                 if "JetBrains Marketplace" in row["channels"]:
-                    fc.need(catalogue(p)[row["id"]].get("marketplace_id"), "unconfigured channel")
+                    core.need(catalogue(p)[row["id"]].get("marketplace_id"), "unconfigured channel")
     if section == "focus":
         validate_selection(p, selection, stamp)
-        fc.need([r["id"] for r in rows] == selection["selected"],
+        core.need([r["id"] for r in rows] == selection["selected"],
                 "focus selection mismatch")
     if section == "latest":
         sources = {row["name"]: row for row in p["advanced"]["publications"]["sources"]}
@@ -305,23 +308,23 @@ def validate_section(p, section, rows, stamp, selection):
         for row in rows:
             keys(row, "source title url language published date_source url_evidence")
             source = sources.get(row["source"])
-            fc.need(source and row["source"] not in used and ac.public_url(row["url"], source["host"]),
+            core.need(source and row["source"] not in used and ac.public_url(row["url"], source["host"]),
                     "invalid publication source")
             used.add(row["source"])
             plain(row["source"], p)
             plain(row["title"], p)
-            fc.need(isinstance(row["language"], str) and
+            core.need(isinstance(row["language"], str) and
                     re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]+)*", row["language"]) and
                     row["language"].split("-")[0].lower() in source["allowed_languages"],
                     "invalid publication language")
-            fc.need(row["url_evidence"] == "canonical" or (
+            core.need(row["url_evidence"] == "canonical" or (
                     source["url_authority"] == "canonical_or_og_sitemap" and
                     row["url_evidence"] == "og_url_and_public_sitemap"), "invalid URL evidence")
             if row["published"] is None:
-                fc.need(source["date_authority"] == "page_or_feed_order" and
+                core.need(source["date_authority"] == "page_or_feed_order" and
                         row["date_source"] == "feed_order_only", "unverified date policy")
             else:
-                fc.need(fc.utc(row["published"]) <= stamp and
+                core.need(core.utc(row["published"]) <= stamp and
                         (row["date_source"] == "page_publication_metadata" or
                          (source["date_authority"] == "feed" and
                           row["date_source"] == "publisher_rss_pubdate")), "invalid publication date")
@@ -330,34 +333,34 @@ def validate_section(p, section, rows, stamp, selection):
         for row in rows:
             keys(row, "repo number kind title url created outcome_at fix_url")
             repo = row["repo"]
-            fc.need(isinstance(repo, str) and ac.REPO.fullmatch(repo) and
+            core.need(isinstance(repo, str) and ac.REPO.fullmatch(repo) and
                     all(x not in {".", ".."} for x in repo.split("/")) and
                     repo.split("/")[0].casefold() != p["owner"].casefold() and
-                    repo.casefold() not in repos and fc.positive(row["number"]),
+                    repo.casefold() not in repos and core.positive(row["number"]),
                     "invalid upstream identity")
             repos.add(repo.casefold())
             plain(row["title"], p, section="impact")
             kind = row["kind"]
-            fc.need(kind in {"report", "upstream_fix", "merged_pr"}, "invalid contribution kind")
+            core.need(kind in {"report", "upstream_fix", "merged_pr"}, "invalid contribution kind")
             base = "https://github.com/" + repo
-            fc.need(row["url"] == base + ("/pull/" if kind == "merged_pr" else "/issues/") +
+            core.need(row["url"] == base + ("/pull/" if kind == "merged_pr" else "/issues/") +
                     str(row["number"]), "invalid upstream URL")
-            created = fc.utc(row["created"])
-            fc.need(created <= stamp, "future contribution")
+            created = core.utc(row["created"])
+            core.need(created <= stamp, "future contribution")
             if kind == "report":
                 reports += 1
-                fc.need(row["fix_url"] is None and row["outcome_at"] is None, "invalid report outcome")
+                core.need(row["fix_url"] is None and row["outcome_at"] is None, "invalid report outcome")
             else:
                 outcomes += 1
-                fc.need(created <= fc.utc(row["outcome_at"]) <= stamp, "invalid outcome date")
+                core.need(created <= core.utc(row["outcome_at"]) <= stamp, "invalid outcome date")
                 if kind == "upstream_fix":
-                    fc.need(isinstance(row["fix_url"], str) and
+                    core.need(isinstance(row["fix_url"], str) and
                             re.fullmatch(re.escape(base) + r"/pull/[1-9][0-9]*", row["fix_url"]),
                             "invalid upstream fix link")
                 else:
-                    fc.need(row["fix_url"] is None, "invalid authored PR fix link")
+                    core.need(row["fix_url"] is None, "invalid authored PR fix link")
         impact = p["advanced"]["impact"]
-        fc.need(outcomes <= impact["outcome_slots"] and reports <= impact["report_slots"],
+        core.need(outcomes <= impact["outcome_slots"] and reports <= impact["report_slots"],
                 "contribution slot mismatch")
 
 
@@ -366,29 +369,29 @@ def validate_snapshot(p, snapshot, now):
     keys(snapshot, "schema policy_sha256 as_of selection sections content_sha256" +
          (" unavailable" if "unavailable" in snapshot else "") +
          (" partial_latest" if "partial_latest" in snapshot else ""))
-    fc.need(type(snapshot["schema"]) is int and snapshot["schema"] == SCHEMA and
+    core.need(type(snapshot["schema"]) is int and snapshot["schema"] == SCHEMA and
             snapshot["policy_sha256"] == digest(p), "snapshot schema or policy mismatch")
-    stamp = fc.utc(snapshot["as_of"])
-    fc.need(stamp <= now, "future snapshot")
+    stamp = core.utc(snapshot["as_of"])
+    core.need(stamp <= now, "future snapshot")
     validate_selection(p, snapshot["selection"], stamp)
     sections = snapshot["sections"]
     keys(sections, "focus featured latest notable")
     unavailable = snapshot.get("unavailable", [])
-    fc.need(isinstance(unavailable, list) and unavailable == [name for name in SECTIONS if name in unavailable]
+    core.need(isinstance(unavailable, list) and unavailable == [name for name in SECTIONS if name in unavailable]
             and ("unavailable" not in snapshot or 0 < len(unavailable) < len(SECTIONS))
             and all(sections[name] == [] for name in unavailable), "invalid unavailable sections")
     if "focus" in unavailable:
-        fc.need(snapshot["selection"]["challenge"] is None, "unavailable focus challenge")
+        core.need(snapshot["selection"]["challenge"] is None, "unavailable focus challenge")
     for section in SECTIONS:
         validate_section(p, section, sections[section], stamp, snapshot["selection"])
     partial = snapshot.get("partial_latest", [])
     names = [source["name"] for source in p["advanced"]["publications"]["sources"]]
-    fc.need(isinstance(partial, list) and partial == [name for name in names if name in partial]
+    core.need(isinstance(partial, list) and partial == [name for name in names if name in partial]
             and ("partial_latest" not in snapshot or 0 < len(partial) < len(names))
             and (not partial or "latest" not in unavailable)
             and all(row["source"] not in partial for row in sections["latest"]),
             "invalid unavailable publication sources")
-    fc.need(snapshot["content_sha256"] == content_digest(sections, unavailable, partial),
+    core.need(snapshot["content_sha256"] == content_digest(sections, unavailable, partial),
             "snapshot content digest mismatch")
 
 
@@ -397,15 +400,15 @@ def previous_selection(p, previous, now):
         return None
     # A different schema/policy deliberately resets selection state. Never use
     # previous data as publication authority or use old rows as fresh evidence.
-    fc.need(isinstance(previous, dict), "invalid previous snapshot")
+    core.need(isinstance(previous, dict), "invalid previous snapshot")
     if type(previous.get("schema")) is not int:
-        raise fc.CollectionError("invalid previous snapshot schema")
+        raise core.CollectionError("invalid previous snapshot schema")
     if previous["schema"] != SCHEMA or previous.get("policy_sha256") != digest(p):
         return None
     validate_snapshot(p, previous, now)
     if incomplete(previous):
         return None
-    if now - fc.utc(previous["as_of"]) > timedelta(days=p["snapshot"]["state_max_age_days"]):
+    if now - core.utc(previous["as_of"]) > timedelta(days=p["snapshot"]["state_max_age_days"]):
         return None
     return previous["selection"]
 
@@ -424,7 +427,7 @@ def unavailable_message():
 
 def render(p, snapshot, now, template):
     validate_snapshot(p, snapshot, now)
-    fc.need(now - fc.utc(snapshot["as_of"]) <= timedelta(hours=p["snapshot"]["render_max_age_hours"]),
+    core.need(now - core.utc(snapshot["as_of"]) <= timedelta(hours=p["snapshot"]["render_max_age_hours"]),
             "snapshot too old to render")
     sections = snapshot["sections"]
     blocks = {k: [] for k in SECTIONS}
@@ -447,7 +450,7 @@ def render(p, snapshot, now, template):
         if row["language"].lower().split("-")[0] == "ko":
             details.append("Article in Korean")
         if row["published"]:
-            details.append(fc.utc(row["published"]).date().isoformat())
+            details.append(core.utc(row["published"]).date().isoformat())
         icon = {"ek.ox0.uk": "▱", "r2a.ox0.uk": "△", "blog.ox0.uk": "✎"}.get(sources[row["source"]], "•")
         blocks["latest"].append(
             f'<a class="update-item" href="{e(row["url"])}"><span class="update-icon" aria-hidden="true">{icon}</span>'
@@ -463,7 +466,7 @@ def render(p, snapshot, now, template):
               "merged_pr": "Merged contribution"}
     for row in sections["notable"]:
         # Separate anchor for fix; never nest interactive links.
-        date = fc.utc(row["outcome_at"] or row["created"]).date().isoformat()
+        date = core.utc(row["outcome_at"] or row["created"]).date().isoformat()
         fix = (f'<a class="text-link" href="{e(row["fix_url"])}">View upstream fix ↗</a>'
                if row["fix_url"] else "")
         blocks["notable"].append(
@@ -473,10 +476,10 @@ def render(p, snapshot, now, template):
             f'<em>{date}</em>{fix}</div></article>')
     for section in SECTIONS:
         marker = "<!-- CURATION:" + section.upper() + " -->"
-        fc.need(template.count(marker) == 1, "template marker mismatch")
+        core.need(template.count(marker) == 1, "template marker mismatch")
         fallback = unavailable_message() if section in snapshot.get("unavailable", []) else empty()
         template = template.replace(marker, "\n            ".join(blocks[section]) or fallback)
-    fc.need("<!-- CURATION:" not in template, "unexpected template marker")
+    core.need("<!-- CURATION:" not in template, "unexpected template marker")
     parser = vs.Site()
     parser.feed(template)
     parser.close()
@@ -485,12 +488,12 @@ def render(p, snapshot, now, template):
                and all(x[1:] in parser.ids for x in parser.links if x.startswith("#")),
                "rendered site contract")
     vs.check_public_text("".join(parser.text), "rendered HTML text")
-    fc.need(vs.public_characters_allowed(template) and
+    core.need(vs.public_characters_allowed(template) and
             vs.public_characters_allowed("".join(parser.text)), "non-English or invalid site text")
     return template
 
 
-class PreviewCommitError(fc.CollectionError):
+class PreviewCommitError(core.CollectionError):
     """Local output conflict or unsupported atomic commit; never source failure."""
 
 
@@ -553,7 +556,7 @@ def build(p, api, client, now, target, previous=None, *, isolate=False, before_c
     snapshot, coverage = collect(p, api, client, now, state, isolate=isolate)
     try:
         html = render(p, snapshot, now, TEMPLATE.read_text(encoding="utf-8"))
-    except (SystemExit, OSError, fc.CollectionError, ET.ParseError) + fc.DATA_ERRORS as exc:
+    except (SystemExit, OSError, core.CollectionError, ET.ParseError) + core.DATA_ERRORS as exc:
         raise PreviewCommitError("local template/render validation failed") from exc
     # Build into a sibling temporary directory; publish the preview only after
     # the selected sections and their explicit failure status validate. Never modify
@@ -566,10 +569,10 @@ def build(p, api, client, now, target, previous=None, *, isolate=False, before_c
             if name != "index.html":
                 shutil.copyfile(ROOT / name, public / name)
         try:
-            fc.need({path.name for path in public.iterdir()} == set(vs.PUBLIC),
+            core.need({path.name for path in public.iterdir()} == set(vs.PUBLIC),
                     "unexpected preview files")
             vs.validate(public)
-        except (SystemExit, fc.CollectionError, ET.ParseError) + fc.DATA_ERRORS as exc:
+        except (SystemExit, core.CollectionError, ET.ParseError) + core.DATA_ERRORS as exc:
             raise PreviewCommitError("local staged artifact validation failed") from exc
         (tmp / "snapshot.json").write_text(json.dumps(snapshot, indent=2, sort_keys=True,
                                       ensure_ascii=True, allow_nan=False) + "\n", encoding="utf-8")
@@ -587,8 +590,8 @@ def main():
     args = parser.parse_args()
     p = ac.load()
     now = datetime.now(timezone.utc)
-    previous = fc.decode_json(args.previous.read_bytes(), "previous snapshot") if args.previous else None
-    snapshot = build(p, fc.GitHub(p, os.getenv("GITHUB_TOKEN")), ac.FeedClient(p), now,
+    previous = core.decode_json(args.previous.read_bytes(), "previous snapshot") if args.previous else None
+    snapshot = build(p, gh.GitHub(p, os.getenv("GITHUB_TOKEN")), ac.FeedClient(p), now,
                      args.output, previous)
     print("CURATION_PREVIEW_SHA256=" + snapshot["content_sha256"])
 

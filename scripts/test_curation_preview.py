@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import advanced_curation as ac
 import curation_preview as cp
-import focus_curation as fc
+import curation_core as core
 import validate_site as vs
 
 
@@ -88,7 +88,7 @@ class SnapshotTest(unittest.TestCase):
 
     def test_featured_without_distribution_rejected_even_with_valid_digest(self):
         self.s["sections"]["featured"][0]["channels"] = []
-        with self.assertRaisesRegex(fc.CollectionError, "invalid channel"):
+        with self.assertRaisesRegex(core.CollectionError, "invalid channel"):
             cp.render(self.p, rehash(self.s), NOW, self.template)
 
     def test_title_normalization_only_for_slug_shaped_quartz_titles(self):
@@ -101,7 +101,7 @@ class SnapshotTest(unittest.TestCase):
         labels["ek.ox0.uk"]["name"] = "Notes"
         labels["blog.ox0.uk"]["name"] = "Articles"
         self.p["advanced"]["publications"]["sources"].reverse()
-        with patch.object(fc, "policy_load", return_value=self.p):
+        with patch.object(core, "policy_load", return_value=self.p):
             self.assertEqual(ac.load(), self.p)
         self.s["policy_sha256"] = cp.digest(self.p)
         rows = self.s["sections"]["latest"]
@@ -120,12 +120,12 @@ class SnapshotTest(unittest.TestCase):
         for name in ("", " Notes ", "한국어", "<b>Notes</b>", "stats.ox0.uk"):
             with self.subTest(name=name):
                 source["name"] = name
-                with patch.object(fc, "policy_load", return_value=self.p), \
-                     self.assertRaisesRegex(fc.CollectionError, "invalid publication display name"):
+                with patch.object(core, "policy_load", return_value=self.p), \
+                     self.assertRaisesRegex(core.CollectionError, "invalid publication display name"):
                     ac.load()
                 self.s["policy_sha256"] = cp.digest(self.p)
                 self.s["sections"]["latest"][0]["source"] = name
-                with self.assertRaises(fc.CollectionError):
+                with self.assertRaises(core.CollectionError):
                     cp.validate_snapshot(self.p, rehash(self.s), NOW)
 
     def test_policy_and_projection_share_exact_editorial_contract(self):
@@ -136,10 +136,10 @@ class SnapshotTest(unittest.TestCase):
                     row = cp.catalogue(p)[101]
                     row["featured"], row[key] = featured, value
                     with self.subTest(key=key, value=repr(value), featured=featured), \
-                         patch.object(fc, "policy_load", return_value=p):
-                        with self.assertRaisesRegex(fc.CollectionError, "invalid project editorial text"):
+                         patch.object(core, "policy_load", return_value=p):
+                        with self.assertRaisesRegex(core.CollectionError, "invalid project editorial text"):
                             ac.load()
-                        with self.assertRaisesRegex(fc.CollectionError, "invalid public display text"):
+                        with self.assertRaisesRegex(core.CollectionError, "invalid public display text"):
                             cp.project_card(p, row["id"], "focus")
         self.assertEqual(cp.project_card(self.p, self.s["selection"]["selected"][0], "focus")["name"],
                          "Fixture Editor")
@@ -152,17 +152,17 @@ class SnapshotTest(unittest.TestCase):
         html = cp.render(self.p, rehash(self.s), NOW, self.template)
         self.assertIn("acme/npm.ox0</small> <a", html)
         row["title"] = "See npm.ox0.uk release notes"
-        with self.assertRaisesRegex(fc.CollectionError, "operations host"):
+        with self.assertRaisesRegex(core.CollectionError, "operations host"):
             cp.render(self.p, rehash(self.s), NOW, self.template)
 
     def test_snapshot_tamper_digest_and_unknown_fields(self):
         bad = deepcopy(self.s)
         bad["sections"]["focus"][0]["completed"] = 10
-        with self.assertRaisesRegex(fc.CollectionError, "digest mismatch"):
+        with self.assertRaisesRegex(core.CollectionError, "digest mismatch"):
             cp.validate_snapshot(self.p, bad, NOW)
         bad = deepcopy(self.s)
         bad["sections"]["latest"][0]["body"] = "not allowed"
-        with self.assertRaisesRegex(fc.CollectionError, "unexpected snapshot fields"):
+        with self.assertRaisesRegex(core.CollectionError, "unexpected snapshot fields"):
             cp.validate_snapshot(self.p, rehash(bad), NOW)
 
     def test_untrusted_text_and_links_even_with_recomputed_hash(self):
@@ -172,20 +172,20 @@ class SnapshotTest(unittest.TestCase):
                            ("title", "한국어")):
             bad = deepcopy(self.s)
             bad["sections"]["latest"][0][key] = value
-            with self.subTest(key=key, value=value), self.assertRaises(fc.CollectionError):
+            with self.subTest(key=key, value=value), self.assertRaises(core.CollectionError):
                 cp.render(self.p, rehash(bad), NOW, self.template)
 
     def test_unverified_publication_date_rejected(self):
         bad = deepcopy(self.s)
         bad["sections"]["latest"][0]["published"] = STAMP
-        with self.assertRaisesRegex(fc.CollectionError, "invalid publication date"):
+        with self.assertRaisesRegex(core.CollectionError, "invalid publication date"):
             cp.validate_snapshot(self.p, rehash(bad), NOW)
 
     def test_blog_requires_english_and_canonical(self):
         for key, value in (("language", "ko"), ("url_evidence", "og_url_and_public_sitemap")):
             bad = deepcopy(self.s)
             bad["sections"]["latest"][1][key] = value
-            with self.assertRaises(fc.CollectionError):
+            with self.assertRaises(core.CollectionError):
                 cp.validate_snapshot(self.p, rehash(bad), NOW)
 
     def test_notable_title_uses_impact_limit_independently(self):
@@ -195,17 +195,17 @@ class SnapshotTest(unittest.TestCase):
         s["sections"]["notable"][0]["title"] = "A" * 150
         cp.validate_snapshot(self.p, rehash(s), NOW)
         s["sections"]["latest"][0]["title"] = "A" * 150
-        with self.assertRaisesRegex(fc.CollectionError, "invalid public display text"):
+        with self.assertRaisesRegex(core.CollectionError, "invalid public display text"):
             cp.validate_snapshot(self.p, rehash(s), NOW)
         s = fixture(self.p)
         s["sections"]["notable"][0]["title"] = "A" * 201
-        with self.assertRaisesRegex(fc.CollectionError, "invalid public display text"):
+        with self.assertRaisesRegex(core.CollectionError, "invalid public display text"):
             cp.validate_snapshot(self.p, rehash(s), NOW)
 
     def test_upstream_fix_must_be_same_repository(self):
         bad = deepcopy(self.s)
         bad["sections"]["notable"][0]["fix_url"] = "https://github.com/another/project/pull/30"
-        with self.assertRaisesRegex(fc.CollectionError, "invalid upstream fix link"):
+        with self.assertRaisesRegex(core.CollectionError, "invalid upstream fix link"):
             cp.validate_snapshot(self.p, rehash(bad), NOW)
 
     def test_previous_only_for_fresh_compatible_selection(self):
@@ -218,7 +218,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertIsNone(cp.previous_selection(changed, self.s, NOW))
         boundary = NOW + timedelta(hours=self.p["snapshot"]["render_max_age_hours"])
         cp.render(self.p, self.s, boundary, self.template)
-        with self.assertRaisesRegex(fc.CollectionError, "too old"):
+        with self.assertRaisesRegex(core.CollectionError, "too old"):
             cp.render(self.p, self.s, boundary + timedelta(seconds=1), self.template)
 
     def test_previous_cli_rejects_deep_input_before_old_schema_reset(self):
@@ -226,18 +226,18 @@ class SnapshotTest(unittest.TestCase):
             previous = Path(root) / "previous.json"
             output = Path(root) / "preview"
             argv = ["curation_preview.py", "--output", str(output), "--previous", str(previous)]
-            nested = '{"schema":0,"unused":' + "[" * fc.MAX_JSON_DEPTH + "0" + "]" * fc.MAX_JSON_DEPTH + "}"
+            nested = '{"schema":0,"unused":' + "[" * core.MAX_JSON_DEPTH + "0" + "]" * core.MAX_JSON_DEPTH + "}"
             for value in (nested, '{"schema":true}', '{"schema":1.0}'):
                 previous.write_text(value, encoding="utf-8")
                 with self.subTest(value=value[:50]), patch("sys.argv", argv), \
-                     patch.object(cp, "build", wraps=cp.build), self.assertRaises(fc.CollectionError):
+                     patch.object(cp, "build", wraps=cp.build), self.assertRaises(core.CollectionError):
                     cp.main()
                 self.assertFalse(output.exists())
             self.assertIsNone(cp.previous_selection(self.p, {"schema": 0}, NOW))
 
     def test_encoded_hangul_in_static_template_is_rejected(self):
         template = self.template.replace("<!-- CURATION:FOCUS -->", "&#44032;<!-- CURATION:FOCUS -->")
-        with self.assertRaisesRegex(fc.CollectionError, "non-English or invalid site text"):
+        with self.assertRaisesRegex(core.CollectionError, "non-English or invalid site text"):
             cp.render(self.p, self.s, NOW, template)
         with tempfile.TemporaryDirectory() as root:
             target = Path(root) / "public"
@@ -262,7 +262,7 @@ class SnapshotTest(unittest.TestCase):
     def test_template_missing_or_duplicate_marker_fails(self):
         for t in (self.template.replace("<!-- CURATION:FOCUS -->", ""),
                   self.template + "<!-- CURATION:FOCUS -->"):
-            with self.assertRaisesRegex(fc.CollectionError, "template marker"):
+            with self.assertRaisesRegex(core.CollectionError, "template marker"):
                 cp.render(self.p, self.s, NOW, t)
 
     def test_build_stages_only_four_public_files(self):
@@ -274,7 +274,7 @@ class SnapshotTest(unittest.TestCase):
             self.assertEqual({x.name for x in target.iterdir()}, {"public", "snapshot.json", "coverage.json"})
             self.assertEqual((target / "public" / "index.html").read_text(encoding="utf-8"),
                              cp.render(self.p, self.s, NOW, self.template))
-            with self.assertRaisesRegex(fc.CollectionError, "already exists"):
+            with self.assertRaisesRegex(core.CollectionError, "already exists"):
                 cp.build(self.p, None, None, NOW, target)
 
     def test_commit_does_not_replace_concurrently_created_destination(self):
@@ -330,8 +330,8 @@ class SnapshotTest(unittest.TestCase):
     def test_failed_collection_never_creates_preview(self):
         with tempfile.TemporaryDirectory() as root:
             target = Path(root) / "preview"
-            with patch.object(cp, "collect", side_effect=fc.CollectionError("source unavailable")):
-                with self.assertRaises(fc.CollectionError):
+            with patch.object(cp, "collect", side_effect=core.CollectionError("source unavailable")):
+                with self.assertRaises(core.CollectionError):
                     cp.build(self.p, None, None, NOW, target)
             self.assertFalse(target.exists())
             self.assertEqual(list(Path(root).iterdir()), [])

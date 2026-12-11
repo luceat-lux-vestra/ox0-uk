@@ -5,6 +5,10 @@ candidate below supersedes the historical dry-run stages: the candidate Pages
 workflow schedules refreshes and persists observation state. Automatic publishing
 is not active on production until the reviewed candidate is merged and deployed.
 
+## Module boundaries
+
+The build-time implementation separates shared policy/data contracts (`curation_core.py`), bounded HTTP framing (`curation_http.py`), GitHub read-only transport and pagination (`github_source.py`), pure rankers and hysteresis (`curation_rank.py`), Focus evidence collection (`focus_curation.py`), advanced source adapters (`advanced_curation.py`, `blog_locale.py`, `marketplace.py`), preview/snapshot rendering (`curation_preview.py`) and publication decisions (`curation_publish.py`). Rankers do not import collectors, HTTP clients, or publication code. Existing CLI entry points are unchanged. All network and visibility checks remain in collectors/transports.
+
 ## Public source and eligibility
 
 `config/curation.json` is the reviewable public-facing editorial policy.

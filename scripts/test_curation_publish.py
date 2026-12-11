@@ -9,6 +9,7 @@ from unittest.mock import patch
 import advanced_curation as ac
 import curation_preview as cp
 import curation_publish as pub
+import curation_core as core
 import focus_curation as fc
 from test_curation_preview import fixture, NOW, snapshot_test_policy
 import validate_site as vs
@@ -52,7 +53,7 @@ class PublicationTest(unittest.TestCase):
         self.assertTrue(self.state.is_file())
 
     def test_failed_first_refresh_publishes_safe_shell(self):
-        with patch.object(cp, "build", side_effect=fc.CollectionError("source")), \
+        with patch.object(cp, "build", side_effect=core.CollectionError("source")), \
              patch.object(pub, "live_matches", return_value=False):
             result = pub.refresh(self.p, None, None, NOW, self.target, self.state)
         self.assertEqual(result["mode"], "safe_shell")
@@ -68,7 +69,7 @@ class PublicationTest(unittest.TestCase):
         first = self.fresh(False)
         target = self.root / "second"
         old = self.state.read_bytes()
-        with patch.object(cp, "build", side_effect=fc.CollectionError("temporary")), \
+        with patch.object(cp, "build", side_effect=core.CollectionError("temporary")), \
              patch.object(pub, "revalidate_prior", return_value=True) as check:
             result = pub.refresh(self.p, None, None, NOW, target, self.state)
         check.assert_called_once()
@@ -91,7 +92,7 @@ class PublicationTest(unittest.TestCase):
                      patch.object(cp, "commit_directory", side_effect=collide), \
                      patch.object(pub, "live_matches") as live:
                     if source_failure:
-                        with patch.object(cp, "build", side_effect=fc.CollectionError("temporary")), \
+                        with patch.object(cp, "build", side_effect=core.CollectionError("temporary")), \
                              self.assertRaises(cp.PreviewCommitError):
                             pub.refresh(self.p, None, None, NOW, target, self.state)
                     else:
@@ -147,7 +148,7 @@ class PublicationTest(unittest.TestCase):
         self.fresh(False)
         target = self.root / "second"
         old = self.state.read_bytes()
-        with patch.object(cp, "build", side_effect=fc.VisibilityError("revoked")), \
+        with patch.object(cp, "build", side_effect=core.VisibilityError("revoked")), \
              patch.object(pub, "revalidate_prior") as check, \
              patch.object(pub, "live_matches", return_value=False):
             result = pub.refresh(self.p, None, None, NOW, target, self.state)
@@ -169,8 +170,8 @@ class PublicationTest(unittest.TestCase):
         self.fresh(False)
         target = self.root / "second"
         old = self.state.read_bytes()
-        with patch.object(cp, "build", side_effect=fc.CollectionError("temporary")), \
-             patch.object(pub, "revalidate_prior", side_effect=fc.CollectionError("unknown")), \
+        with patch.object(cp, "build", side_effect=core.CollectionError("temporary")), \
+             patch.object(pub, "revalidate_prior", side_effect=core.CollectionError("unknown")), \
              patch.object(pub, "live_matches", return_value=True):
             result = pub.refresh(self.p, None, None, NOW, target, self.state)
         self.assertEqual(result["mode"], "safe_shell")
@@ -237,7 +238,7 @@ class PublicationTest(unittest.TestCase):
                     self.assertIn(("metadata", focus_id), phase[:phase.index("featured")])
                     self.assertIn(("metadata", featured_id), phase[:phase.index("featured")])
                     phase.clear()
-                    with patch.object(cp, "build", side_effect=fc.CollectionError("temporary")):
+                    with patch.object(cp, "build", side_effect=core.CollectionError("temporary")):
                         result = pub.refresh(self.p, None, None, NOW, self.root / ("retry-" + str(index)), self.state)
                     self.assertEqual(result["mode"], "retained" if revoked is None else "safe_shell")
                     self.assertEqual(self.state.read_bytes(), old)
@@ -280,7 +281,7 @@ class PublicationTest(unittest.TestCase):
 
     def test_nested_cache_is_discarded_before_fresh_collection(self):
         self.state.parent.mkdir()
-        depth = fc.MAX_JSON_DEPTH + 1
+        depth = core.MAX_JSON_DEPTH + 1
         self.state.write_text("[" * depth + "0" + "]" * depth, encoding="utf-8")
         self.assertIsNone(pub.load_state(self.p, self.state, NOW))
         self.assertEqual(self.fresh(False)["mode"], "fresh")

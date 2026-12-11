@@ -16,24 +16,27 @@ import xml.etree.ElementTree as ET
 
 import advanced_curation as ac
 import curation_preview as cp
-import focus_curation as fc
+import curation_core as core
+import github_source as gh
+import curation_rank as ranking
+import curation_http as transport
 import validate_site as vs
 
 
 def settings(p):
     cfg = p["publication"]
-    fc.need(set(cfg) == {"retain_max_age_hours", "max_live_file_bytes",
+    core.need(set(cfg) == {"retain_max_age_hours", "max_live_file_bytes",
                         "verification_attempts", "verification_interval_seconds", "max_state_bytes"}
-            and all(fc.positive(x) for x in cfg.values()), "invalid publication policy")
+            and all(core.positive(x) for x in cfg.values()), "invalid publication policy")
     return cfg
 
 
 def manifest(public):
-    fc.need({x.name for x in public.iterdir()} == set(vs.PUBLIC), "unexpected public files")
+    core.need({x.name for x in public.iterdir()} == set(vs.PUBLIC), "unexpected public files")
     result = {}
     for name in vs.PUBLIC:
         path = public / name
-        fc.need(path.is_file() and not path.is_symlink(), "invalid public artifact")
+        core.need(path.is_file() and not path.is_symlink(), "invalid public artifact")
         result[name] = sha256(path.read_bytes()).hexdigest()
     return result
 
@@ -44,8 +47,8 @@ def valid_manifest(value):
 
 
 def live_matches(p, expected):
-    fc.need(valid_manifest(expected), "invalid public file manifest")
-    opener = build_opener(fc.NoRedirect())
+    core.need(valid_manifest(expected), "invalid public file manifest")
+    opener = build_opener(transport.NoRedirect())
     limit = settings(p)["max_live_file_bytes"]
     try:
         for name, digest in expected.items():
@@ -53,10 +56,10 @@ def live_matches(p, expected):
             request = Request(url, headers={"User-Agent": "ox0-public-verification",
                                            "Cache-Control": "no-cache", "Accept-Encoding": "identity"})
             with opener.open(request, timeout=p["collection"]["timeout_seconds"]) as response:
-                data = fc.read_bounded(response, limit)
+                data = transport.read_bounded(response, limit)
                 if response.geturl() != url or len(data) > limit or sha256(data).hexdigest() != digest:
                     return False
-    except (HTTPError, URLError, OSError, TimeoutError, HTTPException, fc.CollectionError):
+    except (HTTPError, URLError, OSError, TimeoutError, HTTPException, core.CollectionError):
         return False
     return True
 
@@ -65,15 +68,15 @@ def load_state(p, state_path, now):
     if not state_path.exists():
         return None
     try:
-        fc.need(state_path.is_file() and not state_path.is_symlink() and
+        core.need(state_path.is_file() and not state_path.is_symlink() and
                 state_path.stat().st_size <= settings(p)["max_state_bytes"], "invalid cached state")
-        state = fc.decode_json(state_path.read_text(encoding="utf-8"), "cached state")
+        state = core.decode_json(state_path.read_text(encoding="utf-8"), "cached state")
         cp.keys(state, "snapshot files")
-        fc.need(valid_manifest(state["files"]), "invalid cached file manifest")
+        core.need(valid_manifest(state["files"]), "invalid cached file manifest")
         if cp.previous_selection(p, state["snapshot"], now) is None:
             return None
         return state
-    except (fc.CollectionError, OSError) + fc.DATA_ERRORS:
+    except (core.CollectionError, OSError) + core.DATA_ERRORS:
         print("CURATION_STATE=discarded_invalid")
         return None
 
@@ -81,11 +84,11 @@ def load_state(p, state_path, now):
 def revalidate_prior(p, api, client, state, now):
     """Conservative retention gate: no previous data is rendered or republished."""
     snapshot = state["snapshot"]
-    if now - fc.utc(snapshot["as_of"]) > timedelta(hours=settings(p)["retain_max_age_hours"]):
+    if now - core.utc(snapshot["as_of"]) > timedelta(hours=settings(p)["retain_max_age_hours"]):
         return False
     # Bind the cached manifest to the validated snapshot and current template.
     # Rendering at its original timestamp is only a hash check, never a publish.
-    stamp = fc.utc(snapshot["as_of"])
+    stamp = core.utc(snapshot["as_of"])
     html = cp.render(p, snapshot, stamp, cp.TEMPLATE.read_text(encoding="utf-8"))
     expected = {"index.html": sha256(html.encode("utf-8")).hexdigest()}
     expected.update({name: sha256((cp.ROOT / name).read_bytes()).hexdigest()
@@ -115,27 +118,27 @@ def revalidate_prior(p, api, client, state, now):
         if meta["fork"] or meta["archived"]:
             return False
         route = "pulls" if row["kind"] == "merged_pr" else "issues"
-        item = fc.get_object(api, "/repos/" + row["repo"] + "/" + route + "/" + str(row["number"]))
+        item = gh.get_object(api, "/repos/" + row["repo"] + "/" + route + "/" + str(row["number"]))
         title = ac.english_title(item.get("title"), p["advanced"]["impact"]["max_title_chars"])
         if (item.get("number") != row["number"] or
                 item.get("html_url", "").casefold() != row["url"].casefold() or
                 (item.get("user") or {}).get("login") != p["owner"] or
-                title != row["title"] or fc.utc(item["created_at"]) != fc.utc(row["created"])):
+                title != row["title"] or core.utc(item["created_at"]) != core.utc(row["created"])):
             return False
         if row["kind"] == "upstream_fix":
             fix = ac.verified_fix(api, row["repo"], item, now, p["advanced"]["impact"])
             if (not fix or fix["fix_url"] != row["fix_url"] or
-                    fc.utc(fix["merged"]) != fc.utc(row["outcome_at"])):
+                    core.utc(fix["merged"]) != core.utc(row["outcome_at"])):
                 return False
         elif row["kind"] == "merged_pr":
             if item.get("merged") is not True or not item.get("merged_at"):
                 return False
-            merged = fc.utc(item["merged_at"])
-            if merged != fc.utc(row["outcome_at"]) or not ac.recent_outcome(
+            merged = core.utc(item["merged_at"])
+            if merged != core.utc(row["outcome_at"]) or not ranking.recent_outcome(
                     merged, now, p["advanced"]["impact"]):
                 return False
         else:
-            score, _ = ac.evidence_score(item.get("body"), p["advanced"]["impact"])
+            score, _ = ranking.evidence_score(item.get("body"), p["advanced"]["impact"])
             if score < p["advanced"]["impact"]["min_score"]:
                 return False
         final = ac.repo_meta(api, row["repo"], meta["id"])
@@ -192,13 +195,13 @@ def refresh(p, api, client, now, target, state_path):
         # A local destination conflict is not an external source outage.
         # Never attempt a fallback publication into the occupied destination.
         raise
-    except (fc.CollectionError, OSError, ET.ParseError, SystemExit) + fc.DATA_ERRORS as exc:
+    except (core.CollectionError, OSError, ET.ParseError, SystemExit) + core.DATA_ERRORS as exc:
         print("CURATION_REFRESH_ERROR=" + type(exc).__name__)
         retained = False
-        if state is not None and not isinstance(exc, fc.VisibilityError):
+        if state is not None and not isinstance(exc, core.VisibilityError):
             try:
                 retained = revalidate_prior(p, api, client, state, now)
-            except (fc.CollectionError, OSError, ET.ParseError, SystemExit) + fc.DATA_ERRORS:
+            except (core.CollectionError, OSError, ET.ParseError, SystemExit) + core.DATA_ERRORS:
                 retained = False
         if retained:
             return {"mode": "retained", "deploy": False, "fresh": False, "files": state["files"]}
@@ -212,14 +215,14 @@ def refresh(p, api, client, now, target, state_path):
     public = target / "public"
     validate_public(public)
     files = manifest(public)
-    fc.need(files == prepared["files"], "committed artifact changed")
+    core.need(files == prepared["files"], "committed artifact changed")
     if cp.incomplete(snapshot):
         # No stale cards are copied into a degraded artifact and no partial
         # observation advances the persisted selection state.
         return {"mode": "degraded", "deploy": not live_matches(p, files),
                 "fresh": False, "files": files}
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    fc.need(not state_path.parent.is_symlink(), "invalid state parent")
+    core.need(not state_path.parent.is_symlink(), "invalid state parent")
     # The restored cache is data only. Atomically replace, never follow a restored symlink.
     data = prepared["data"]
     fd, name = tempfile.mkstemp(prefix=".state-", dir=state_path.parent)
@@ -234,7 +237,7 @@ def refresh(p, api, client, now, target, state_path):
 
 
 def verify(p, files):
-    fc.need(valid_manifest(files), "invalid verification manifest")
+    core.need(valid_manifest(files), "invalid verification manifest")
     cfg = settings(p)
     for attempt in range(cfg["verification_attempts"]):
         if live_matches(p, files):
@@ -258,7 +261,7 @@ def main():
         verify(p, json.loads(os.environ["CURATION_FILE_MANIFEST"]))
         return
     now = datetime.now(timezone.utc)
-    decision = refresh(p, fc.GitHub(p, os.getenv("GITHUB_TOKEN")), ac.FeedClient(p),
+    decision = refresh(p, gh.GitHub(p, os.getenv("GITHUB_TOKEN")), ac.FeedClient(p),
                        now, args.output, args.state)
     print("CURATION_PUBLICATION=" + json.dumps(decision, sort_keys=True))
     if os.getenv("GITHUB_OUTPUT"):

@@ -10,7 +10,9 @@ from copy import deepcopy
 import unittest
 from unittest.mock import patch, MagicMock
 
-import focus_curation as fc
+import curation_core as core
+import github_source as gh
+import curation_http as transport
 import advanced_curation as ac
 import curation_publish as pub
 from test_focus_curation import Scripted
@@ -37,19 +39,19 @@ class TransportTest(unittest.TestCase):
         self.p = ac.load()
 
     def test_bounded_read_requires_complete_declared_length(self):
-        self.assertEqual(fc.read_bounded(response(length=2), 10), b"{}")
-        self.assertEqual(fc.read_bounded(response(), 10), b"{}")
+        self.assertEqual(transport.read_bounded(response(length=2), 10), b"{}")
+        self.assertEqual(transport.read_bounded(response(), 10), b"{}")
         for res in (response(length=3), response(length=11), response(length="invalid"),
                     response(data=b"01234567890")):
-            with self.assertRaises(fc.CollectionError):
-                fc.read_bounded(res, 10)
+            with self.assertRaises(core.CollectionError):
+                transport.read_bounded(res, 10)
 
     def test_feed_incomplete_chunk_and_length_route_to_collection_error(self):
         client = ac.FeedClient(self.p)
         url = "https://ek.ox0.uk/test"
         for res in (response(error=IncompleteRead(b"{}")), response(length=3)):
             with patch.object(client.opener, "open", return_value=res), \
-                 self.assertRaises(fc.CollectionError):
+                 self.assertRaises(core.CollectionError):
                 client.get(url, "ek.ox0.uk", 10, "application/json")
         with patch.object(client.opener, "open", return_value=response(length=2)):
             self.assertEqual(client.get(url, "ek.ox0.uk", 10, "application/json"), b"{}")
@@ -65,38 +67,38 @@ class TransportTest(unittest.TestCase):
             self.assertTrue(pub.live_matches(self.p, files))
 
     def test_retry_transport_and_rate_limit_share_budget(self):
-        api = fc.GitHub(self.p)
+        api = gh.GitHub(self.p)
         headers = Message()
         headers["Retry-After"] = str(self.p["collection"]["max_rate_wait_seconds"])
-        error = HTTPError(fc.API + "/test", 429, "rate limited", headers, BytesIO(b""))
+        error = HTTPError(gh.API + "/test", 429, "rate limited", headers, BytesIO(b""))
         with patch.object(api.opener, "open", side_effect=[error, TimeoutError()]) as opened, \
-             patch.object(fc.time, "sleep") as sleep, self.assertRaises(fc.CollectionError):
+             patch.object(gh.time, "sleep") as sleep, self.assertRaises(core.CollectionError):
             api.get("/test")
         sleep.assert_called_once_with(self.p["collection"]["max_rate_wait_seconds"])
         self.assertEqual(opened.call_count, 2)
 
     def test_closure_transport_fixed_read_query_and_partial_error_rejection(self):
-        api = fc.GitHub(self.p, "fixture-token")
+        api = gh.GitHub(self.p, "fixture-token")
         result = {"nameWithOwner": "upstream/product"}
         data = {"data": {"repository": result}}
         with patch.object(api.opener, "open", return_value=response(
                 data=json.dumps(data).encode("utf-8"))) as opened:
             self.assertEqual(api.issue_closure("upstream/product", 12), result)
             request = opened.call_args.args[0]
-            self.assertEqual(request.full_url, fc.API + "/graphql")
+            self.assertEqual(request.full_url, gh.API + "/graphql")
             self.assertEqual(request.get_method(), "POST")
             self.assertEqual(json.loads(request.data), {
-                "query": fc.ISSUE_CLOSURE_QUERY,
+                "query": gh.ISSUE_CLOSURE_QUERY,
                 "variables": {"owner": "upstream", "name": "product", "number": 12}})
             self.assertEqual(request.get_header("Content-type"), "application/json")
         for bad in ({"data": data["data"], "errors": [{"message": "partial"}]},
                     {"data": None}, {"data": {"repository": None}},
                     {"errors": [{"message": "denied"}]}):
             with self.subTest(bad=bad), patch.object(api.opener, "open", return_value=response(
-                    data=json.dumps(bad).encode("utf-8"))), self.assertRaises(fc.CollectionError):
+                    data=json.dumps(bad).encode("utf-8"))), self.assertRaises(core.CollectionError):
                 api.issue_closure("upstream/product", 12)
-        no_token = fc.GitHub(self.p)
-        with patch.object(no_token.opener, "open") as opened, self.assertRaises(fc.CollectionError):
+        no_token = gh.GitHub(self.p)
+        with patch.object(no_token.opener, "open") as opened, self.assertRaises(core.CollectionError):
             no_token.issue_closure("upstream/product", 12)
         opened.assert_not_called()
 
@@ -106,7 +108,7 @@ class TransportTest(unittest.TestCase):
         api = Scripted([[{"id": i}, {"id": i+1}] for i in range(0, 60, 2)])
         self.assertEqual(len(api.pages("/repos/example/product/pulls/7/files", expected=60)), 60)
         self.assertEqual(len(api.calls), 30)
-        with self.assertRaisesRegex(fc.CollectionError, "pagination cap"):
+        with self.assertRaisesRegex(core.CollectionError, "pagination cap"):
             Scripted([[{"id": 1}, {"id": 2}], [{"id": 3}, {"id": 4}], [{"id": 5}]]).pages("/repos/example/product/releases")
 
 
@@ -115,13 +117,13 @@ class SourcePolicyTest(unittest.TestCase):
         p = ac.load()
         writing = next(x for x in p["advanced"]["publications"]["sources"] if x["host"] == "blog.ox0.uk")
         locale = writing.pop("locale_catalogue")
-        with patch.object(fc, "policy_load", return_value=p), \
-             self.assertRaisesRegex(fc.CollectionError, "requires public locale"):
+        with patch.object(core, "policy_load", return_value=p), \
+             self.assertRaisesRegex(core.CollectionError, "requires public locale"):
             ac.load()
         writing["locale_catalogue"] = locale
         next(x for x in p["advanced"]["publications"]["sources"] if x["host"] != "blog.ox0.uk")["locale_catalogue"] = locale
-        with patch.object(fc, "policy_load", return_value=p), \
-             self.assertRaisesRegex(fc.CollectionError, "requires public locale"):
+        with patch.object(core, "policy_load", return_value=p), \
+             self.assertRaisesRegex(core.CollectionError, "requires public locale"):
             ac.load()
 
     def test_selected_featured_rechecked_after_other_candidates(self):
@@ -155,7 +157,7 @@ class SourcePolicyTest(unittest.TestCase):
             return value
         calls.clear()
         with patch.object(ac, "repo_meta", side_effect=revoked), \
-             self.assertRaises(fc.VisibilityError):
+             self.assertRaises(core.VisibilityError):
             ac.collect_featured(API(), p, NOW)
 
 

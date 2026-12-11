@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 import unittest
 
 import advanced_curation as ac
-import focus_curation as fc
+import curation_core as core
+import curation_rank as ranking
 
 
 NOW = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
@@ -70,11 +71,11 @@ class PublicationTest(unittest.TestCase):
 
     def test_dtd_rejected(self):
         xml = b'<!DOCTYPE rss [<!ENTITY x SYSTEM "file:///etc/passwd">]><rss><channel/></rss>'
-        with self.assertRaisesRegex(fc.CollectionError, "unsafe XML"):
+        with self.assertRaisesRegex(core.CollectionError, "unsafe XML"):
             ac.parse_feed(xml, self.source, self.cfg, NOW)
 
     def test_unknown_feed_structure_fails(self):
-        with self.assertRaisesRegex(fc.CollectionError, "unexpected RSS"):
+        with self.assertRaisesRegex(core.CollectionError, "unexpected RSS"):
             ac.parse_feed(b"<html/>", self.source, self.cfg, NOW)
 
     def test_empty_feed_is_not_parse_error(self):
@@ -160,7 +161,7 @@ class PublicationTest(unittest.TestCase):
         for invalid in ((start + entry + entry + '</urlset>').encode(),
                         data.replace(b"ek.ox0.uk", b"evil.example"),
                         b'<!DOCTYPE urlset>' + data):
-            with self.assertRaises(fc.CollectionError):
+            with self.assertRaises(core.CollectionError):
                 ac.parse_sitemap(invalid, "ek.ox0.uk", self.cfg)
 
     def test_quartz_feed_date_is_not_publication_proof(self):
@@ -186,9 +187,9 @@ class PublicationTest(unittest.TestCase):
             {"source": "Writing", "url": "https://blog.ox0.uk/old/", "published": "2026-12-01T00:00:00Z"},
             {"source": "Research", "url": "https://r2a.ox0.uk/note", "published": "2026-12-08T00:00:00Z"},
         ]
-        result = ac.latest_rank(rows, 3)
+        result = ranking.latest_rank(rows, 3)
         self.assertEqual([row["url"] for row in result], [rows[0]["url"], rows[2]["url"]])
-        self.assertEqual(result, ac.latest_rank(list(reversed(rows)), 3))
+        self.assertEqual(result, ranking.latest_rank(list(reversed(rows)), 3))
 
 
 class PortfolioTest(unittest.TestCase):
@@ -206,7 +207,7 @@ class PortfolioTest(unittest.TestCase):
             {"id": 4, "documented": True, "stable_release": False, "stars": None},
             {"id": 5, "documented": True, "stable_release": True, "stars": None},
         ]
-        ranked = ac.featured_rank(p, rows)
+        ranked = ranking.featured_rank(p, rows)
         self.assertEqual([x["id"] for x in ranked], [1, 5])
         self.assertEqual(ranked[0]["score"], 8)
         self.assertEqual(ranked[1]["score"], 6)
@@ -221,20 +222,20 @@ class PortfolioTest(unittest.TestCase):
             {"id": 2, "documented": True, "stable_release": False, "marketplace": m, "stars": 0},
             {"id": 3, "documented": True, "stable_release": True, "marketplace": m, "stars": 0},
         ]
-        self.assertEqual([x["score"] for x in ac.featured_rank(p, rows)], [6, 6, 6])
+        self.assertEqual([x["score"] for x in ranking.featured_rank(p, rows)], [6, 6, 6])
 
     def test_adoption_uses_max_band_not_sum(self):
         p = self.policy()
         row = {"id": 1, "documented": True, "stable_release": True,
                "stars": 10, "marketplace": {"downloads": 1632}}
-        result = ac.featured_rank(p, [row])[0]
+        result = ranking.featured_rank(p, [row])[0]
         self.assertEqual(result["score"], 9)  # 2 documentation + 4 maturity + max(2, 3)
 
     def test_focus_only_breaks_ties(self):
         p = self.policy()
         rows = [{"id": i, "documented": True, "stable_release": True, "stars": 0}
                 for i in (1, 2)]
-        self.assertEqual([x["id"] for x in ac.featured_rank(p, rows, [1])], [2, 1])
+        self.assertEqual([x["id"] for x in ranking.featured_rank(p, rows, [1])], [2, 1])
 
 
 class FixAPI:
@@ -339,7 +340,7 @@ class ImpactTest(unittest.TestCase):
                     nodes[0]["closer"]["mergeCommit"]["oid"] = "invalid"
                 elif kind == "wrong_url":
                     nodes[0]["closer"]["url"] = "https://github.com/another/project/pull/30"
-                with patch.object(api, "issue_closure", return_value=data), self.assertRaises(fc.CollectionError):
+                with patch.object(api, "issue_closure", return_value=data), self.assertRaises(core.CollectionError):
                     ac.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg)
 
     def test_closed_not_planned_not_fix(self):
@@ -348,12 +349,12 @@ class ImpactTest(unittest.TestCase):
                                           NOW, self.cfg))
 
     def test_short_report_not_notable(self):
-        self.assertEqual(ac.evidence_score("Bug report", self.cfg), (0, []))
+        self.assertEqual(ranking.evidence_score("Bug report", self.cfg), (0, []))
 
     def test_evidence_signals_not_raw_body(self):
         body = ("Steps to reproduce. Expected result. Actual result. Root cause. "
                 "Measurement: 20 MiB. Environment: Linux. " * 4)
-        score, reasons = ac.evidence_score(body, self.cfg)
+        score, reasons = ranking.evidence_score(body, self.cfg)
         self.assertGreaterEqual(score, self.cfg["min_score"])
         self.assertIn("reproduction", reasons)
         self.assertIn("measurement", reasons)
@@ -370,13 +371,13 @@ class ImpactTest(unittest.TestCase):
             {"repo": "c/project", "url": "c/1", "kind": "report", "score": 6, "created": PAST},
             {"repo": "d/project", "url": "d/1", "kind": "report", "score": 1, "created": PAST},
         ]
-        self.assertEqual([r["url"] for r in ac.impact_rank(rows, self.cfg)],
+        self.assertEqual([r["url"] for r in ranking.impact_rank(rows, self.cfg)],
                          ["a/1", "b/1", "c/1"])
 
     def test_merged_pr_is_distinguished_from_report(self):
         rows = [{"repo": "a/project", "url": "a/1", "kind": "merged_pr",
                  "score": 0, "created": PAST, "outcome_at": PAST}]
-        self.assertEqual(ac.impact_rank(rows, self.cfg)[0]["kind"], "merged_pr")
+        self.assertEqual(ranking.impact_rank(rows, self.cfg)[0]["kind"], "merged_pr")
 
 
 if __name__ == "__main__":

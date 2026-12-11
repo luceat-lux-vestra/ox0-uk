@@ -1,5 +1,6 @@
 """Independent offline fixtures for public collection and ranking."""
 from copy import deepcopy
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -8,6 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import curation_core as core
+import github_source as gh
+import curation_rank as ranking
 import focus_curation as fc
 
 
@@ -15,7 +19,7 @@ NOW = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
 
 
 def fixture_policy():
-    p = fc.policy_load()
+    p = core.policy_load()
     p["owner"] = "example"
     p["projects"] = [
         {"id": 101, "name": "alpha", "family": 101, "role": "product", "focus": True},
@@ -36,7 +40,7 @@ def event(repo=101, number=1, days=0, kind="merged", family=None):
                        "https://github.com/example/" + name + "/" + route)
 
 
-class Scripted(fc.GitHub):
+class Scripted(gh.GitHub):
     def __init__(self, responses):
         p = fixture_policy()
         p["collection"]["page_size"] = 2
@@ -67,28 +71,28 @@ class PaginationTest(unittest.TestCase):
         self.assertEqual(Scripted([search_page(0)]).search("q"), [])
 
     def test_incomplete_search_fails(self):
-        with self.assertRaisesRegex(fc.CollectionError, "incomplete search"):
+        with self.assertRaisesRegex(core.CollectionError, "incomplete search"):
             Scripted([search_page(2, 1, incomplete=True)]).search("q")
 
     def test_search_cap_fails(self):
-        with self.assertRaisesRegex(fc.CollectionError, "supported bounds"):
+        with self.assertRaisesRegex(core.CollectionError, "supported bounds"):
             Scripted([search_page(1001, 1, 2)]).search("q")
 
     def test_missing_search_page_fails(self):
-        with self.assertRaisesRegex(fc.CollectionError, "incomplete search page"):
+        with self.assertRaisesRegex(core.CollectionError, "incomplete search page"):
             Scripted([search_page(3, 1, 2), search_page(3)]).search("q")
 
     def test_duplicate_search_result_fails(self):
-        with self.assertRaisesRegex(fc.CollectionError, "duplicate search result"):
+        with self.assertRaisesRegex(core.CollectionError, "duplicate search result"):
             Scripted([search_page(3, 1, 2), search_page(3, 2)]).search("q")
 
     def test_changing_total_fails(self):
-        with self.assertRaisesRegex(fc.CollectionError, "search total changed"):
+        with self.assertRaisesRegex(core.CollectionError, "search total changed"):
             Scripted([search_page(3, 1, 2), search_page(4, 3, 4)]).search("q")
 
     def test_search_rejects_malformed_members(self):
         for value in (None, [], "entry", 1, True):
-            with self.subTest(value=value), self.assertRaisesRegex(fc.CollectionError, "invalid search page"):
+            with self.subTest(value=value), self.assertRaisesRegex(core.CollectionError, "invalid search page"):
                 Scripted([{"total_count": 1, "incomplete_results": False,
                            "items": [value]}]).search("q")
 
@@ -99,25 +103,25 @@ class PaginationTest(unittest.TestCase):
 
     def test_malformed_list_entry_fails_at_transport_boundary(self):
         for value in (None, [], 1, "entry"):
-            with self.subTest(value=value), self.assertRaisesRegex(fc.CollectionError, "invalid list page"):
+            with self.subTest(value=value), self.assertRaisesRegex(core.CollectionError, "invalid list page"):
                 Scripted([[value]]).pages("/files")
 
     def test_incomplete_file_pages_fail(self):
-        with self.assertRaisesRegex(fc.CollectionError, "incomplete list"):
+        with self.assertRaisesRegex(core.CollectionError, "incomplete list"):
             Scripted([[{"id": 1}]]).pages("/files", expected=2)
 
     def test_unknown_list_end_fails_closed_at_cap(self):
-        with self.assertRaisesRegex(fc.CollectionError, "pagination cap"):
+        with self.assertRaisesRegex(core.CollectionError, "pagination cap"):
             Scripted([[{"id": 1}, {"id": 2}], [{"id": 3}, {"id": 4}]]).pages("/releases")
 
 
 class PolicyTest(unittest.TestCase):
     def test_actual_policy_valid(self):
-        self.assertEqual(fc.policy_load()["schema"], 1)
+        self.assertEqual(core.policy_load()["schema"], 1)
 
     def test_current_catalogue_admits_only_product_activity(self):
         # Re-admission of supporting evidence requires a deliberate policy review.
-        p = fc.policy_load()
+        p = core.policy_load()
         self.assertTrue(all(row["role"] == "product" for row in p["projects"] if row["focus"]))
 
     def test_previous_cli_requires_exact_integer_schema(self):
@@ -137,7 +141,7 @@ class PolicyTest(unittest.TestCase):
                 previous.write_text(json.dumps(prior), encoding="utf-8")
                 with self.subTest(prior=prior), patch("sys.argv", argv), \
                      patch.object(fc, "policy_load", return_value=p), \
-                     patch.object(fc, "collect", side_effect=fc.CollectionError("collection reached")), \
+                     patch.object(fc, "collect", side_effect=core.CollectionError("collection reached")), \
                      self.assertRaisesRegex(SystemExit, "collection reached"):
                     fc.main()
 
@@ -147,8 +151,8 @@ class PolicyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "policy.json"
             path.write_text(json.dumps(p), encoding="utf-8")
-            with self.assertRaisesRegex(fc.CollectionError, "duplicate project"):
-                fc.policy_load(path)
+            with self.assertRaisesRegex(core.CollectionError, "duplicate project"):
+                core.policy_load(path)
 
     def test_product_path(self):
         p = fixture_policy()
@@ -219,11 +223,11 @@ class CollectorFixture:
     def search(self, query):
         self.calls.append(query)
         if self.failure:
-            raise fc.CollectionError("incomplete search response")
+            raise core.CollectionError("incomplete search response")
         if self.empty or (("is:open" in query) != self.open_only):
             return []
-        return [{"id": 123, "number": 7, "repository_url": fc.API + "/repos/example/alpha",
-                 "pull_request": {"url": fc.API + "/repos/example/alpha/pulls/7"}}]
+        return [{"id": 123, "number": 7, "repository_url": gh.API + "/repos/example/alpha",
+                 "pull_request": {"url": gh.API + "/repos/example/alpha/pulls/7"}}]
 
     def pages(self, path, *, expected=None):
         self.calls.append(path)
@@ -255,7 +259,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(coverage["101"]["releases"], 1)
         self.assertEqual(self.api.meta_count, 2)
         self.assertNotIn("paused", str(self.api.calls))
-        snapshot = json.dumps([fc.asdict(e) for e in events])
+        snapshot = json.dumps([asdict(e) for e in events])
         self.assertNotIn("RAW BODY", snapshot)
         self.assertNotIn("RAW PATCH", snapshot)
         self.assertNotIn("feat:", snapshot)
@@ -282,7 +286,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(self.api.calls.count("/repos/example/alpha/releases"), 1)
         self.assertEqual(self.api.meta_count, 5)
         self.api.private = True
-        with self.assertRaises(fc.VisibilityError):
+        with self.assertRaises(core.VisibilityError):
             ac.collect_featured(self.api, self.p, NOW, releases=evidence)
         self.assertEqual(self.api.calls.count("/repos/example/alpha/releases"), 1)
         self.api.private = False
@@ -295,7 +299,7 @@ class CollectorTest(unittest.TestCase):
         valid = {"id": 22, "draft": False, "prerelease": False,
                  "published_at": NOW.isoformat(), "tag_name": "v1"}
         with patch.object(self.api, "pages", side_effect=[[valid, valid], [valid]]) as pages:
-            with self.assertRaisesRegex(fc.CollectionError, "duplicate release"):
+            with self.assertRaisesRegex(core.CollectionError, "duplicate release"):
                 evidence.get(101, "example/alpha")
             rows = evidence.get(101, "example/alpha")
             self.assertEqual(rows[0].identity, 22)
@@ -308,13 +312,13 @@ class CollectorTest(unittest.TestCase):
 
     def test_private_repo_rejected_before_activity_requests(self):
         self.api.private = True
-        with self.assertRaises(fc.VisibilityError):
+        with self.assertRaises(core.VisibilityError):
             fc.collect(self.api, self.p, NOW)
         self.assertEqual(self.api.calls, ["/repos/example/alpha"])
 
     def test_visibility_revocation_discards_collection(self):
         self.api.revoke = True
-        with self.assertRaises(fc.VisibilityError):
+        with self.assertRaises(core.VisibilityError):
             fc.collect(self.api, self.p, NOW)
 
     def test_archived_excluded(self):
@@ -326,7 +330,7 @@ class CollectorTest(unittest.TestCase):
 
     def test_wrong_pr_author_rejected(self):
         self.api.wrong_pr = True
-        with self.assertRaisesRegex(fc.CollectionError, "PR identity mismatch"):
+        with self.assertRaisesRegex(core.CollectionError, "PR identity mismatch"):
             fc.collect(self.api, self.p, NOW)
 
     def test_open_pr_and_draft_exclusion(self):
@@ -341,7 +345,7 @@ class CollectorTest(unittest.TestCase):
         self.api.empty = True
         self.assertEqual(fc.collect(self.api, self.p, NOW)[1], [])
         self.api.failure = True
-        with self.assertRaises(fc.CollectionError):
+        with self.assertRaises(core.CollectionError):
             fc.collect(self.api, self.p, NOW)
 
 
@@ -351,7 +355,7 @@ class RankingTest(unittest.TestCase):
         self.eligible = {101, 102, 103}
 
     def rank(self, events):
-        return fc.rank(self.p, self.eligible, events, NOW)
+        return ranking.focus_rank(self.p, self.eligible, events, NOW)
 
     def test_independent_score_oracle_and_decay(self):
         current = self.rank([event()])[0]["score"]
@@ -382,18 +386,18 @@ class RankingTest(unittest.TestCase):
     def test_duplicates_deduplicated_conflicts_rejected(self):
         a = event()
         self.assertEqual(self.rank([a, a]), self.rank([a]))
-        with self.assertRaisesRegex(fc.CollectionError, "conflicting activity"):
+        with self.assertRaisesRegex(core.CollectionError, "conflicting activity"):
             self.rank([a, event(kind="open")])
 
     def test_old_and_future_not_eligible(self):
         self.assertEqual(self.rank([event(days=15), event(number=2, days=-1)]), [])
 
     def test_invalid_eligible_family_rejected(self):
-        with self.assertRaisesRegex(fc.CollectionError, "invalid eligible family"):
-            fc.rank(self.p, {105}, [], NOW)
+        with self.assertRaisesRegex(core.CollectionError, "invalid eligible family"):
+            ranking.focus_rank(self.p, {105}, [], NOW)
 
     def test_ineligible_project_never_ranked(self):
-        with self.assertRaisesRegex(fc.CollectionError, "invalid activity evidence"):
+        with self.assertRaisesRegex(core.CollectionError, "invalid activity evidence"):
             self.rank([event(105)])
 
     def test_ties_and_input_order(self):
@@ -405,24 +409,24 @@ class RankingTest(unittest.TestCase):
         ranked = [{"family": 103, "score": 9}, {"family": 101, "score": 8},
                   {"family": 102, "score": 5}]
         previous = {"selected": [101, 102], "challenge": None, "date": "2026-12-09"}
-        first = fc.select(self.p, ranked, NOW, previous)
+        first = ranking.focus_select(self.p, ranked, NOW, previous)
         self.assertEqual(first["selected"], [101, 102])
         self.assertEqual(first["challenge"]["count"], 1)
-        self.assertEqual(fc.select(self.p, ranked, NOW, first), first)
-        later = fc.select(self.p, ranked, NOW + timedelta(days=1), first)
+        self.assertEqual(ranking.focus_select(self.p, ranked, NOW, first), first)
+        later = ranking.focus_select(self.p, ranked, NOW + timedelta(days=1), first)
         self.assertEqual(later["selected"], [103, 101])
         self.assertIsNone(later["challenge"])
 
     def test_ineligible_incumbent_replaced_immediately(self):
         ranked = [{"family": 103, "score": 2}, {"family": 102, "score": 1}]
         old = {"selected": [101, 102], "challenge": None, "date": "2026-12-09"}
-        self.assertEqual(fc.select(self.p, ranked, NOW, old)["selected"], [103, 102])
+        self.assertEqual(ranking.focus_select(self.p, ranked, NOW, old)["selected"], [103, 102])
 
     def test_margin_prevents_churn(self):
         ranked = [{"family": 101, "score": 9}, {"family": 103, "score": 5.5},
                   {"family": 102, "score": 5}]
         old = {"selected": [101, 102], "challenge": None, "date": "2026-12-09"}
-        result = fc.select(self.p, ranked, NOW, old)
+        result = ranking.focus_select(self.p, ranked, NOW, old)
         self.assertEqual(result["selected"], [101, 102])
         self.assertIsNone(result["challenge"])
 
