@@ -46,10 +46,10 @@ def plain(value, p, *, section="publications"):
     return value
 
 
-def display_title(value, source):
-    # Quartz publishes slugs as RSS titles. Preserve words, without inventing
-    # translations or expanding acronyms; other titles are unchanged.
-    if source in {"Knowledge", "Research"} and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", value):
+def display_title(value, host):
+    # Source behavior follows the configured origin, not its display name.
+    # Quartz publishes slugs as RSS titles. Preserve words without invention.
+    if host in {"ek.ox0.uk", "r2a.ox0.uk"} and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", value):
         words = value.replace("-", " ")
         return words[0].upper() + words[1:]
     return value
@@ -89,7 +89,8 @@ def featured_cards(p, rows):
 
 
 def latest_cards(p, rows):
-    return [{"source": row["source"], "title": display_title(row["title"], row["source"]),
+    sources = {source["name"]: source["host"] for source in p["advanced"]["publications"]["sources"]}
+    return [{"source": row["source"], "title": display_title(row["title"], sources[row["source"]]),
              "url": row["url"], "language": row["language"],
              "published": row["published"], "date_source": row["date_source"],
              "url_evidence": row["url_evidence"]} for row in rows]
@@ -273,6 +274,7 @@ def validate_section(p, section, rows, stamp, selection):
             fc.need(source and row["source"] not in used and ac.public_url(row["url"], source["host"]),
                     "invalid publication source")
             used.add(row["source"])
+            plain(row["source"], p)
             plain(row["title"], p)
             fc.need(isinstance(row["language"], str) and
                     re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]+)*", row["language"]) and
@@ -394,13 +396,14 @@ def render(p, snapshot, now, template):
             f'<a class="project-card" href="{e(row["url"])}"><h3>{e(row["name"])} '
             f'<small aria-hidden="true">↗</small></h3><p>{e(row["description"])}</p>'
             f'<div class="tags">{tags}</div></a>')
+    sources = {source["name"]: source["host"] for source in p["advanced"]["publications"]["sources"]}
     for row in sections["latest"]:
         details = []
         if row["language"].lower().split("-")[0] == "ko":
             details.append("Article in Korean")
         if row["published"]:
             details.append(fc.utc(row["published"]).date().isoformat())
-        icon = {"Knowledge": "▱", "Research": "△", "Writing": "✎"}[row["source"]]
+        icon = {"ek.ox0.uk": "▱", "r2a.ox0.uk": "△", "blog.ox0.uk": "✎"}.get(sources[row["source"]], "•")
         blocks["latest"].append(
             f'<a class="update-item" href="{e(row["url"])}"><span class="update-icon" aria-hidden="true">{icon}</span>'
             f'<span><small>{e(row["source"])}</small><strong>{e(row["title"])}</strong>'
