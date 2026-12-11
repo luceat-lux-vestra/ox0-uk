@@ -134,6 +134,47 @@ class PublicationTest(unittest.TestCase):
                 self.assertEqual(pub.revalidate_prior(self.p, API(), None, state, NOW), expected)
                 self.assertEqual(live.call_count, len(matches))
 
+    def test_retention_rechecks_focus_and_featured_after_other_collectors(self):
+        sections = self.s["sections"]
+        focus_id = self.s["selection"]["selected"][0]
+        featured_id = next(i for i, row in cp.catalogue(self.p).items()
+                           if i != focus_id and row["featured"])
+        sections["featured"] = [{**cp.project_card(self.p, featured_id, "featured"), "channels": []}]
+        # Both selections are deliberately disjoint. The previous bug let a
+        # Focus-only archived repository survive a matching Featured result.
+        sections["notable"] = []
+        self.s["content_sha256"] = cp.digest(sections)
+        self.fresh(False)
+        state = pub.load_state(self.p, self.state, NOW)
+        old = self.state.read_bytes()
+        for index, revoked in enumerate((None, focus_id, featured_id)):
+            with self.subTest(revoked=revoked):
+                phase = []
+                def metadata(api, p, row):
+                    phase.append(("metadata", row["id"]))
+                    return (not ("latest" in phase and row["id"] == revoked), "main")
+                def latest(*args):
+                    phase.append("latest")
+                    return [], {}
+                def featured(*args):
+                    phase.append("featured")
+                    return []
+                with patch.object(pub, "live_matches", return_value=True) as live, \
+                     patch.object(fc, "metadata", side_effect=metadata), \
+                     patch.object(ac, "collect_featured", side_effect=featured), \
+                     patch.object(cp, "featured_cards", return_value=sections["featured"]), \
+                     patch.object(ac, "collect_latest", side_effect=latest), \
+                     patch.object(cp, "latest_cards", return_value=sections["latest"]):
+                    self.assertEqual(pub.revalidate_prior(self.p, None, None, state, NOW), revoked is None)
+                    self.assertEqual(live.call_count, 2 if revoked is None else 1)
+                    self.assertIn(("metadata", focus_id), phase[:phase.index("featured")])
+                    self.assertIn(("metadata", featured_id), phase[:phase.index("featured")])
+                    phase.clear()
+                    with patch.object(cp, "build", side_effect=fc.CollectionError("temporary")):
+                        result = pub.refresh(self.p, None, None, NOW, self.root / ("retry-" + str(index)), self.state)
+                    self.assertEqual(result["mode"], "retained" if revoked is None else "safe_shell")
+                    self.assertEqual(self.state.read_bytes(), old)
+
     def test_retention_reapplies_merged_pr_recency(self):
         # Valid snapshot just inside the contribution-age boundary, independent
         # of the much shorter snapshot retention window.
