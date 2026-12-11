@@ -66,6 +66,39 @@ class IsolationTest(unittest.TestCase):
         self.assertNotIn("Rust &amp; reliability", html)
         self.assertIsNone(cp.previous_selection(self.p, s, NOW))
 
+    def test_malformed_utf8_source_uses_real_adapter_and_isolated_boundary(self):
+        cfg = self.p["advanced"]["publications"]
+        source = cfg["sources"][0]
+        class Client:
+            def get(self, *args):
+                return b"\xff"
+        client = Client()
+        row = {"url": "https://ek.ox0.uk/test"}
+        for parser in (
+            lambda: ac.parse_feed(b"\xff", source, cfg, NOW),
+            lambda: ac.parse_sitemap(b"\xff", source["host"], cfg),
+            lambda: ac.verify_publication(client, row, source, cfg, NOW),
+        ):
+            with self.subTest(parser=parser):
+                self.latest.side_effect = lambda *args: parser()
+                s = self.collect()
+                self.assertEqual(s["unavailable"], ["latest"])
+                self.assertEqual(s["sections"]["focus"], self.cards["focus"])
+                self.assertEqual(s["sections"]["featured"], self.cards["featured"])
+                self.assertEqual(s["sections"]["notable"], self.cards["notable"])
+                with self.assertRaisesRegex(fc.CollectionError, "invalid public source encoding"):
+                    cp.collect(self.p, None, None, NOW)
+
+    def test_real_repository_identity_failure_suppresses_both_project_sections(self):
+        class API:
+            def get(self, path):
+                return {"id": 123, "full_name": "example/product"}
+        self.featured.side_effect = lambda *args: ac.repo_meta(API(), "example/product", 456)
+        s = self.collect()
+        self.assertEqual(s["unavailable"], ["focus", "featured"])
+        self.assertEqual(s["sections"]["latest"], self.cards["latest"])
+        self.meta.assert_not_called()
+
     def test_shared_project_visibility_failure_suppresses_both_project_sections(self):
         self.featured.side_effect = fc.VisibilityError("revoked")
         s = self.collect()
