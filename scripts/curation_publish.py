@@ -173,11 +173,15 @@ def validate_public(public):
 
 def refresh(p, api, client, now, target, state_path):
     settings(p)
-    fc.need(not target.exists() and not target.is_symlink(), "refresh destination already exists")
+    cp.require_new_destination(target)
     state = load_state(p, state_path, now)
     try:
         snapshot = cp.build(p, api, client, now, target, state["snapshot"] if state else None,
                             isolate=True)
+    except cp.PreviewCommitError:
+        # A local destination conflict is not an external source outage.
+        # Never attempt a fallback publication into the occupied destination.
+        raise
     except (fc.CollectionError, OSError, ET.ParseError, SystemExit) + fc.DATA_ERRORS as exc:
         print("CURATION_REFRESH_ERROR=" + type(exc).__name__)
         retained = False
@@ -188,8 +192,9 @@ def refresh(p, api, client, now, target, state_path):
                 retained = False
         if retained:
             return {"mode": "retained", "deploy": False, "fresh": False, "files": state["files"]}
-        safe_shell(p, now, target / "public")
-        validate_public(target / "public")
+        with cp.staged_directory(target) as tmp:
+            safe_shell(p, now, tmp / "public")
+            validate_public(tmp / "public")
         files = manifest(target / "public")
         return {"mode": "safe_shell", "deploy": not live_matches(p, files),
                 "fresh": False, "files": files}
