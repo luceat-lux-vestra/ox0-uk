@@ -60,7 +60,7 @@ class IsolationTest(unittest.TestCase):
         self.latest.side_effect = ET.ParseError("invalid feed")
         s = self.collect()
         self.assertEqual(s["unavailable"], ["latest"])
-        html = cp.render(self.p, s, NOW, cp.TEMPLATE.read_text())
+        html = cp.render(self.p, s, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
         self.assertEqual(html.count("Automatic updates are temporarily unavailable."), 1)
         self.assertIn("Verified upstream fix", html)
         self.assertNotIn("Rust &amp; reliability", html)
@@ -111,6 +111,34 @@ class IsolationTest(unittest.TestCase):
         self.meta.side_effect = fc.CollectionError("unknown identity")
         s = self.collect()
         self.assertEqual(s["unavailable"], ["focus", "featured"])
+
+    def test_final_project_gate_runs_on_success_in_both_modes(self):
+        self.meta.side_effect = fc.CollectionError("metadata unavailable")
+        s = self.collect()
+        self.assertEqual(s["unavailable"], ["focus", "featured"])
+        self.assertEqual(s["sections"]["notable"], self.cards["notable"])
+        with self.assertRaises(fc.VisibilityError):
+            cp.collect(self.p, None, None, NOW)
+        self.meta.side_effect = None
+        self.meta.return_value = (False, "main")
+        self.assertEqual(self.collect()["unavailable"], ["focus", "featured"])
+        with self.assertRaises(fc.VisibilityError):
+            cp.collect(self.p, None, None, NOW)
+        self.meta.return_value = (True, "main")
+        self.assertEqual(cp.collect(self.p, None, None, NOW)[0]["sections"], self.cards)
+
+    def test_real_malformed_blog_response_only_disables_latest(self):
+        import blog_locale as bl
+        from test_blog_locale import ManifestAPI
+        api = ManifestAPI()
+        original = api.get
+        def get(path, **query):
+            return [] if path.endswith("/article.json") else original(path, **query)
+        api.get = get
+        source = self.p["advanced"]["publications"]["sources"][2]
+        self.latest.side_effect = lambda *args: bl.collect_locales(
+            api, self.p, source, lambda *args: {"fork": False, "archived": False, "default_branch": "main"})
+        self.assertEqual(self.collect()["unavailable"], ["latest"])
 
     def test_total_failure_retains_original_exception_boundary(self):
         for method in (self.focus, self.featured, self.latest, self.notable):
