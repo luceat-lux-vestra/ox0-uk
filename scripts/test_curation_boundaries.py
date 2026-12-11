@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -22,6 +23,31 @@ import test_curation_remediation as fixtures
 class BoundaryTest(unittest.TestCase):
     def setUp(self):
         self.p = ac.load()
+
+    def test_linear_container_prefix_scan(self):
+        # Long non-matching input formerly triggered quadratic backtracking.
+        # Avoid brittle wall-clock assertions: exercise the large real input
+        # and many prefixes; the scanner advances monotonically by construction.
+        whitespace = " " * 65536
+        for line in (whitespace + "x", "> " * 32768 + "x",
+                     "- " * 32768 + "ordinary text"):
+            self.assertFalse(ac.container_fence(line))
+        for line in (whitespace + "~~~", "> " * 32768 + "```", "- " * 32768 + "~~~"):
+            self.assertTrue(ac.container_fence(line))
+        self.assertEqual(ac.closing_prose(whitespace + "x\nFixes #12").splitlines()[-1],
+                         "Fixes #12")
+
+    def test_github_decoder_normalizes_nested_json(self):
+        api = fc.GitHub(self.p)
+        depth = sys.getrecursionlimit() + 100
+        raw = b"[" * depth + b"0" + b"]" * depth
+        response = BytesIO(raw)
+        response.headers = Message()
+        response.headers["Content-Length"] = str(len(raw))
+        with patch.object(api.opener, "open", return_value=response), \
+             self.assertRaisesRegex(fc.CollectionError, "invalid GitHub JSON"):
+            api.get("/test")
+        self.assertEqual(fc.decode_json(b'{"valid":[1,2]}', "fixture"), {"valid": [1, 2]})
 
     def test_utc_overflow_is_collection_error(self):
         for value in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
