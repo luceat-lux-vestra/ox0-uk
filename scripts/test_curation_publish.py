@@ -24,9 +24,10 @@ class PublicationTest(unittest.TestCase):
         self.target = self.root / "output"
         self.state = self.root / "state" / "state.json"
 
-    def build(self, p, api, client, now, target, previous, *, isolate=False):
+    def build(self, p, api, client, now, target, previous, *, isolate=False, before_commit=None):
         with patch.object(cp, "collect", return_value=(self.s, {})):
-            return self.real_build(p, api, client, now, target, previous, isolate=isolate)
+            return self.real_build(p, api, client, now, target, previous, isolate=isolate,
+                                   before_commit=before_commit)
 
     def fresh(self, matches):
         self.real_build = cp.build
@@ -101,6 +102,32 @@ class PublicationTest(unittest.TestCase):
                 self.assertEqual(list(target.iterdir()), [])
                 self.assertEqual(list(self.root.glob(".curation-*")), [])
                 self.assertFalse(self.state.exists())
+
+    def test_local_staging_failure_never_publishes_safe_shell(self):
+        with patch.object(cp, "collect", return_value=(self.s, {})), \
+             patch.object(cp.tempfile, "mkdtemp", side_effect=OSError("disk unavailable")), \
+             patch.object(pub, "safe_shell") as shell, patch.object(pub, "live_matches") as live, \
+             self.assertRaises(cp.PreviewCommitError):
+            pub.refresh(self.p, None, None, NOW, self.target, self.state)
+        shell.assert_not_called()
+        live.assert_not_called()
+        self.assertFalse(self.target.exists())
+        self.assertFalse(self.state.exists())
+
+    def test_oversize_state_fails_before_output_commit_and_can_retry(self):
+        original = self.p["publication"]["max_state_bytes"]
+        self.p["publication"]["max_state_bytes"] = 1
+        self.s = fixture(self.p)
+        with patch.object(pub, "safe_shell") as shell, self.assertRaisesRegex(
+                cp.PreviewCommitError, "state size exceeded"):
+            self.fresh(False)
+        shell.assert_not_called()
+        self.assertFalse(self.target.exists())
+        self.assertFalse(self.state.exists())
+        self.assertEqual(list(self.root.glob(".curation-*")), [])
+        self.p["publication"]["max_state_bytes"] = original
+        self.s = fixture(self.p)
+        self.assertTrue(self.fresh(False)["fresh"])
 
     def test_visibility_failure_cannot_retain(self):
         self.fresh(False)
