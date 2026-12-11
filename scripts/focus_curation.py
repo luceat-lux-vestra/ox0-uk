@@ -399,7 +399,8 @@ def collect(api, policy, as_of):
     states = {identity: metadata(api, policy, row) for identity, row in rows.items()}
     eligible = {identity for identity, row in rows.items()
                 if row["role"] == "product" and states[identity][0]}
-    events, coverage = [], {}
+    events, coverage = [], {str(identity): {"eligible": state[0], "default_branch": state[1]}
+                            for identity, state in states.items()}
     for identity, row in sorted(rows.items()):
         if not states[identity][0] or row["family"] not in eligible:
             continue
@@ -468,7 +469,7 @@ def collect(api, policy, as_of):
                                            at.isoformat(), "https://github.com/" + repo +
                                            "/releases/tag/" + quote(tag, safe="")))
                     counts["releases"] += 1
-        coverage[str(identity)] = counts
+        coverage[str(identity)].update(counts)
     for identity, row in rows.items():
         if metadata(api, policy, row) != states[identity]:
             raise VisibilityError("repository eligibility changed during collection")
@@ -572,7 +573,8 @@ def main():
         now = utc(args.as_of) if args.as_of else datetime.now(timezone.utc)
         previous = decode_json(args.previous.read_text(encoding="utf-8"), "previous selection") if args.previous else None
         if isinstance(previous, dict) and "selection" in previous:
-            need(previous.get("schema") == p["schema"], "prior snapshot schema mismatch")
+            need(type(previous.get("schema")) is int and previous["schema"] == p["schema"],
+                 "prior snapshot schema mismatch")
             previous = previous["selection"]
         eligible, events, coverage = collect(GitHub(p, os.getenv("GITHUB_TOKEN")), p, now)
         ranked = rank(p, eligible, events, now)
