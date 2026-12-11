@@ -1,0 +1,122 @@
+"""Offline section isolation, trust boundary, and degraded publication tests."""
+from contextlib import ExitStack
+from copy import deepcopy
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+import advanced_curation as ac
+import curation_preview as cp
+import curation_publish as pub
+import focus_curation as fc
+from test_curation_preview import fixture, NOW
+
+
+class IsolationTest(unittest.TestCase):
+    def setUp(self):
+        self.p = ac.load()
+        self.s = fixture(self.p)
+        self.cards = self.s["sections"]
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        def mock(module, name, **kwargs):
+            return self.stack.enter_context(patch.object(module, name, **kwargs))
+        self.focus = mock(fc, "collect", return_value=(set(), [], {}))
+        mock(fc, "rank", return_value=[])
+        mock(fc, "select", return_value=self.s["selection"])
+        mock(cp, "focus_cards", return_value=self.cards["focus"])
+        self.featured = mock(ac, "collect_featured", return_value=[])
+        mock(cp, "featured_cards", return_value=self.cards["featured"])
+        self.latest = mock(ac, "collect_latest", return_value=([], {}))
+        mock(cp, "latest_cards", return_value=self.cards["latest"])
+        self.notable = mock(ac, "collect_impact", return_value=([], {}))
+        mock(cp, "notable_cards", return_value=self.cards["notable"])
+        self.meta = mock(fc, "metadata", return_value=(True, "main"))
+
+    def collect(self):
+        return cp.collect(self.p, None, None, NOW, isolate=True)[0]
+
+    def test_marketplace_failure_preserves_focus_and_other_sections(self):
+        self.featured.side_effect = fc.CollectionError("Marketplace down")
+        s = self.collect()
+        self.assertEqual(s["unavailable"], ["featured"])
+        self.assertEqual(s["sections"]["focus"], self.cards["focus"])
+        self.assertEqual(s["sections"]["notable"], self.cards["notable"])
+        self.meta.assert_called()
+        self.assertEqual(s["sections"]["featured"], [])
+
+    def test_focus_failure_removes_tie_breaker_and_challenge(self):
+        self.focus.side_effect = fc.CollectionError("search unavailable")
+        s = self.collect()
+        self.assertEqual(s["unavailable"], ["focus"])
+        self.assertEqual(s["selection"]["selected"], [])
+        self.assertIsNone(s["selection"]["challenge"])
+        self.assertEqual(self.featured.call_args.args[3], [])
+        self.assertEqual(s["sections"]["featured"], self.cards["featured"])
+
+    def test_rss_parse_failure_does_not_hide_projects_or_upstream(self):
+        self.latest.side_effect = ET.ParseError("invalid feed")
+        s = self.collect()
+        self.assertEqual(s["unavailable"], ["latest"])
+        html = cp.render(self.p, s, NOW, cp.TEMPLATE.read_text())
+        self.assertEqual(html.count("Automatic updates are temporarily unavailable."), 1)
+        self.assertIn("Verified upstream fix", html)
+        self.assertNotIn("Rust &amp; reliability", html)
+        self.assertIsNone(cp.previous_selection(self.p, s, NOW))
+
+    def test_shared_project_visibility_failure_suppresses_both_project_sections(self):
+        self.featured.side_effect = fc.VisibilityError("revoked")
+        s = self.collect()
+        self.assertEqual(s["unavailable"], ["focus", "featured"])
+        self.assertEqual(s["selection"]["selected"], [])
+        self.assertEqual(s["sections"]["latest"], self.cards["latest"])
+
+    def test_ambiguous_failure_requires_fresh_selected_project_metadata(self):
+        self.featured.side_effect = fc.CollectionError("unavailable")
+        self.meta.side_effect = fc.CollectionError("unknown identity")
+        s = self.collect()
+        self.assertEqual(s["unavailable"], ["focus", "featured"])
+
+    def test_total_failure_retains_original_exception_boundary(self):
+        for method in (self.focus, self.featured, self.latest, self.notable):
+            method.side_effect = fc.CollectionError("unavailable")
+        with self.assertRaises(fc.CollectionError):
+            self.collect()
+        self.featured.side_effect = fc.VisibilityError("revoked")
+        with self.assertRaises(fc.VisibilityError):
+            self.collect()
+
+    def test_strict_preview_does_not_allow_degraded_collection(self):
+        self.latest.side_effect = fc.CollectionError("unavailable")
+        with self.assertRaises(fc.CollectionError):
+            cp.collect(self.p, None, None, NOW)
+
+    def test_unavailable_section_cannot_contain_cards_even_with_new_digest(self):
+        self.latest.side_effect = fc.CollectionError("unavailable")
+        s = self.collect()
+        bad = deepcopy(s)
+        bad["sections"]["latest"] = self.cards["latest"]
+        bad["content_sha256"] = cp.content_digest(bad["sections"], bad["unavailable"])
+        with self.assertRaises(fc.CollectionError):
+            cp.validate_snapshot(self.p, bad, NOW)
+
+    def test_degraded_publication_preserves_cache_and_verifies_changed_bytes(self):
+        self.latest.side_effect = fc.CollectionError("unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state.json"
+            state.write_text("previous observation")
+            for matches in (False, True):
+                with patch.object(pub, "live_matches", return_value=matches):
+                    result = pub.refresh(self.p, None, None, NOW, root / str(matches), state)
+                self.assertEqual(result["mode"], "degraded")
+                self.assertEqual(result["deploy"], not matches)
+                self.assertFalse(result["fresh"])
+                self.assertEqual(state.read_text(), "previous observation")
+                self.assertEqual(set(result["files"]), {"index.html", "styles.css", "robots.txt", "sitemap.xml"})
+
+
+if __name__ == "__main__":
+    unittest.main()
