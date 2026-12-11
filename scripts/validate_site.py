@@ -2,6 +2,7 @@
 import argparse
 from html.parser import HTMLParser
 from pathlib import Path
+import re
 import shutil
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
@@ -15,6 +16,9 @@ REQUIRED_LINKS = {
     "https://github.com/luceat-lux-vestra",
 }
 FORBIDDEN = ("npm.ox0.uk", "stats.ox0.uk", "syncthing.ox0.uk")
+# Explicit output contract, independent of the runtime Unicode database.
+# Surrogates are not UTF-8 encodable Unicode scalar values.
+DISALLOWED_PUBLIC_CHARACTERS = re.compile(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f\ud800-\udfff]")
 
 
 def require(condition, message):
@@ -24,6 +28,10 @@ def require(condition, message):
 
 def public_text_allowed(value):
     return not any(host in value.casefold() for host in FORBIDDEN)
+
+
+def public_characters_allowed(value):
+    return DISALLOWED_PUBLIC_CHARACTERS.search(value) is None
 
 
 def check_public_text(value, context):
@@ -85,8 +93,10 @@ def validate(root=None):
                 f"missing, empty or symlinked public file: {name}")
         check_public_text(path.read_text(encoding="utf-8"), name)
 
+    html = (root / "index.html").read_text(encoding="utf-8")
+    require(public_characters_allowed(html), "invalid public HTML characters")
     site = Site()
-    site.feed((root / "index.html").read_text(encoding="utf-8"))
+    site.feed(html)
     site.close()
     check_public_text("".join(site.text), "HTML text")
     require(site.canonicals == [CANONICAL], "canonical mismatch")
