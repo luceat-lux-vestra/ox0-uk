@@ -273,6 +273,24 @@ class ImpactTest(unittest.TestCase):
         self.assertIsNotNone(ac.verified_fix(FixAPI("~~~\nexample\n~~~\nFixes #12"),
                                              "upstream/product", self.issue, NOW, self.cfg))
 
+    def test_markdown_line_endings_and_fence_suffixes(self):
+        for separator in ("\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            body = "Related to #12\n\n~~~python" + separator + "~~~\nFixes #12\n~~~"
+            with self.subTest(separator=separator):
+                self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product",
+                                                  self.issue, NOW, self.cfg))
+        for suffix in ("\u00a0", "\u2003", "\u202f", "\v", "\f"):
+            body = "~~~\n~~~" + suffix + "\nFixes #12\n~~~"
+            with self.subTest(suffix=suffix):
+                self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product",
+                                                  self.issue, NOW, self.cfg))
+        for newline in ("\n", "\r\n", "\r"):
+            for suffix in ("", " ", "\t", " \t"):
+                body = newline.join(("~~~", "example", "~~~" + suffix, "Fixes #12"))
+                with self.subTest(newline=newline, suffix=suffix):
+                    self.assertIsNotNone(ac.verified_fix(FixAPI(body), "upstream/product",
+                                                         self.issue, NOW, self.cfg))
+
     def test_multiline_code_spans_do_not_prove_fix(self):
         for body in ("Related to #12\n\n\x60example\nFixes #12\n\x60",
                      "example \x60\x60code\nFixes #12\n\x60\x60",
