@@ -99,7 +99,7 @@ def positive(value):
 
 def policy_load(path=POLICY):
     p = json.loads(Path(path).read_text(encoding="utf-8"))
-    need(p["schema"] == 1 and SLUG.fullmatch(p["owner"]) and
+    need(type(p["schema"]) is int and p["schema"] == 1 and SLUG.fullmatch(p["owner"]) and
          p["owner"] not in {".", ".."}, "unsupported policy")
     f, c = p["focus"], p["collection"]
     for key in ("slots", "lookback_days", "half_life_days", "recent_days",
@@ -213,7 +213,8 @@ class GitHub:
         rows = []
         for page in range(1, cap + 1):
             items = self.get(path, per_page=size, page=page)
-            need(isinstance(items, list) and len(items) <= size, "invalid list page")
+            need(isinstance(items, list) and len(items) <= size and
+                 all(isinstance(item, dict) for item in items), "invalid list page")
             rows.extend(items)
             if expected is not None:
                 need(len(rows) <= expected, "list total changed")
