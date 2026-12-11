@@ -194,6 +194,25 @@ class IsolationTest(unittest.TestCase):
         with self.assertRaisesRegex(fc.CollectionError, "operations host in public card URL"):
             cp.collect(self.p, None, None, NOW)
 
+    def test_disallowed_output_characters_are_isolated_before_render(self):
+        for section, row in (("latest", self.cards["latest"][0]),
+                             ("notable", self.cards["notable"][0])):
+            original = row["title"]
+            for suffix in ("\u3130", "\u1100", "\ud800"):
+                with self.subTest(section=section, suffix=repr(suffix)):
+                    row["title"] = original + suffix
+                    result = self.collect()
+                    self.assertEqual(result["unavailable"], [section])
+                    for other in cp.SECTIONS:
+                        self.assertEqual(result["sections"][other],
+                                         [] if other == section else self.cards[other])
+                    html = cp.render(self.p, result, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
+                    self.assertEqual(html.count("Automatic updates are temporarily unavailable."), 1)
+                    html.encode("utf-8")
+                    with self.assertRaisesRegex(fc.CollectionError, "invalid public display text"):
+                        cp.collect(self.p, None, None, NOW)
+            row["title"] = original
+
     def test_invalid_focus_projection_clears_tie_breaker_before_featured(self):
         self.cards["focus"][0]["completed"] = 0
         result = self.collect()
