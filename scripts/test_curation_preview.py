@@ -51,7 +51,12 @@ class SnapshotTest(unittest.TestCase):
         self.template = cp.TEMPLATE.read_text(encoding="utf-8")
 
     def test_deterministic_render_and_escaped_text(self):
-        first = cp.render(self.p, self.s, NOW, self.template)
+        # Exercise actual collector -> public projection -> renderer, not just
+        # the already-projected fixture.
+        row = deepcopy(self.s["sections"]["notable"][0])
+        row["fix"] = {"fix_url": row.pop("fix_url"), "merged": row["outcome_at"]}
+        self.s["sections"]["notable"] = cp.notable_cards([row])
+        first = cp.render(self.p, rehash(self.s), NOW, self.template)
         self.assertEqual(first, cp.render(self.p, self.s, NOW + timedelta(minutes=1), self.template))
         self.assertIn("Rust &amp; reliability", first)
         self.assertIn("Article in Korean", first)
@@ -79,8 +84,8 @@ class SnapshotTest(unittest.TestCase):
         html = cp.render(self.p, rehash(self.s), NOW, self.template)
         self.assertIn('aria-hidden="true">▱</span>', html)
         self.assertIn('aria-hidden="true">✎</span>', html)
-        self.assertIn("<small>Notes</small><strong>Backlog depth vs age</strong>", html)
-        self.assertIn("<small>Articles</small><strong>end-to-end-slo</strong>", html)
+        self.assertIn("<small>Notes</small> <strong>Backlog depth vs age</strong>", html)
+        self.assertIn("<small>Articles</small> <strong>end-to-end-slo</strong>", html)
 
     def test_invalid_source_display_name_rejected_in_policy_and_snapshot(self):
         source = self.p["advanced"]["publications"]["sources"][0]
@@ -94,6 +99,33 @@ class SnapshotTest(unittest.TestCase):
                 self.s["sections"]["latest"][0]["source"] = name
                 with self.assertRaises(fc.CollectionError):
                     cp.validate_snapshot(self.p, rehash(self.s), NOW)
+
+    def test_policy_and_projection_share_exact_editorial_contract(self):
+        for key in ("display_name", "description"):
+            for value in (" Notes ", "Two  spaces", "Release notes\u3130", "Bad\ud800"):
+                for featured in (False, True):
+                    p = deepcopy(self.p)
+                    row = next(row for row in p["projects"] if row["name"] == "MarkFlow")
+                    row["featured"], row[key] = featured, value
+                    with self.subTest(key=key, value=repr(value), featured=featured), \
+                         patch.object(fc, "policy_load", return_value=p):
+                        with self.assertRaisesRegex(fc.CollectionError, "invalid project editorial text"):
+                            ac.load()
+                        with self.assertRaisesRegex(fc.CollectionError, "invalid public display text"):
+                            cp.project_card(p, row["id"], "focus")
+        self.assertEqual(cp.project_card(self.p, self.s["selection"]["selected"][0], "focus")["name"],
+                         "MarkFlow")
+
+    def test_adjacent_display_fields_do_not_synthesize_operations_host(self):
+        row = self.s["sections"]["notable"][0]
+        row.update(repo="acme/npm.ox0", title=".uk release notes",
+                   url="https://github.com/acme/npm.ox0/issues/12",
+                   fix_url="https://github.com/acme/npm.ox0/pull/30")
+        html = cp.render(self.p, rehash(self.s), NOW, self.template)
+        self.assertIn("acme/npm.ox0</small> <a", html)
+        row["title"] = "See npm.ox0.uk release notes"
+        with self.assertRaisesRegex(fc.CollectionError, "operations host"):
+            cp.render(self.p, rehash(self.s), NOW, self.template)
 
     def test_snapshot_tamper_digest_and_unknown_fields(self):
         bad = deepcopy(self.s)
@@ -181,6 +213,47 @@ class SnapshotTest(unittest.TestCase):
                              cp.render(self.p, self.s, NOW, self.template))
             with self.assertRaisesRegex(fc.CollectionError, "already exists"):
                 cp.build(self.p, None, None, NOW, target)
+
+    def test_commit_does_not_replace_concurrently_created_destination(self):
+        for kind in ("empty", "nonempty", "file", "symlink"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as root:
+                root = Path(root)
+                target = root / "preview"
+                unrelated = root / "unrelated"
+                unrelated.mkdir()
+                (unrelated / "sentinel").write_text("untouched", encoding="utf-8")
+                real_commit = cp.commit_directory
+
+                def collide(source, destination):
+                    if kind in ("empty", "nonempty"):
+                        destination.mkdir()
+                        if kind == "nonempty":
+                            (destination / "sentinel").write_text("owned", encoding="utf-8")
+                    elif kind == "file":
+                        destination.write_text("owned", encoding="utf-8")
+                    else:
+                        destination.symlink_to(unrelated, target_is_directory=True)
+                    identity = destination.lstat()
+                    try:
+                        real_commit(source, destination)
+                    finally:
+                        self.assertEqual(destination.lstat().st_ino, identity.st_ino)
+
+                with patch.object(cp, "collect", return_value=(self.s, {})), \
+                     patch.object(cp, "commit_directory", side_effect=collide), \
+                     self.assertRaises(cp.PreviewCommitError):
+                    cp.build(self.p, None, None, NOW, target)
+                self.assertEqual(list(root.glob(".curation-*")), [])
+                if kind == "empty":
+                    self.assertEqual(list(target.iterdir()), [])
+                elif kind == "nonempty":
+                    self.assertEqual([x.name for x in target.iterdir()], ["sentinel"])
+                    self.assertEqual((target / "sentinel").read_text(encoding="utf-8"), "owned")
+                elif kind == "file":
+                    self.assertEqual(target.read_text(encoding="utf-8"), "owned")
+                else:
+                    self.assertTrue(target.is_symlink())
+                    self.assertEqual((unrelated / "sentinel").read_text(encoding="utf-8"), "untouched")
 
     def test_failed_collection_never_creates_preview(self):
         with tempfile.TemporaryDirectory() as root:
