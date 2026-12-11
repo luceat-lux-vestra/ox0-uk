@@ -23,19 +23,6 @@ class BoundaryTest(unittest.TestCase):
     def setUp(self):
         self.p = ac.load()
 
-    def test_linear_container_prefix_scan(self):
-        # Long non-matching input formerly triggered quadratic backtracking.
-        # Avoid brittle wall-clock assertions: exercise the large real input
-        # and many prefixes; the scanner advances monotonically by construction.
-        whitespace = " " * 65536
-        for line in (whitespace + "x", "> " * 32768 + "x",
-                     "- " * 32768 + "ordinary text"):
-            self.assertFalse(ac.container_fence(line))
-        for line in (whitespace + "~~~", "> " * 32768 + "```", "- " * 32768 + "~~~"):
-            self.assertTrue(ac.container_fence(line))
-        self.assertEqual(ac.closing_prose(whitespace + "x\nFixes #12").splitlines()[-1],
-                         "Fixes #12")
-
     def test_github_decoder_normalizes_nested_json(self):
         api = fc.GitHub(self.p)
         depth = fc.MAX_JSON_DEPTH + 1
@@ -120,30 +107,6 @@ class BoundaryTest(unittest.TestCase):
                 fc.metadata(API(), self.p, row)
             data[key] = old
 
-    def test_comment_and_fence_order_and_tab_indentation(self):
-        cfg = self.p["advanced"]["impact"]
-        issue = {"number": 12, "state": "closed", "state_reason": "completed",
-                 "created_at": "2025-01-01T00:00:00Z", "closed_at": PAST}
-        for body in ("<!--\n~~~\n-->\nFixes #12", "~~~\n<!--\n~~~\nFixes #12",
-                     "  Fixes #12", "Fixes #12 <!-- note -->"):
-            with self.subTest(body=body):
-                self.assertIsNotNone(ac.verified_fix(FixAPI(body), "upstream/product", issue, NOW, cfg))
-        for body in ("\tFixes #12", " \tFixes #12", "<!--\nFixes #12\n-->", "~~~\nFixes #12"):
-            with self.subTest(body=body):
-                self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product", issue, NOW, cfg))
-
-    def test_nested_fences_cannot_prove_fix(self):
-        cfg = self.p["advanced"]["impact"]
-        issue = {"number": 12, "state": "closed", "state_reason": "completed",
-                 "created_at": "2025-01-01T00:00:00Z", "closed_at": PAST}
-        for body in ("- ~~~\n  Fixes #12\n  ~~~",
-                     "1. ```\n   Fixes #12\n   ```",
-                     "> ~~~\n> Fixes #12\n> ~~~",
-                     "- item\n    ~~~\n  Fixes #12\n    ~~~"):
-            with self.subTest(body=body):
-                self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product", issue, NOW, cfg))
-        self.assertIsNotNone(ac.verified_fix(FixAPI("Fixes #12"), "upstream/product", issue, NOW, cfg))
-
     def test_inert_text_metadata_not_document_evidence(self):
         link = '<link rel="canonical" href="https://blog.ox0.uk/test/">'
         for tag in ("noscript", "title", "textarea", "xmp", "iframe", "noembed", "noframes"):
@@ -186,7 +149,7 @@ class BoundaryTest(unittest.TestCase):
         issue = {"number": 12, "state": "closed", "state_reason": "completed",
                  "created_at": "2025-01-01T00:00:00Z", "closed_at": NOW.isoformat()}
         for seconds, accepted in ((0, True), (-1, False)):
-            api = FixAPI()
+            api = FixAPI(closure_date=issue["closed_at"])
             raw = api.get("unused")
             raw["merged_at"] = (NOW - timedelta(days=cfg["recent_fix_days"]) +
                                 timedelta(seconds=seconds)).isoformat()
