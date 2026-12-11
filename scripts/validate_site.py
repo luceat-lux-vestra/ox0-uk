@@ -99,6 +99,7 @@ def validate(root=None):
     site.feed(html)
     site.close()
     check_public_text("".join(site.text), "HTML text")
+    require(public_characters_allowed("".join(site.text)), "invalid public text characters")
     require(site.canonicals == [CANONICAL], "canonical mismatch")
     require(site.stylesheets == ["./styles.css"], "stylesheet contract mismatch")
     require(site.h1 == 1 and site.main == 1, "expected one h1 and one main")
