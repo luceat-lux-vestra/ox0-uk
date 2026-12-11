@@ -273,6 +273,34 @@ class ImpactTest(unittest.TestCase):
         self.assertIsNotNone(ac.verified_fix(FixAPI("~~~\nexample\n~~~\nFixes #12"),
                                              "upstream/product", self.issue, NOW, self.cfg))
 
+    def test_multiline_code_spans_do_not_prove_fix(self):
+        for body in ("Related to #12\n\n\x60example\nFixes #12\n\x60",
+                     "example \x60\x60code\nFixes #12\n\x60\x60",
+                     "example \x60\x60code\nFixes #12\n\x60",
+                     "example \x60code\nFixes #12",
+                     "example \x60\x60a \x60 b\nFixes #12\n\x60\x60",
+                     "example \\\x60 literal \x60code\nFixes #12\n\x60",
+                     "\x60\x60\x60example\x60\x60\x60\nFixes #12",
+                     "\x60x\x60Fixes #12",
+                     "<pre>\nFixes #12\n</pre>",
+                     "<code>\nFixes #12\n</code>"):
+            with self.subTest(body=body):
+                self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product",
+                                                  self.issue, NOW, self.cfg))
+
+    def test_unambiguous_inline_code_and_comments_preserve_plain_closing(self):
+        for body in ("Fixes #12",
+                     "Example \x60foo\x60\nFixes #12",
+                     "Example \x60\x60a \x60 b\x60\x60\nFixes #12",
+                     "Example \x60<!-- not a comment -->\x60\nFixes #12",
+                     "<!-- \x60unmatched -->\nFixes #12",
+                     "~~~\n\x60unmatched\n~~~\nFixes #12",
+                     "Fixes #12 after \x60code\x60",
+                     "Example \x60<pre>\x60\nFixes #12"):
+            with self.subTest(body=body):
+                self.assertIsNotNone(ac.verified_fix(FixAPI(body), "upstream/product",
+                                                     self.issue, NOW, self.cfg))
+
     def test_closed_not_planned_not_fix(self):
         self.issue["state_reason"] = "not_planned"
         self.assertIsNone(ac.verified_fix(FixAPI(), "upstream/product", self.issue,
