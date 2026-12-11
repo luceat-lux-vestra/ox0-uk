@@ -158,9 +158,12 @@ def repo_meta(api, repo, expected=None):
     # The caller supplies only a site-scoped read-only/public-read credential.
     # Public eligibility is checked on the actual metadata before any detail reads.
     data = api.get("/repos/" + repo)
-    fc.need(isinstance(data, dict) and fc.positive(data.get("id")) and
-            data.get("full_name", "").casefold() == repo.casefold(), "repository identity mismatch")
-    fc.need(expected is None or data["id"] == expected, "repository ID changed")
+    if (not isinstance(data, dict) or not fc.positive(data.get("id")) or
+            not isinstance(data.get("full_name"), str) or
+            data["full_name"].casefold() != repo.casefold()):
+        raise fc.VisibilityError("repository identity mismatch")
+    if expected is not None and data["id"] != expected:
+        raise fc.VisibilityError("repository ID changed")
     if data.get("private") is not False or data.get("visibility") != "public":
         raise fc.VisibilityError("repository no longer confirmed public")
     fc.need(type(data.get("fork")) is bool and type(data.get("archived")) is bool,
@@ -311,11 +314,18 @@ class FeedClient:
             raise fc.CollectionError("public source transport unavailable: " + host + urlsplit(url).path) from None
 
 
+def decode_public_text(data, encoding):
+    try:
+        return data.decode(encoding)
+    except UnicodeError:
+        raise fc.CollectionError("invalid public source encoding") from None
+
+
 def parse_feed(data, source, cfg, now):
     fc.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data,
             "invalid feed encoding or size")
     # Accept UTF-8 only; reject DTD/entity declarations before XML parsing.
-    text = data.decode("utf-8-sig")
+    text = decode_public_text(data, "utf-8-sig")
     fc.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I),
             "unsafe XML declaration")
     root = ET.fromstring(text)
@@ -345,7 +355,7 @@ def parse_feed(data, source, cfg, now):
 
 def parse_sitemap(data, host, cfg):
     fc.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data, "invalid sitemap encoding or size")
-    text = data.decode("utf-8-sig")
+    text = decode_public_text(data, "utf-8-sig")
     fc.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I), "unsafe sitemap XML")
     root = ET.fromstring(text)
     ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
@@ -364,8 +374,8 @@ def parse_sitemap(data, host, cfg):
 
 def verify_publication(client, row, source, cfg, now, sitemap=None):
     meta = PageMeta()
-    meta.feed(client.get(row["url"], source["host"], cfg["max_page_bytes"],
-                         "text/html").decode("utf-8"))
+    meta.feed(decode_public_text(client.get(row["url"], source["host"],
+                                            cfg["max_page_bytes"], "text/html"), "utf-8"))
     meta.close()
     if meta.ambiguous:
         return None, "ambiguous_page_metadata"
