@@ -24,9 +24,10 @@ class PublicationTest(unittest.TestCase):
     def setUp(self):
         self.p = ac.load()
         self.cfg = self.p["advanced"]["publications"]
-        self.source = self.cfg["sources"][0]
+        self.source = next(row for row in self.cfg["sources"] if row["host"] == "ek.ox0.uk")
+        self.blog = next(row for row in self.cfg["sources"] if row["host"] == "blog.ox0.uk")
         self.url = "https://ek.ox0.uk/concepts/test"
-        self.row = {"source": "Knowledge", "title": "Concurrency", "url": self.url,
+        self.row = {"source": self.source["name"], "title": "Concurrency", "url": self.url,
                     "feed_date": PAST}
 
     def html(self, lang="en", canonical=None, date=PAST):
@@ -97,7 +98,7 @@ class PublicationTest(unittest.TestCase):
     def test_blog_rejects_korean_even_with_english_title(self):
         url = "https://blog.ox0.uk/korean/"
         row, reason = ac.verify_publication(Client(self.html(lang="ko-KR", canonical=url)),
-                                            dict(self.row, url=url), self.cfg["sources"][2],
+                                            dict(self.row, url=url), self.blog,
                                             self.cfg, NOW)
         self.assertIsNone(row)
         self.assertEqual(reason, "page_language_not_allowed")
@@ -108,6 +109,15 @@ class PublicationTest(unittest.TestCase):
             row, reason = ac.verify_publication(Client(html), self.row, self.source, self.cfg, NOW)
             self.assertIsNone(row)
             self.assertEqual(reason, "ambiguous_page_metadata")
+
+    def test_canonical_relation_uses_html_ascii_whitespace(self):
+        url = "https://blog.ox0.uk/test/"
+        for delimiter, accepted in ((" ", True), ("\t", True), ("\n", True), ("\f", True),
+                                    ("\r", True), ("\u00a0", False), ("\u2003", False)):
+            parser = ac.PageMeta()
+            parser.feed('<link rel="alternate' + delimiter + 'canonical" href="' + url + '">')
+            parser.close()
+            self.assertEqual(parser.canonicals, [url] if accepted else [])
 
     def test_canonical_not_guessed(self):
         row, reason = ac.verify_publication(Client(self.html(canonical="https://ek.ox0.uk/other")),
@@ -138,7 +148,7 @@ class PublicationTest(unittest.TestCase):
         url = "https://blog.ox0.uk/test/"
         html = '<html lang="en"><meta property="og:url" content="' + url + '"></html>'
         row, reason = ac.verify_publication(Client(html), dict(self.row, url=url),
-                                            self.cfg["sources"][2], self.cfg, NOW, {url})
+                                            self.blog, self.cfg, NOW, {url})
         self.assertIsNone(row)
         self.assertEqual(reason, "canonical_not_confirmed")
 
@@ -162,9 +172,9 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(row["sort_at"], "2026-12-09T10:00:00+00:00")
 
     def test_publisher_rss_date(self):
-        source = self.cfg["sources"][2]
+        source = self.blog
         url = "https://blog.ox0.uk/real-english/"
-        row = dict(self.row, source="Writing", url=url)
+        row = dict(self.row, source=self.blog["name"], url=url)
         result, reason = ac.verify_publication(Client(self.html(canonical=url, date=None)),
                                                row, source, self.cfg, NOW)
         self.assertIsNone(reason)
@@ -182,8 +192,13 @@ class PublicationTest(unittest.TestCase):
 
 
 class PortfolioTest(unittest.TestCase):
-    def test_stable_release_and_adoption(self):
+    def policy(self):
         p = ac.load()
+        p["advanced"]["portfolio"]["slots"] = 3
+        return p
+
+    def test_stable_release_and_adoption(self):
+        p = self.policy()
         rows = [
             {"id": 1, "documented": True, "stable_release": True, "stars": 10},
             {"id": 2, "documented": True, "stable_release": False, "stars": 1000},
@@ -198,7 +213,7 @@ class PortfolioTest(unittest.TestCase):
         self.assertIn("adoption unverified", ranked[-1]["reasons"])
 
     def test_stable_distribution_parity_no_double_count(self):
-        p = ac.load()
+        p = self.policy()
         m = {"channel": "JetBrains Marketplace", "version": "1.0"}
         rows = [
             {"id": 1, "documented": True, "stable_release": True, "stars": 0},
@@ -208,32 +223,44 @@ class PortfolioTest(unittest.TestCase):
         self.assertEqual([x["score"] for x in ac.featured_rank(p, rows)], [6, 6, 6])
 
     def test_adoption_uses_max_band_not_sum(self):
-        p = ac.load()
+        p = self.policy()
         row = {"id": 1, "documented": True, "stable_release": True,
                "stars": 10, "marketplace": {"downloads": 1632}}
         result = ac.featured_rank(p, [row])[0]
         self.assertEqual(result["score"], 9)  # 2 documentation + 4 maturity + max(2, 3)
 
     def test_focus_only_breaks_ties(self):
-        p = ac.load()
+        p = self.policy()
         rows = [{"id": i, "documented": True, "stable_release": True, "stars": 0}
                 for i in (1, 2)]
         self.assertEqual([x["id"] for x in ac.featured_rank(p, rows, [1])], [2, 1])
 
 
 class FixAPI:
-    def __init__(self, body="Fixes #12", merged=True, repo="upstream/product"):
+    SHA = "a" * 40
+
+    def __init__(self, body="Fixes #12", merged=True, repo="upstream/product",
+                 confirmed=True, merge_sha=None, closure_sha=None, closure_date=PAST):
         self.body, self.merged, self.repo = body, merged, repo
+        self.confirmed = confirmed
+        self.merge_sha = self.SHA if merge_sha is None else merge_sha
+        self.closure_sha = self.SHA if closure_sha is None else closure_sha
+        self.closure_date = closure_date
 
     def pages(self, path):
-        return [{"event": "cross-referenced", "source": {"issue": {
+        events = [{"event": "cross-referenced", "source": {"issue": {
             "number": 30, "repository_url": fc.API + "/repos/" + self.repo,
             "pull_request": {"url": fc.API + "/repos/" + self.repo + "/pulls/30"}}}}]
+        events.append({"event": "closed", "created_at": self.closure_date,
+                       "commit_id": self.closure_sha if self.confirmed else None,
+                       "commit_url": fc.API + "/repos/" + self.repo + "/commits/" + self.closure_sha
+                                     if self.confirmed else None})
+        return events
 
     def get(self, path):
         return {"number": 30, "base": {"repo": {"full_name": self.repo}},
                 "merged": self.merged, "merged_at": "2026-12-09T00:00:00Z",
-                "body": self.body}
+                "merge_commit_sha": self.merge_sha, "body": self.body}
 
 
 class ImpactTest(unittest.TestCase):
@@ -243,81 +270,45 @@ class ImpactTest(unittest.TestCase):
                       "created_at": "2025-01-01T00:00:00Z", "closed_at": PAST}
 
     def test_explicit_fix(self):
-        result = ac.verified_fix(FixAPI(), "upstream/product", self.issue, NOW, self.cfg)
-        self.assertEqual(result["fix_url"], "https://github.com/upstream/product/pull/30")
-
-    def test_unmerged_and_generic_reference_not_fix(self):
-        for api in (FixAPI(merged=False), FixAPI("Related to #12"),
-                    FixAPI("Fixes #123"), FixAPI("Fixes other/project#12"),
-                    FixAPI("    Fixes #12"), FixAPI("<!--\nFixes #12\n-->"),
-                    FixAPI("~~~\nFixes #12\n~~~"), FixAPI(repo="another/project")):
-            with self.subTest(api=api.body):
-                self.assertIsNone(ac.verified_fix(api, "upstream/product", self.issue,
-                                                  NOW, self.cfg))
-
-    def test_closing_reference_requires_complete_token(self):
-        for ref in ("#12", "upstream/product#12", "https://github.com/upstream/product/issues/12"):
-            for suffix in ("", ".", ", then", " next"):
-                with self.subTest(ref=ref, suffix=suffix):
-                    self.assertIsNotNone(ac.verified_fix(FixAPI("Fixes " + ref + suffix),
-                                                         "upstream/product", self.issue, NOW, self.cfg))
-            for suffix in ("3", "-extra", "/comments", ".extra", "?foo=bar", "#comment", "%2f"):
-                with self.subTest(ref=ref, suffix=suffix):
-                    self.assertIsNone(ac.verified_fix(FixAPI("Related to #12\nFixes " + ref + suffix),
-                                                      "upstream/product", self.issue, NOW, self.cfg))
-
-    def test_unclosed_fence_does_not_prove_fix(self):
-        for body in ("~~~\nFixes #12", "\x60\x60\x60\x60\n\x60\x60\x60\nFixes #12",
-                     "~~~\n\x60\x60\x60\nFixes #12", "<!--\nFixes #12"):
-            self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product", self.issue, NOW, self.cfg))
-        self.assertIsNotNone(ac.verified_fix(FixAPI("~~~\nexample\n~~~\nFixes #12"),
-                                             "upstream/product", self.issue, NOW, self.cfg))
-
-    def test_markdown_line_endings_and_fence_suffixes(self):
-        for separator in ("\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
-            body = "Related to #12\n\n~~~python" + separator + "~~~\nFixes #12\n~~~"
-            with self.subTest(separator=separator):
-                self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product",
-                                                  self.issue, NOW, self.cfg))
-        for suffix in ("\u00a0", "\u2003", "\u202f", "\v", "\f"):
-            body = "~~~\n~~~" + suffix + "\nFixes #12\n~~~"
-            with self.subTest(suffix=suffix):
-                self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product",
-                                                  self.issue, NOW, self.cfg))
-        for newline in ("\n", "\r\n", "\r"):
-            for suffix in ("", " ", "\t", " \t"):
-                body = newline.join(("~~~", "example", "~~~" + suffix, "Fixes #12"))
-                with self.subTest(newline=newline, suffix=suffix):
-                    self.assertIsNotNone(ac.verified_fix(FixAPI(body), "upstream/product",
-                                                         self.issue, NOW, self.cfg))
-
-    def test_multiline_code_spans_do_not_prove_fix(self):
-        for body in ("Related to #12\n\n\x60example\nFixes #12\n\x60",
-                     "example \x60\x60code\nFixes #12\n\x60\x60",
-                     "example \x60\x60code\nFixes #12\n\x60",
-                     "example \x60code\nFixes #12",
-                     "example \x60\x60a \x60 b\nFixes #12\n\x60\x60",
-                     "example \\\x60 literal \x60code\nFixes #12\n\x60",
-                     "\x60\x60\x60example\x60\x60\x60\nFixes #12",
-                     "\x60x\x60Fixes #12",
-                     "<pre>\nFixes #12\n</pre>",
-                     "<code>\nFixes #12\n</code>"):
+        for body in ("Fixes #12", "", "Edited after merge", "Related to #12"):
             with self.subTest(body=body):
-                self.assertIsNone(ac.verified_fix(FixAPI(body), "upstream/product",
+                result = ac.verified_fix(FixAPI(body), "upstream/product", self.issue, NOW, self.cfg)
+                self.assertEqual(result["fix_url"], "https://github.com/upstream/product/pull/30")
+
+    def test_unconfirmed_closing_text_never_proves_fix(self):
+        for body in ("Fixes #12", "Fixes #123", "Fixes other/project#12",
+                     "    Fixes #12", "<!--\nFixes #12\n-->", "~~~\nFixes #12\n~~~",
+                     "Related to #12\n\n\x60example\nFixes #12\n\x60",
+                     '[example]: /guide "Example\nFixes #12\ntext"',
+                     "Related to #12\n\n    <!--\n\n~~~\n-->\nFixes #12\n~~~",
+                     "~~~python\u2028~~~\nFixes #12\n~~~",
+                     "~~~\n~~~\u00a0\nFixes #12\n~~~",
+                     "- ~~~\n  Fixes #12\n  ~~~", "<pre>\nFixes #12\n</pre>",
+                     " " * 65536 + "Fixes #12"):
+            with self.subTest(body=body[:80]):
+                self.assertIsNone(ac.verified_fix(FixAPI(body, confirmed=False), "upstream/product",
                                                   self.issue, NOW, self.cfg))
 
-    def test_unambiguous_inline_code_and_comments_preserve_plain_closing(self):
-        for body in ("Fixes #12",
-                     "Example \x60foo\x60\nFixes #12",
-                     "Example \x60\x60a \x60 b\x60\x60\nFixes #12",
-                     "Example \x60<!-- not a comment -->\x60\nFixes #12",
-                     "<!-- \x60unmatched -->\nFixes #12",
-                     "~~~\n\x60unmatched\n~~~\nFixes #12",
-                     "Fixes #12 after \x60code\x60",
-                     "Example \x60<pre>\x60\nFixes #12"):
-            with self.subTest(body=body):
-                self.assertIsNotNone(ac.verified_fix(FixAPI(body), "upstream/product",
-                                                     self.issue, NOW, self.cfg))
+    def test_closing_commit_must_match_current_merged_pr(self):
+        for api in (FixAPI(merged=False), FixAPI(repo="another/project"),
+                    FixAPI(merge_sha="b" * 40), FixAPI(closure_sha="invalid"),
+                    FixAPI(closure_date="2026-12-08T10:00:00Z")):
+            with self.subTest(api=vars(api)):
+                self.assertIsNone(ac.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg))
+
+    def test_ambiguous_or_missing_closure_never_proves_fix(self):
+        api = FixAPI()
+        events = api.pages("unused")
+        for timeline in (events[:1], events + [events[-1]],
+                         events[:1] + [dict(events[-1], commit_url=fc.API + "/repos/other/project/commits/" + api.SHA)],
+                         events[:1] + [dict(events[-1], commit_id=None)]):
+            with self.subTest(timeline=timeline):
+                original = api.pages
+                api.pages = lambda path: timeline
+                try:
+                    self.assertIsNone(ac.verified_fix(api, "upstream/product", self.issue, NOW, self.cfg))
+                finally:
+                    api.pages = original
 
     def test_closed_not_planned_not_fix(self):
         self.issue["state_reason"] = "not_planned"
