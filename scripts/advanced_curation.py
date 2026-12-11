@@ -537,7 +537,7 @@ def collect_impact(api, p, now):
     states, candidates, seen = {}, [], set()
     for kind in ("issue", "pr"):
         query = "author:" + owner + " is:" + kind + " is:public -user:" + owner
-        for item in api.search(query):
+        for item in fc.search_history(api, query, now, p):
             repo_url = item.get("repository_url") or ""
             fc.need(repo_url.startswith(fc.API + "/repos/"), "invalid external source host")
             repo = repo_url.removeprefix(fc.API + "/repos/")
