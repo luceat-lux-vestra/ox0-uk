@@ -20,7 +20,8 @@ def load():
     for section, keys in (
         ("portfolio", ("slots", "min_score", "max_adoption_band")),
         ("publications", ("max_items", "max_feed_bytes", "max_page_bytes",
-                          "max_items_per_feed", "max_title_chars", "max_sitemap_urls")),
+                          "max_items_per_feed", "max_title_chars", "max_sitemap_urls",
+                          "max_origin_seconds")),
         ("impact", ("report_slots", "outcome_slots", "recent_fix_days",
                     "min_body_chars", "min_score", "max_title_chars")),
     ):

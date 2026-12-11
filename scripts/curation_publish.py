@@ -61,6 +61,8 @@ def live_matches(p, expected):
             request = Request(url, headers={"User-Agent": "ox0-public-verification",
                                            "Cache-Control": "no-cache", "Accept-Encoding": "identity"})
             with opener.open(request, timeout=p["collection"]["timeout_seconds"]) as response:
+                if response.status != 200 or response.headers.get("Content-Range"):
+                    return False
                 data = transport.read_bounded(response, limit)
                 if response.geturl() != url or len(data) > limit or sha256(data).hexdigest() != digest:
                     return False
@@ -223,18 +225,18 @@ def require_separate_state(target, state_path):
         raise cp.PreviewCommitError("local state path validation failed") from exc
 
 
-def persist_observation(state_path, data):
+def prepare_observation(state_path, data):
     state_path.parent.mkdir(parents=True, exist_ok=True)
     core.need(not state_path.parent.is_symlink(), "invalid state parent")
-    # The restored cache is data only. Atomically replace, never follow a restored symlink.
     fd, name = tempfile.mkstemp(prefix=".state-", dir=state_path.parent)
+    path = Path(name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            out.write(data)
-        os.replace(name, state_path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+        with os.fdopen(fd, "wb") as out:
+            out.write(data.encode("utf-8"))
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
 
 
 def refresh(p, api, client, now, target, state_path):
@@ -255,31 +257,36 @@ def refresh(p, api, client, now, target, state_path):
                                   ensure_ascii=True, allow_nan=False) + "\n"
                 if len(data.encode("utf-8")) > settings(p)["max_state_bytes"]:
                     raise cp.PreviewCommitError("state size exceeded")
-                prepared["data"] = data
+                prepared["state_file"] = prepare_observation(state_path, data)
         except cp.PreviewCommitError:
             raise
         except (core.CollectionError, OSError, SystemExit) + core.DATA_ERRORS as exc:
             raise cp.PreviewCommitError("local publication preparation failed") from exc
 
     try:
-        snapshot = cp.build(p, api, client, now, target, state["snapshot"] if state else None,
-                            isolate=True, before_commit=prepare)
-    except cp.PreviewCommitError:
-        # Local output failures never enter source-outage fallback.
-        raise
-    except (core.CollectionError, OSError, ET.ParseError, SystemExit) + core.DATA_ERRORS as exc:
-        return recover_after_collection_failure(p, api, client, now, target, state, exc)
+        try:
+            snapshot = cp.build(p, api, client, now, target, state["snapshot"] if state else None,
+                                isolate=True, before_commit=prepare)
+        except cp.PreviewCommitError:
+            # Local output failures never enter source-outage fallback.
+            raise
+        except (core.CollectionError, OSError, ET.ParseError, SystemExit) + core.DATA_ERRORS as exc:
+            return recover_after_collection_failure(p, api, client, now, target, state, exc)
 
-    public = target / "public"
-    validate_public(public)
-    files = manifest(public)
-    core.need(files == prepared["files"], "committed artifact changed")
-    if cp.incomplete(snapshot):
-        # No stale cards are copied into a degraded artifact and no partial
-        # observation advances the persisted selection state.
-        return publication_decision(p, "degraded", files)
-    persist_observation(state_path, prepared["data"])
-    return publication_decision(p, "fresh", files)
+        public = target / "public"
+        validate_public(public)
+        files = manifest(public)
+        core.need(files == prepared["files"], "committed artifact changed")
+        if cp.incomplete(snapshot):
+            # No stale cards are copied into a degraded artifact and no partial
+            # observation advances the persisted selection state.
+            return publication_decision(p, "degraded", files)
+        # State is replaced only after the artifact has been committed and verified.
+        os.replace(prepared["state_file"], state_path)
+        return publication_decision(p, "fresh", files)
+    finally:
+        if "state_file" in prepared:
+            prepared["state_file"].unlink(missing_ok=True)
 
 
 def verify(p, files):

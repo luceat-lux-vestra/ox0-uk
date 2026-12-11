@@ -1,6 +1,7 @@
 """Public web source contract: editorial text, URL admission and bounded transport."""
 from http.client import HTTPException
 from pathlib import Path
+import re
 import subprocess
 import sys
 import unicodedata
@@ -34,9 +35,17 @@ def editorial_text_allowed(value, limit):
     return isinstance(value, str) and english_title(value, limit) == value
 
 
+def publication_language(value, allowed):
+    """Bound the accepted application subset of language tags."""
+    return (isinstance(value, str) and len(value) <= 63 and
+            re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]{1,8})*", value) is not None and
+            value.split("-")[0].lower() in allowed)
+
+
 def public_url(value, host, *, root=False):
     try:
-        if not isinstance(value, str) or any(ord(c) <= 32 or ord(c) == 127 for c in value):
+        if (not isinstance(value, str) or not value.isascii() or
+                any(ord(c) <= 32 or ord(c) == 127 for c in value)):
             return None
         u = urlsplit(value)
         path = unquote(u.path, errors="strict")
@@ -61,6 +70,8 @@ def request_public(opener, url, host, limit, accept, timeout):
                                                 "Accept": accept}),
                          timeout=timeout) as response:
             core.need(response.geturl() == url, "publication redirect rejected")
+            core.need(response.status == 200 and not response.headers.get("Content-Range"),
+                      "public source requires full HTTP 200 response")
             return transport.read_bounded(response, limit)
     except HTTPError as exc:
         code = exc.code
@@ -91,11 +102,13 @@ class FeedClient:
         self.timeout = p["collection"]["timeout_seconds"]
         self.marketplace = p["advanced"]["portfolio"]["marketplace"]
 
-    def get(self, url, host, limit, accept):
+    def get(self, url, host, limit, accept, *, timeout=None):
+        timeout = self.timeout if timeout is None else min(self.timeout, timeout)
+        core.need(timeout > 0, "public source deadline exceeded")
         core.need(public_url(url, host) or (host == self.marketplace["host"] and
                 update_url_allowed(url, self.marketplace)), "invalid publication source URL")
         return run_public_worker([sys.executable, str(Path(__file__).resolve()), url, host,
-                                  str(limit), accept, str(self.timeout)], self.timeout, limit)
+                                  str(limit), accept, str(timeout)], timeout, limit)
 
 
 if __name__ == "__main__":

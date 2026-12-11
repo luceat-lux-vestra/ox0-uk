@@ -57,7 +57,9 @@ class ReleaseEvidence:
                 identity = row.get("id")
                 need(positive(identity) and identity not in seen, "duplicate release identity")
                 seen.add(identity)
-                if row.get("draft") is not False or row.get("prerelease") is not False:
+                need(type(row.get("draft")) is bool and type(row.get("prerelease")) is bool,
+                     "invalid release flags")
+                if row["draft"] or row["prerelease"]:
                     continue
                 tag = row.get("tag_name")
                 stable.append(StableRelease(identity, utc(row.get("published_at")),

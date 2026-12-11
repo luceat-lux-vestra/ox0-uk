@@ -318,9 +318,7 @@ def validate_section(p, section, rows, stamp, selection):
             used.add(row["source"])
             plain(row["source"], p)
             plain(row["title"], p)
-            core.need(isinstance(row["language"], str) and
-                    re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]+)*", row["language"]) and
-                    row["language"].split("-")[0].lower() in source["allowed_languages"],
+            core.need(publics.publication_language(row["language"], source["allowed_languages"]),
                     "invalid publication language")
             core.need(row["url_evidence"] == "canonical" or (
                     source["url_authority"] == "canonical_or_og_sitemap" and
@@ -437,11 +435,13 @@ def render(p, snapshot, now, template):
     sections = snapshot["sections"]
     blocks = {k: [] for k in SECTIONS}
     for row in sections["focus"]:
+        activity = "activity" if row["completed"] == 1 else "activities"
+        day = "day" if row["active_days"] == 1 else "days"
         blocks["focus"].append(
             f'<a class="feature-card" href="{e(row["url"])}"><div class="card-icon" aria-hidden="true">◇</div>'
             f'<div><h3>{e(row["name"])}</h3> <p>{e(row["description"])}</p> '
-            f'<div class="tags"><span>{row["completed"]} completed activities</span>'
-            f'<span>{row["active_days"]} active days</span></div></div>'
+            f'<div class="tags"><span>{row["completed"]} completed {activity}</span>'
+            f'<span>{row["active_days"]} active {day}</span></div></div>'
             '<span class="arrow" aria-hidden="true">→</span></a>')
     for row in sections["featured"]:
         tags = "".join(f"<span>{e(channel)}</span>" for channel in row["channels"])

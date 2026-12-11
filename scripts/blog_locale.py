@@ -1,6 +1,10 @@
 """Public Blog locale catalogue; not an article publication authority."""
 import base64
+import json
+from pathlib import Path
 import re
+import subprocess
+import sys
 from urllib.parse import quote
 
 import curation_core as core
@@ -55,3 +59,41 @@ def collect_locales(api, policy, source, repo_meta):
     if final["fork"] or final["archived"]:
         raise core.VisibilityError("Blog locale source eligibility changed")
     return locales
+
+def collect_locales_bounded(api, policy, source, timeout):
+    """Run the complete locale catalogue read within the origin's remaining budget."""
+    # Keep the credential out of the command line and never include worker output
+    # in failure diagnostics. The worker uses the same read-only catalogue code.
+    payload = json.dumps({"policy": policy, "source": source,
+                          "authorization": api.headers.get("Authorization")}).encode("utf-8")
+    try:
+        result = subprocess.run([sys.executable, str(Path(__file__).resolve())],
+                                input=payload, capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        raise core.CollectionError("Blog locale deadline exceeded") from None
+    except OSError:
+        raise core.CollectionError("Blog locale worker unavailable") from None
+    if result.returncode == 3:
+        raise core.VisibilityError("Blog locale source eligibility not confirmed")
+    core.need(result.returncode == 0 and
+              len(result.stdout) <= policy["collection"]["max_response_bytes"],
+              "Blog locale worker failed")
+    return core.decode_json(result.stdout, "Blog locale catalogue")
+
+
+if __name__ == "__main__":
+    from repository_source import repo_meta
+    try:
+        payload = core.decode_json(sys.stdin.buffer.read(), "Blog locale request")
+        policy = payload["policy"]
+        api = gh.GitHub(policy)
+        if payload["authorization"]:
+            api.headers["Authorization"] = payload["authorization"]
+        locales = collect_locales(api, policy, payload["source"], repo_meta)
+        data = json.dumps(locales, ensure_ascii=True).encode("utf-8")
+        core.need(len(data) <= policy["collection"]["max_response_bytes"], "Blog locale output cap")
+    except core.VisibilityError:
+        raise SystemExit(3) from None
+    except (core.CollectionError, OSError) + core.DATA_ERRORS:
+        raise SystemExit(2) from None
+    sys.stdout.buffer.write(data)

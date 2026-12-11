@@ -3,14 +3,16 @@ from datetime import timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 import re
+import time
 from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 import curation_core as core
 import curation_rank as ranking
-from public_source import english_title, public_url
+from public_source import FeedClient, english_title, publication_language, public_url
 from repository_source import repo_meta
-from blog_locale import collect_locales
+from blog_locale import collect_locales, collect_locales_bounded
+import github_source as gh
 
 
 class PageMeta(HTMLParser):
@@ -107,12 +109,13 @@ def parse_feed(data, source, cfg, now):
         try:
             date = parsedate_to_datetime(item.findtext("pubDate") or "")
             core.need(date.tzinfo is not None, "timezone required in RSS item date")
-        except (ValueError, TypeError, core.CollectionError):
-            continue
+            feed_date = date.astimezone(timezone.utc).isoformat()
+        except (ValueError, TypeError, OverflowError, core.CollectionError):
+            feed_date = None
         core.need(link not in seen, "duplicate feed item URL")
         seen.add(link)
         result.append({"source": source["name"], "title": title, "url": link,
-                       "feed_date": date.astimezone(timezone.utc).isoformat()})
+                       "feed_date": feed_date})
     return result
 
 
@@ -140,9 +143,9 @@ def verify_publication(client, row, source, cfg, now, sitemap=None):
     meta.feed(decode_public_text(client.get(row["url"], source["host"],
                                             cfg["max_page_bytes"], "text/html"), "utf-8"))
     meta.close()
-    if meta.ambiguous:
+    if meta.ambiguous or meta.foreign_roots or meta.template_depth or meta.cdata_elem:
         return None, "ambiguous_page_metadata"
-    if len(meta.langs) != 1 or not re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]+)*", meta.langs[0]):
+    if len(meta.langs) != 1 or not publication_language(meta.langs[0], ("en", "ko")):
         return None, "page_language_not_confirmed"
     lang = meta.langs[0].split("-")[0].lower()
     if lang not in source["allowed_languages"]:
@@ -167,10 +170,10 @@ def verify_publication(client, row, source, cfg, now, sitemap=None):
     if dates:
         published = dates.pop()
         date_source = "page_publication_metadata"
-    elif source["date_authority"] == "feed":
+    elif source["date_authority"] == "feed" and row.get("feed_date") is not None:
         published = core.utc(row["feed_date"])
         date_source = "publisher_rss_pubdate"
-    elif source["date_authority"] == "page_or_feed_order":
+    elif source["date_authority"] == "page_or_feed_order" and row.get("feed_date") is not None:
         published = None
         date_source = "feed_order_only"
     else:
@@ -185,8 +188,30 @@ def verify_publication(client, row, source, cfg, now, sitemap=None):
 
 
 
+class OriginBudget:
+    """One monotonic deadline, shared by all requests for a single origin."""
+    def __init__(self, client, seconds):
+        self.client = client
+        self.deadline = time.monotonic() + seconds
+
+    def remaining(self):
+        remaining = self.deadline - time.monotonic()
+        core.need(remaining > 0, "publication origin deadline exceeded")
+        return remaining
+
+    def get(self, url, host, limit, accept):
+        timeout = self.remaining()
+        if isinstance(self.client, FeedClient):
+            data = self.client.get(url, host, limit, accept, timeout=timeout)
+        else:
+            data = self.client.get(url, host, limit, accept)
+        self.remaining()
+        return data
+
+
 def collect_publication_source(client, source, cfg, now, api, p):
     """Return evidence from one origin only after its entire collection completes."""
+    client = OriginBudget(client, cfg["max_origin_seconds"])
     verified = []
     host = source["host"]
     data = client.get("https://" + host + source["path"], host,
@@ -204,9 +229,16 @@ def collect_publication_source(client, source, cfg, now, api, p):
     sitemap_reader = load_sitemap if source["url_authority"] == "canonical_or_og_sitemap" else None
     core.need(("locale_catalogue" in source) == (host == "blog.ox0.uk"),
             "Writing requires public locale catalogue")
-    locales = collect_locales(api, p, source, repo_meta) if "locale_catalogue" in source else None
+    locales = None
+    if "locale_catalogue" in source:
+        if isinstance(api, gh.GitHub):
+            locales = collect_locales_bounded(api, p, source, client.remaining())
+        else:
+            locales = collect_locales(api, p, source, repo_meta)
+        client.remaining()
     reasons, admitted = {}, 0
     for row in candidates:
+        client.remaining()
         if locales is not None:
             slug = unquote(urlsplit(row["url"]).path.rstrip("/").rsplit("/", 1)[-1])
             if locales.get(slug) != "en":
@@ -221,6 +253,7 @@ def collect_publication_source(client, source, cfg, now, api, p):
             admitted += 1
         else:
             reasons[reason] = reasons.get(reason, 0) + 1
+    client.remaining()
     return verified, {"status": "complete", "feed_candidates": len(candidates),
                       "verified": admitted, "rejections": reasons}
 
