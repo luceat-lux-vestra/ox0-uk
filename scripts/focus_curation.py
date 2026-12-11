@@ -3,7 +3,7 @@
 Dry-run only. No renderer, write token, workflow, or publication side effect.
 """
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException
 import argparse
 import json
@@ -24,6 +24,14 @@ SLUG = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
 class CollectionError(RuntimeError):
     """Incomplete or inconsistent source; do not publish."""
+
+
+class SearchCapacityError(CollectionError):
+    """A complete first-page count exceeded the supported search ceiling."""
+
+    def __init__(self, count):
+        self.count = count
+        super().__init__("search total outside supported bounds")
 
 
 class GitHubHTTPError(CollectionError):
@@ -104,10 +112,12 @@ def policy_load(path=POLICY):
          all(positive(v) for v in f["weights"].values()), "invalid activity weights")
     for key in ("page_size", "max_pages", "max_search_results", "max_pr_files",
                 "timeout_seconds", "max_response_bytes", "max_retries",
-                "max_rate_wait_seconds", "secondary_backoff_seconds", "max_pr_file_pages"):
+                "max_rate_wait_seconds", "secondary_backoff_seconds", "max_pr_file_pages",
+                "max_history_queries"):
         need(positive(c[key]), "invalid collection setting: " + key)
     need(c["page_size"] <= 100 and c["max_search_results"] <= 1000 and
-         c["max_pr_files"] <= 3000, "GitHub pagination bounds exceeded")
+         c["max_pr_files"] <= 3000 and c["max_history_queries"] <= 128,
+         "GitHub pagination bounds exceeded")
     need(c["max_pr_file_pages"] * c["page_size"] >= c["max_pr_files"],
          "PR-file pagination budget too small")
     need(c["max_pages"] * c["page_size"] >= c["max_search_results"],
@@ -223,9 +233,10 @@ class GitHub:
             need(isinstance(data, dict) and data.get("incomplete_results") is False,
                  "incomplete search response")
             count, items = data.get("total_count"), data.get("items")
-            need(type(count) is int and 0 <= count <= self.limits["max_search_results"],
-                 "search total outside supported bounds")
+            need(type(count) is int and count >= 0, "invalid search total")
             need(total is None or total == count, "search total changed")
+            if count > self.limits["max_search_results"]:
+                raise SearchCapacityError(count)
             total = count
             need(isinstance(items, list) and len(items) <= size, "invalid search page")
             for item in items:
@@ -238,6 +249,48 @@ class GitHub:
                 return rows
             need(len(items) == size, "incomplete search page")
         raise CollectionError("search pagination cap reached")
+
+
+def search_history(api, query, now, policy):
+    """Read all history or split only an over-cap query into disjoint dates.
+
+    The first/last ranges are open-ended. The service's reported parent count
+    must match the complete partition counts; no silent loss on index churn.
+    A single-day or pre-GitHub-era bucket that still exceeds the ceiling fails.
+    """
+    remaining = policy["collection"]["max_history_queries"]
+    earliest = date(2008, 1, 1)
+    tomorrow = now.date() + timedelta(days=1)
+
+    def visit(lower, upper):
+        nonlocal remaining
+        need(remaining > 0, "historical search partition budget exhausted")
+        remaining -= 1
+        filters = (" created:>=" + lower.isoformat() if lower else "")
+        filters += (" created:<" + upper.isoformat() if upper else "")
+        try:
+            rows = api.search(query + filters)
+        except SearchCapacityError as exc:
+            lo, hi = lower or earliest, upper or tomorrow
+            need((hi - lo).days > 1, "historical search day exceeds capacity")
+            mid = lo + timedelta(days=(hi - lo).days // 2)
+            left, right = visit(lower, mid), visit(mid, upper)
+            need(len(left) + len(right) == exc.count, "historical search total changed")
+            return left + right
+        if lower or upper:
+            for row in rows:
+                day = utc(row.get("created_at")).date()
+                need((lower is None or day >= lower) and (upper is None or day < upper),
+                     "historical search partition returned out-of-range item")
+        return rows
+
+    rows = visit(None, None)
+    ids = set()
+    for row in rows:
+        identity = row.get("id")
+        need(positive(identity) and identity not in ids, "duplicate historical search result")
+        ids.add(identity)
+    return rows
 
 
 @dataclass(frozen=True)
