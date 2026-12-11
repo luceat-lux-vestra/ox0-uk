@@ -24,8 +24,10 @@ def collect_featured(api, p, now, focus=(), marketplace_client=None, releases=No
         # GitHub readme 404 is not distinguishable from a transport/permission failure
         # in the shared transport; do not convert it into a zero-quality metric.
         readme = gh.get_object(api, "/repos/" + repo + "/readme")
-        core.need(isinstance(readme, dict) and core.positive(readme.get("size")),
-                "documentation evidence unavailable")
+        size = readme.get("size")
+        core.need(type(size) is int and size >= 0, "documentation evidence unavailable")
+        if size == 0:
+            continue
         stable = [release.published for release in releases.get(row["id"], repo)
                   if release.published <= now]
         marketplace = collect_marketplace(marketplace_client, p, row["marketplace_xml_id"], row["marketplace_id"], now) if row.get("marketplace_xml_id") else None

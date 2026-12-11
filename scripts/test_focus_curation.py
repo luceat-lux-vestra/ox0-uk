@@ -353,6 +353,11 @@ class CollectorTest(unittest.TestCase):
 class RankingTest(unittest.TestCase):
     def setUp(self):
         self.p = fixture_policy()
+        self.p["focus"].update(slots=2, lookback_days=30, half_life_days=10,
+                               recent_days=14, minimum_completed=1, daily_cap=12,
+                               active_day_weight=0.3, open_limit=2,
+                               weights={"merged": 5, "proof": 3, "release": 8, "open": 1},
+                               switch_margin=0.15, confirm_days=2)
         self.eligible = {101, 102, 103}
 
     def rank(self, events):

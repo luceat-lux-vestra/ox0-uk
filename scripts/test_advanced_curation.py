@@ -47,6 +47,7 @@ class PublicationTest(unittest.TestCase):
             "https://ek.ox0.uk/%2e%2e/secret", "https://ek.ox0.uk/%252e%252e/secret",
             "https://ek.ox0.uk/x%5cy", "https://ek.ox0.uk/x?redirect=elsewhere",
             "https://ek.ox0.uk/x#frag", "https://ek.ox0.uk/%0a",
+            "https://ek.ox0.uk/x?", "https://ek.ox0.uk/x#",
         ):
             with self.subTest(url=url):
                 self.assertIsNone(publics.public_url(url, "ek.ox0.uk"))
@@ -198,7 +199,11 @@ class PublicationTest(unittest.TestCase):
 class PortfolioTest(unittest.TestCase):
     def policy(self):
         p = ac.load()
-        p["advanced"]["portfolio"]["slots"] = 3
+        cfg = p["advanced"]["portfolio"]
+        cfg.update(slots=3, min_score=6,
+                   weights={"documented": 2, "stable_release": 4, "adoption": 1},
+                   star_thresholds=[1, 10, 50, 100], max_adoption_band=4)
+        cfg["marketplace"]["download_thresholds"] = [100, 500, 1000, 5000]
         return p
 
     def test_stable_release_and_adoption(self):

@@ -170,7 +170,7 @@ def safe_shell(p, now, public):
     public.mkdir(parents=True, exist_ok=False)
     for name in vs.PUBLIC:
         if name == "index.html":
-            (public / name).write_text(html, encoding="utf-8")
+            (public / name).write_bytes(html.encode("utf-8"))
         else:
             shutil.copyfile(cp.ROOT / name, public / name)
 

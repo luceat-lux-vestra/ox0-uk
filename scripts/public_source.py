@@ -39,6 +39,7 @@ def public_url(value, host, *, root=False):
         path = unquote(u.path, errors="strict")
         valid = (value.startswith("https://") and vs.navigation_allowed(value) and
                  u.scheme == "https" and u.netloc == host and
+                 "?" not in value and "#" not in value and
                  not u.query and not u.fragment and u.path.startswith("/") and
                  vs.public_text_allowed(value) and vs.public_text_allowed(path) and
                  (root or u.path != "/") and "%" not in path and

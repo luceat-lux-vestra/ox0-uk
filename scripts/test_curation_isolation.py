@@ -117,15 +117,21 @@ class IsolationTest(unittest.TestCase):
                     cp.collect(self.p, None, None, NOW)
 
     def test_real_partial_publication_source_discards_incomplete_origin(self):
+        sources = {row["host"]: row for row in self.p["advanced"]["publications"]["sources"]}
+        names = {host: row["name"] for host, row in sources.items()}
+        feeds = {"https://" + host + row["path"] for host, row in sources.items()}
+        sitemaps = {"https://" + host + row["sitemap_path"] for host, row in sources.items()
+                    if "sitemap_path" in row}
+
         class Client:
             def get(self, url, host, limit, accept):
-                if url.endswith("/index.xml") or url.endswith("/rss/"):
+                if url in feeds:
                     links = ["first", "second"] if host == "ek.ox0.uk" else ["first"]
                     items = "".join(
                         f"<item><title>Public article {slug}</title><link>https://{host}/{slug}/</link>"
                         "<pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate></item>" for slug in links)
                     return ("<rss><channel>" + items + "</channel></rss>").encode()
-                if url.endswith("/sitemap.xml"):
+                if url in sitemaps:
                     return b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>'
                 if url == "https://ek.ox0.uk/second/":
                     raise core.CollectionError("page outage")
@@ -136,15 +142,15 @@ class IsolationTest(unittest.TestCase):
         cp.latest_cards.side_effect = real_latest_cards
         with patch.object(publications, "collect_locales", return_value={"first": "en"}):
             result, coverage = cp.collect(self.p, None, None, NOW, isolate=True)
-            self.assertEqual(result["partial_latest"], ["Knowledge"])
+            self.assertEqual(result["partial_latest"], [names["ek.ox0.uk"]])
             self.assertNotIn("unavailable", result)
             self.assertEqual({row["source"] for row in result["sections"]["latest"]},
-                             {"Research", "Writing"})
-            self.assertEqual(coverage["latest"]["Knowledge"]["status"], "unavailable")
-            self.assertEqual(coverage["latest"]["Research"]["status"], "complete")
+                             {names["r2a.ox0.uk"], names["blog.ox0.uk"]})
+            self.assertEqual(coverage["latest"][names["ek.ox0.uk"]]["status"], "unavailable")
+            self.assertEqual(coverage["latest"][names["r2a.ox0.uk"]]["status"], "complete")
             self.assertIsNone(cp.previous_selection(self.p, result, NOW))
             html = cp.render(self.p, result, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
-            self.assertIn("Updates temporarily unavailable: Knowledge.", html)
+            self.assertIn("Updates temporarily unavailable: " + names["ek.ox0.uk"] + ".", html)
             self.assertNotIn('href="https://ek.ox0.uk/first/"', html)
             with self.assertRaisesRegex(core.CollectionError, "page outage"):
                 cp.collect(self.p, None, None, NOW)
@@ -163,12 +169,17 @@ class IsolationTest(unittest.TestCase):
     def test_partial_latest_status_is_validated_and_digest_bound(self):
         self.cards["latest"] = [self.cards["latest"][1]]
         cp.latest_cards.return_value = self.cards["latest"]
-        self.latest.return_value = ([], {"Knowledge": {"status": "unavailable"},
-                                         "Writing": {"status": "complete"},
-                                         "Research": {"status": "complete"}})
+        names = {row["host"]: row["name"] for row in self.p["advanced"]["publications"]["sources"]}
+        knowledge, writing = names["ek.ox0.uk"], names["blog.ox0.uk"]
+        self.latest.return_value = ([], {name: {"status": "unavailable" if name == knowledge else "complete"}
+                                         for name in names.values()})
         s = self.collect()
-        for partial in (["Writing"], ["Unknown"], ["Knowledge", "Knowledge"],
-                        ["Knowledge", "Research", "Writing"], []):
+        self.assertEqual(s["partial_latest"], [knowledge])
+        unknown = "Unconfigured fixture source"
+        while unknown in names.values():
+            unknown += "X"
+        for partial in ([writing], [unknown], [knowledge, knowledge],
+                        list(names.values()), []):
             with self.subTest(partial=partial):
                 bad = deepcopy(s)
                 bad["partial_latest"] = partial

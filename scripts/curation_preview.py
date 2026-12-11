@@ -569,7 +569,7 @@ def build(p, api, client, now, target, previous=None, *, isolate=False, before_c
     with staged_directory(target) as tmp:
         public = tmp / "public"
         public.mkdir()
-        (public / "index.html").write_text(html, encoding="utf-8")
+        (public / "index.html").write_bytes(html.encode("utf-8"))
         for name in vs.PUBLIC:
             if name != "index.html":
                 shutil.copyfile(ROOT / name, public / name)

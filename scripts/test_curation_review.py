@@ -129,6 +129,35 @@ class SourcePolicyTest(unittest.TestCase):
              self.assertRaisesRegex(core.CollectionError, "requires public locale"):
             ac.load()
 
+    def test_empty_readme_excludes_only_confirmed_empty_candidate(self):
+        p = ac.load()
+        p["advanced"]["portfolio"].update(slots=2, min_score=6,
+                                         weights={"documented": 2, "stable_release": 4, "adoption": 1})
+        p["projects"] = [{"id": identity, "name": name, "featured": True,
+                          "display_name": name, "description": "Synthetic product."}
+                         for identity, name in ((101, "empty"), (102, "documented"))]
+
+        class API:
+            size = 0
+            def get(self, path):
+                return {"size": self.size if "/empty/" in path else 1}
+            def pages(self, path):
+                if "/empty/" in path:
+                    raise AssertionError("excluded candidate requested releases")
+                return [{"id": 1, "draft": False, "prerelease": False,
+                         "published_at": NOW.isoformat()}]
+
+        def meta(api, repo, expected):
+            return {"id": expected, "fork": False, "archived": False, "stargazers_count": 0}
+
+        api = API()
+        with patch.object(repositories, "repo_meta", side_effect=meta):
+            self.assertEqual([row["id"] for row in portfolio.collect_featured(api, p, NOW)], [102])
+            for invalid in (None, False, -1, "0", 0.0):
+                with self.subTest(size=invalid), self.assertRaises(core.CollectionError):
+                    api.size = invalid
+                    portfolio.collect_featured(api, p, NOW)
+
     def test_selected_featured_rechecked_after_other_candidates(self):
         p = ac.load()
         p["advanced"]["portfolio"].update(slots=2, min_score=6,

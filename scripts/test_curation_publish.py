@@ -49,6 +49,14 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(state["snapshot"], self.s)
         self.assertEqual(state["files"], result["files"])
 
+    def test_rendered_html_bytes_match_retention_hash_on_every_platform(self):
+        self.fresh(False)
+        html = cp.render(self.p, self.s, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
+        self.assertEqual((self.target / "public" / "index.html").read_bytes(), html.encode("utf-8"))
+        shell = self.root / "shell"
+        pub.safe_shell(self.p, NOW, shell)
+        self.assertNotIn(b"\r\n", (shell / "index.html").read_bytes())
+
     def test_fresh_unchanged_skips_deploy(self):
         result = self.fresh(True)
         self.assertFalse(result["deploy"])
