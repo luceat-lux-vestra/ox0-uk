@@ -24,9 +24,9 @@ class PublicationTest(unittest.TestCase):
         self.target = self.root / "output"
         self.state = self.root / "state" / "state.json"
 
-    def build(self, p, api, client, now, target, previous):
+    def build(self, p, api, client, now, target, previous, *, isolate=False):
         with patch.object(cp, "collect", return_value=(self.s, {})):
-            return self.real_build(p, api, client, now, target, previous)
+            return self.real_build(p, api, client, now, target, previous, isolate=isolate)
 
     def fresh(self, matches):
         self.real_build = cp.build
