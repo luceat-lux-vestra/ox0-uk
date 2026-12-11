@@ -21,6 +21,33 @@ POLICY = ROOT / "config" / "curation.json"
 API = "https://api.github.com"
 SLUG = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
+# Fixed read-only query: fetch only the latest close/reopen event and its
+# provider-identified closer, not arbitrary GraphQL operations or issue text.
+ISSUE_CLOSURE_QUERY = """query IssueClosure($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner isPrivate visibility
+    issue(number: $number) {
+      number url createdAt closedAt state stateReason
+      timelineItems(last: 1, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]) {
+        nodes {
+          __typename
+          ... on ClosedEvent {
+            createdAt
+            closer {
+              __typename
+              ... on PullRequest {
+                number url merged mergedAt
+                repository { nameWithOwner isPrivate visibility }
+                mergeCommit { oid }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}"""
+
 
 class CollectionError(RuntimeError):
     """Incomplete or inconsistent source; do not publish."""
@@ -229,10 +256,30 @@ class GitHub:
         need(path.startswith("/") and not path.startswith("//"), "invalid API path")
         url = API + path + ("?" + urlencode(query) if query else "")
         headers = {k: v for k, v in self.headers.items() if not public or k != "Authorization"}
+        return self._request(url, path, headers)
+
+    def issue_closure(self, repo, number):
+        parts = repo.split("/")
+        need(len(parts) == 2 and all(SLUG.fullmatch(part) and part not in {".", ".."}
+                                     for part in parts) and positive(number), "invalid closure identity")
+        need("Authorization" in self.headers, "public-read token required for issue closure")
+        payload = json.dumps({"query": ISSUE_CLOSURE_QUERY,
+                              "variables": {"owner": parts[0], "name": parts[1], "number": number}},
+                             ensure_ascii=True, allow_nan=False).encode("utf-8")
+        headers = {**self.headers, "Content-Type": "application/json"}
+        result = self._request(API + "/graphql", "/graphql", headers, payload)
+        need(isinstance(result, dict) and result.get("errors", []) == [] and
+             isinstance(result.get("data"), dict), "incomplete GitHub closure query")
+        repository = result["data"].get("repository")
+        if not isinstance(repository, dict):
+            raise VisibilityError("closure repository unavailable")
+        return repository
+
+    def _request(self, url, path, headers, data=None):
         waited = 0
         for attempt in range(self.limits["max_retries"] + 1):
             try:
-                with self.opener.open(Request(url, headers=headers),
+                with self.opener.open(Request(url, headers=headers, data=data),
                                       timeout=self.limits["timeout_seconds"]) as response:
                     raw = read_bounded(response, self.limits["max_response_bytes"])
                     return decode_json(raw, "GitHub")
