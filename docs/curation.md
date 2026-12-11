@@ -369,7 +369,13 @@ revalidation remains fail-closed; arbitrary internal assertions and resource
 exhaustion are not treated as expected source failures. Degraded publication
 still fails the workflow and does not advance observation state. Nested fence
 prefix scanning consumes input monotonically, without ambiguous whitespace
-backtracking. Final combined artifact validation remains mandatory.
+backtracking. Final combined artifact validation remains mandatory. Publication source names
+are safe configurable display labels; title normalization and icons follow
+the validated source origin rather than the label. The retention path uses
+the same selected-project eligibility check as fresh collection both before
+and after all other source collectors. A contradiction or unknown eligibility
+at the final check prevents retention, including a Focus-only family member
+or a Featured-only selection; the safe-shell fallback remains unchanged.
 
 ### Additional review hardening
 
