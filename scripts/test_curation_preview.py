@@ -62,9 +62,38 @@ class SnapshotTest(unittest.TestCase):
         self.assertNotIn("feed_order_only", first)
 
     def test_title_normalization_only_for_slug_shaped_quartz_titles(self):
-        self.assertEqual(cp.display_title("backlog-depth-vs-age", "Knowledge"), "Backlog depth vs age")
-        self.assertEqual(cp.display_title("Rust & Reliability", "Writing"), "Rust & Reliability")
-        self.assertEqual(cp.display_title("end-to-end-slo", "Writing"), "end-to-end-slo")
+        self.assertEqual(cp.display_title("backlog-depth-vs-age", "ek.ox0.uk"), "Backlog depth vs age")
+        self.assertEqual(cp.display_title("Rust & Reliability", "blog.ox0.uk"), "Rust & Reliability")
+        self.assertEqual(cp.display_title("end-to-end-slo", "blog.ox0.uk"), "end-to-end-slo")
+
+    def test_renamed_sources_preserve_origin_behavior_and_render(self):
+        self.p["advanced"]["publications"]["sources"][0]["name"] = "Notes"
+        self.p["advanced"]["publications"]["sources"][2]["name"] = "Articles"
+        with patch.object(fc, "policy_load", return_value=self.p):
+            self.assertEqual(ac.load(), self.p)
+        self.s["policy_sha256"] = cp.digest(self.p)
+        rows = self.s["sections"]["latest"]
+        rows[0].update(source="Notes", title="backlog-depth-vs-age")
+        rows[1].update(source="Articles", title="end-to-end-slo")
+        self.s["sections"]["latest"] = cp.latest_cards(self.p, rows)
+        html = cp.render(self.p, rehash(self.s), NOW, self.template)
+        self.assertIn('aria-hidden="true">▱</span>', html)
+        self.assertIn('aria-hidden="true">✎</span>', html)
+        self.assertIn("<small>Notes</small><strong>Backlog depth vs age</strong>", html)
+        self.assertIn("<small>Articles</small><strong>end-to-end-slo</strong>", html)
+
+    def test_invalid_source_display_name_rejected_in_policy_and_snapshot(self):
+        source = self.p["advanced"]["publications"]["sources"][0]
+        for name in ("", " Notes ", "한국어", "<b>Notes</b>", "stats.ox0.uk"):
+            with self.subTest(name=name):
+                source["name"] = name
+                with patch.object(fc, "policy_load", return_value=self.p), \
+                     self.assertRaisesRegex(fc.CollectionError, "invalid publication display name"):
+                    ac.load()
+                self.s["policy_sha256"] = cp.digest(self.p)
+                self.s["sections"]["latest"][0]["source"] = name
+                with self.assertRaises(fc.CollectionError):
+                    cp.validate_snapshot(self.p, rehash(self.s), NOW)
 
     def test_snapshot_tamper_digest_and_unknown_fields(self):
         bad = deepcopy(self.s)
