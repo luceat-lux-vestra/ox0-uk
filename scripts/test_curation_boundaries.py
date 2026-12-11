@@ -149,12 +149,10 @@ class BoundaryTest(unittest.TestCase):
         issue = {"number": 12, "state": "closed", "state_reason": "completed",
                  "created_at": "2025-01-01T00:00:00Z", "closed_at": NOW.isoformat()}
         for seconds, accepted in ((0, True), (-1, False)):
-            api = FixAPI(closure_date=issue["closed_at"])
-            raw = api.get("unused")
-            raw["merged_at"] = (NOW - timedelta(days=cfg["recent_fix_days"]) +
-                                timedelta(seconds=seconds)).isoformat()
-            with patch.object(api, "get", return_value=raw):
-                result = ac.verified_fix(api, "upstream/product", issue, NOW, cfg)
+            api = FixAPI(closure_date=issue["closed_at"],
+                         merged_at=(NOW - timedelta(days=cfg["recent_fix_days"]) +
+                                    timedelta(seconds=seconds)).isoformat())
+            result = ac.verified_fix(api, "upstream/product", issue, NOW, cfg)
             self.assertEqual(result is not None, accepted)
 
     def test_marketplace_absence_preserves_other_evidence(self):
