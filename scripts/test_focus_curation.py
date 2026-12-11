@@ -102,6 +102,11 @@ class PolicyTest(unittest.TestCase):
     def test_actual_policy_valid(self):
         self.assertEqual(fc.policy_load()["schema"], 1)
 
+    def test_current_catalogue_admits_only_product_activity(self):
+        # Re-admission of supporting evidence requires a deliberate policy review.
+        p = fc.policy_load()
+        self.assertTrue(all(row["role"] == "product" for row in p["projects"] if row["focus"]))
+
     def test_duplicate_identity_rejected(self):
         p = fixture_policy()
         p["projects"].append(deepcopy(p["projects"][0]))
