@@ -13,6 +13,8 @@ import curation_publish as pub
 import focus_curation as fc
 from test_curation_preview import fixture, NOW
 
+real_collect_impact = ac.collect_impact
+
 
 class IsolationTest(unittest.TestCase):
     def setUp(self):
@@ -139,6 +141,71 @@ class IsolationTest(unittest.TestCase):
         self.latest.side_effect = lambda *args: bl.collect_locales(
             api, self.p, source, lambda *args: {"fork": False, "archived": False, "default_branch": "main"})
         self.assertEqual(self.collect()["unavailable"], ["latest"])
+
+    def test_real_malformed_notable_detail_isolated(self):
+        owner = self.p["owner"]
+        class API:
+            def search(self, query):
+                if "is:pr" in query:
+                    return []
+                return [{"id": 12, "number": 12, "repository_url": fc.API + "/repos/upstream/product",
+                         "user": {"login": owner}, "state": "closed", "closed_at": NOW.isoformat()}]
+
+            def get(self, path):
+                if path == "/repos/upstream/product":
+                    return {"id": 123, "full_name": "upstream/product", "private": False,
+                            "visibility": "public", "fork": False, "archived": False}
+                if path == "/repos/upstream/product/issues/12":
+                    return []
+                raise AssertionError(path)
+
+        self.notable.side_effect = lambda *args: real_collect_impact(API(), self.p, NOW)
+        result = self.collect()
+        self.assertEqual(result["unavailable"], ["notable"])
+        for name in ("focus", "featured", "latest"):
+            self.assertEqual(result["sections"][name], self.cards[name])
+        with self.assertRaisesRegex(fc.CollectionError, "invalid GitHub object response"):
+            cp.collect(self.p, None, None, NOW)
+
+    def test_external_data_exceptions_stay_inside_each_section(self):
+        for name, collector in (("focus", self.focus), ("featured", self.featured),
+                                ("latest", self.latest), ("notable", self.notable)):
+            for error in fc.DATA_ERRORS:
+                with self.subTest(name=name, error=error):
+                    collector.side_effect = error("malformed source")
+                    result = self.collect()
+                    self.assertEqual(result["unavailable"], [name])
+                    for other in cp.SECTIONS:
+                        self.assertEqual(result["sections"][other],
+                                         [] if other == name else self.cards[other])
+                    with self.assertRaises(error):
+                        cp.collect(self.p, None, None, NOW)
+                    collector.side_effect = None
+
+    def test_projection_validated_before_section_completion(self):
+        self.cards["latest"][0]["url"] = "https://ek.ox0.uk/notes/stats%2Eox0.uk"
+        result = self.collect()
+        self.assertEqual(result["unavailable"], ["latest"])
+        self.assertEqual(result["sections"]["focus"], self.cards["focus"])
+        self.assertEqual(result["sections"]["notable"], self.cards["notable"])
+        html = cp.render(self.p, result, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
+        self.assertNotIn("stats%2Eox0.uk", html)
+        self.assertEqual(html.count("Automatic updates are temporarily unavailable."), 1)
+        with self.assertRaisesRegex(fc.CollectionError, "operations host in public card URL"):
+            cp.collect(self.p, None, None, NOW)
+
+    def test_invalid_focus_projection_clears_tie_breaker_before_featured(self):
+        self.cards["focus"][0]["completed"] = 0
+        result = self.collect()
+        self.assertEqual(result["unavailable"], ["focus"])
+        self.assertEqual(result["selection"]["selected"], [])
+        self.assertEqual(self.featured.call_args.args[3], [])
+        self.assertEqual(result["sections"]["featured"], self.cards["featured"])
+
+    def test_programmer_assertion_is_not_silently_degraded(self):
+        self.latest.side_effect = AssertionError("internal invariant")
+        with self.assertRaises(AssertionError):
+            self.collect()
 
     def test_total_failure_retains_original_exception_boundary(self):
         for method in (self.focus, self.featured, self.latest, self.notable):
