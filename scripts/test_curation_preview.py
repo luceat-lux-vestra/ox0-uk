@@ -17,15 +17,16 @@ STAMP = NOW.isoformat()
 
 
 def fixture(p):
+    labels = {row["host"]: row["name"] for row in p["advanced"]["publications"]["sources"]}
     ident = next(i for i, row in cp.catalogue(p).items() if row["name"] == "MarkFlow")
     sections = {
         "focus": [{**cp.project_card(p, ident, "focus"), "completed": 5, "active_days": 3}],
         "featured": [{**cp.project_card(p, ident, "featured"), "channels": ["JetBrains Marketplace"]}],
         "latest": [
-            {"source": "Knowledge", "title": "Backlog depth vs age", "url": "https://ek.ox0.uk/concepts/backlog-depth-vs-age",
+            {"source": labels["ek.ox0.uk"], "title": "Backlog depth vs age", "url": "https://ek.ox0.uk/concepts/backlog-depth-vs-age",
              "language": "ko", "published": None, "date_source": "feed_order_only",
              "url_evidence": "og_url_and_public_sitemap"},
-            {"source": "Writing", "title": "Rust & reliability", "url": "https://blog.ox0.uk/article-en/",
+            {"source": labels["blog.ox0.uk"], "title": "Rust & reliability", "url": "https://blog.ox0.uk/article-en/",
              "language": "en", "published": STAMP, "date_source": "page_publication_metadata",
              "url_evidence": "canonical"},
         ],
@@ -72,8 +73,10 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(cp.display_title("end-to-end-slo", "blog.ox0.uk"), "end-to-end-slo")
 
     def test_renamed_sources_preserve_origin_behavior_and_render(self):
-        self.p["advanced"]["publications"]["sources"][0]["name"] = "Notes"
-        self.p["advanced"]["publications"]["sources"][2]["name"] = "Articles"
+        labels = {row["host"]: row for row in self.p["advanced"]["publications"]["sources"]}
+        labels["ek.ox0.uk"]["name"] = "Notes"
+        labels["blog.ox0.uk"]["name"] = "Articles"
+        self.p["advanced"]["publications"]["sources"].reverse()
         with patch.object(fc, "policy_load", return_value=self.p):
             self.assertEqual(ac.load(), self.p)
         self.s["policy_sha256"] = cp.digest(self.p)
@@ -88,7 +91,8 @@ class SnapshotTest(unittest.TestCase):
         self.assertIn("<small>Articles</small> <strong>end-to-end-slo</strong>", html)
 
     def test_invalid_source_display_name_rejected_in_policy_and_snapshot(self):
-        source = self.p["advanced"]["publications"]["sources"][0]
+        source = next(row for row in self.p["advanced"]["publications"]["sources"]
+                      if row["host"] == "ek.ox0.uk")
         for name in ("", " Notes ", "한국어", "<b>Notes</b>", "stats.ox0.uk"):
             with self.subTest(name=name):
                 source["name"] = name
@@ -182,12 +186,47 @@ class SnapshotTest(unittest.TestCase):
 
     def test_previous_only_for_fresh_compatible_selection(self):
         self.assertEqual(cp.previous_selection(self.p, self.s, NOW), self.s["selection"])
-        self.assertIsNone(cp.previous_selection(self.p, self.s, NOW + timedelta(days=8)))
+        boundary = NOW + timedelta(days=self.p["snapshot"]["state_max_age_days"])
+        self.assertEqual(cp.previous_selection(self.p, self.s, boundary), self.s["selection"])
+        self.assertIsNone(cp.previous_selection(self.p, self.s, boundary + timedelta(seconds=1)))
         changed = deepcopy(self.p)
         changed["focus"]["daily_cap"] += 1
         self.assertIsNone(cp.previous_selection(changed, self.s, NOW))
+        boundary = NOW + timedelta(hours=self.p["snapshot"]["render_max_age_hours"])
+        cp.render(self.p, self.s, boundary, self.template)
         with self.assertRaisesRegex(fc.CollectionError, "too old"):
-            cp.render(self.p, self.s, NOW + timedelta(hours=25), self.template)
+            cp.render(self.p, self.s, boundary + timedelta(seconds=1), self.template)
+
+    def test_previous_cli_rejects_deep_input_before_old_schema_reset(self):
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path(root) / "previous.json"
+            output = Path(root) / "preview"
+            argv = ["curation_preview.py", "--output", str(output), "--previous", str(previous)]
+            nested = '{"schema":0,"unused":' + "[" * fc.MAX_JSON_DEPTH + "0" + "]" * fc.MAX_JSON_DEPTH + "}"
+            for value in (nested, '{"schema":true}', '{"schema":1.0}'):
+                previous.write_text(value, encoding="utf-8")
+                with self.subTest(value=value[:50]), patch("sys.argv", argv), \
+                     patch.object(cp, "build", wraps=cp.build), self.assertRaises(fc.CollectionError):
+                    cp.main()
+                self.assertFalse(output.exists())
+            self.assertIsNone(cp.previous_selection(self.p, {"schema": 0}, NOW))
+
+    def test_encoded_hangul_in_static_template_is_rejected(self):
+        template = self.template.replace("<!-- CURATION:FOCUS -->", "&#44032;<!-- CURATION:FOCUS -->")
+        with self.assertRaisesRegex(fc.CollectionError, "non-English or invalid site text"):
+            cp.render(self.p, self.s, NOW, template)
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "public"
+            target.mkdir()
+            for name in vs.PUBLIC:
+                path = target / name
+                if name == "index.html":
+                    path.write_text(cp.render(self.p, self.s, NOW, self.template).replace(
+                        "</main>", "&#xAC00;</main>"), encoding="utf-8")
+                else:
+                    path.write_bytes((cp.ROOT / name).read_bytes())
+            with self.assertRaisesRegex(SystemExit, "invalid public text characters"):
+                vs.validate(target)
 
     def test_empty_sections_without_invented_items(self):
         empty = deepcopy(self.s)
