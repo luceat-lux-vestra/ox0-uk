@@ -77,7 +77,11 @@ class IsolationTest(unittest.TestCase):
                 self.release_evidence = evidence
             evidence.clear = self.release_clear
             raise core.CollectionError("incomplete Focus")
+        def featured(*args):
+            self.release_clear.assert_called_once_with()
+            return []
         self.focus.side_effect = focus
+        self.featured.side_effect = featured
         s = self.collect()
         self.assertEqual(s["unavailable"], ["focus"])
         self.assertIs(self.featured.call_args.args[5], self.release_evidence)
@@ -117,6 +121,7 @@ class IsolationTest(unittest.TestCase):
                     cp.collect(self.p, None, None, NOW)
 
     def test_real_partial_publication_source_discards_incomplete_origin(self):
+        self.p["advanced"]["publications"]["max_items_per_feed"] = 2
         sources = {row["host"]: row for row in self.p["advanced"]["publications"]["sources"]}
         names = {host: row["name"] for host, row in sources.items()}
         feeds = {"https://" + host + row["path"] for host, row in sources.items()}

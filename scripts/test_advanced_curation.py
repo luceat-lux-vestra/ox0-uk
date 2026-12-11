@@ -60,6 +60,7 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(publics.english_title("  Rust — reliability  ", 100), "Rust — reliability")
 
     def test_rss_plain_projection(self):
+        self.cfg["max_items_per_feed"] = 3
         xml = b"""<rss version="2.0"><channel>
             <item><title>Concurrency</title><link>https://ek.ox0.uk/concepts/test</link>
             <pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate>
@@ -72,6 +73,46 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["title"], "Concurrency")
         self.assertNotIn("RAW BODY", str(rows))
+
+    def test_future_feed_date_uses_verified_page_authority(self):
+        xml = (f"<rss><channel><item><title>Concurrency</title><link>{self.url}</link>"
+               "<pubDate>Fri, 11 Dec 2026 10:00:00 GMT</pubDate></item></channel></rss>").encode()
+        self.cfg["max_items_per_feed"] = 1
+        row, = publications.parse_feed(xml, self.source, self.cfg, NOW)
+        result, reason = publications.verify_publication(Client(self.html()), row, self.source, self.cfg, NOW)
+        self.assertIsNone(reason)
+        self.assertEqual(result["published"], "2026-12-09T10:00:00+00:00")
+        result, reason = publications.verify_publication(Client(self.html(date=None)), row, self.source, self.cfg, NOW)
+        self.assertIsNone(result)
+        self.assertEqual(reason, "future_publication")
+
+    def test_sitemap_requested_only_for_matching_og_fallback(self):
+        source, cfg, url, html = self.source, self.cfg, self.url, self.html()
+        cfg["max_items_per_feed"] = 2
+        second = url + "-two"
+        feed = ("<rss><channel>" + "".join(
+            f"<item><title>Public article</title><link>{link}</link>"
+            "<pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate></item>"
+            for link in (url, second)) + "</channel></rss>").encode()
+        calls = []
+
+        class Source:
+            def get(self, link, host, limit, accept):
+                if link == "https://" + host + source["path"]:
+                    return feed
+                if link == "https://" + host + source["sitemap_path"]:
+                    calls.append(link)
+                    raise core.CollectionError("sitemap outage")
+                return html.replace(url, link).encode()
+
+        rows, report = publications.collect_publication_source(Source(), source, cfg, NOW, None, self.p)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(calls, [])
+        html = '<html lang="en"><meta property="og:url" content="' + url + '"></html>'
+        with self.assertRaisesRegex(core.CollectionError, "sitemap outage"):
+            publications.collect_publication_source(Source(), source, cfg, NOW, None, self.p)
+        self.assertEqual(len(calls), 1)
 
     def test_dtd_rejected(self):
         xml = b'<!DOCTYPE rss [<!ENTITY x SYSTEM "file:///etc/passwd">]><rss><channel/></rss>'
@@ -276,13 +317,14 @@ class FixAPI:
 class ImpactTest(unittest.TestCase):
     def setUp(self):
         self.cfg = ac.load()["advanced"]["impact"]
+        self.cfg["recent_fix_days"] = 2
         self.issue = {"number": 12, "state": "closed", "state_reason": "completed",
                       "created_at": "2025-01-01T00:00:00Z", "closed_at": PAST}
 
     def test_explicit_fix(self):
         for body in ("Fixes #12", "", "Edited after merge", "Related to #12"):
             with self.subTest(body=body):
-                result = contributions.verified_fix(FixAPI(body), "upstream/product", self.issue, NOW, self.cfg)
+                result = contributions.verified_fix(FixAPI(), "upstream/product", dict(self.issue, body=body), NOW, self.cfg)
                 self.assertEqual(result["fix_url"], "https://github.com/upstream/product/pull/30")
 
     def test_unconfirmed_closing_text_never_proves_fix(self):
@@ -296,8 +338,8 @@ class ImpactTest(unittest.TestCase):
                      "- ~~~\n  Fixes #12\n  ~~~", "<pre>\nFixes #12\n</pre>",
                      " " * 65536 + "Fixes #12"):
             with self.subTest(body=body[:80]):
-                self.assertIsNone(contributions.verified_fix(FixAPI(body, confirmed=False), "upstream/product",
-                                                  self.issue, NOW, self.cfg))
+                self.assertIsNone(contributions.verified_fix(FixAPI(confirmed=False), "upstream/product",
+                                                  dict(self.issue, body=body), NOW, self.cfg))
 
     def test_closer_must_identify_same_repository_merged_pr(self):
         for api in (FixAPI(merged=False), FixAPI(repo="another/project"),

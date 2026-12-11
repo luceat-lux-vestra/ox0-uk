@@ -89,6 +89,7 @@ class LocaleTest(unittest.TestCase):
                     bl.collect_locales(self.api, self.p, self.source, self.metadata)
 
     def test_publication_requires_locale_and_rss_intersection(self):
+        self.p["advanced"]["publications"]["max_items_per_feed"] = 3
         self.p["advanced"]["publications"]["sources"] = [self.source]
         expected_feed = "https://" + self.source["host"] + self.source["path"]
         class Feed:

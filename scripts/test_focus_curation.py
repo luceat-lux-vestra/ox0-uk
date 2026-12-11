@@ -23,6 +23,16 @@ NOW = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
 def fixture_policy():
     p = core.policy_load()
     p["owner"] = "example"
+    # Synthetic cases deliberately do not depend on shipped editorial rules.
+    p["classification"] = {
+        "noise_title": r"^(?:ci|build|chore|governance)(?:\([^)]*\))?:|\((?:ci|deps|governance|qodana|codeql|workflow|security|release)[^)]*\):",
+        "proof_title": r"\b(?:test|proof|verify|validation|validate|benchmark|probe|reproduc|correctness|recovery|conformance|contract|fixture)",
+        "proof_noise_title": r"\b(?:warm|cache|shard|consolidat|deduplicat|share|reuse|bootstrap|setup|cadence|runner|retention|indexing)",
+        "product_path": r"(?:^|/)(?:src/(?!test(?:s|Fixtures)?/|integrationTest/)|(?:app|apps|Sources|sources|lib|engine|runtime|extension|extensions|protocol)/)",
+        "proof_path": r"(?:^|/)(?:tests?|integrationTest|testFixtures|e2e|benchmarks?|proof|fixtures)(?:/|$)|(?:^|/)(?:test_[^/]+|[^/]+_test)\.py$",
+        "excluded_path": r"^(?:\.github/|docs/|scripts/|tools/|AGENTS\.md$|README(?:\.|$))|(?:^|/)(?:build|target|node_modules)(?:/|$)|(?:^|/)(?:Cargo\.lock|package-lock\.json|pnpm-lock\.yaml|gradle\.lockfile|build\.gradle(?:\.kts)?|Cargo\.toml|package\.json)$",
+        "support_path": r"(?:^|/)(?:workloads?|benchmarks?|scenarios?|tests?|proof)(?:/|$)",
+    }
     p["projects"] = [
         {"id": 101, "name": "alpha", "family": 101, "role": "product", "focus": True},
         {"id": 102, "name": "beta", "family": 102, "role": "product", "focus": True},
