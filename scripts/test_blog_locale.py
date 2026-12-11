@@ -52,6 +52,20 @@ class LocaleTest(unittest.TestCase):
         with self.assertRaisesRegex(fc.CollectionError, "duplicate Blog locale"):
             bl.collect_locales(self.api, self.p, self.source, self.metadata)
 
+    def test_malformed_manifest_is_collection_failure(self):
+        original = self.api.get
+        for payload in ("%%%", base64.b64encode(b"\xff").decode(),
+                        base64.b64encode(b"{broken").decode(),
+                        base64.b64encode(b"[]").decode(),
+                        base64.b64encode(b'{"variants":[null]}').decode()):
+            def get(path, **query):
+                if path.endswith("/article.json"):
+                    return {"encoding": "base64", "content": payload}
+                return original(path, **query)
+            with self.subTest(payload=payload), patch.object(self.api, "get", side_effect=get):
+                with self.assertRaises(fc.CollectionError):
+                    bl.collect_locales(self.api, self.p, self.source, self.metadata)
+
     def test_publication_requires_locale_and_rss_intersection(self):
         self.p["advanced"]["publications"]["sources"] = [self.source]
         class Feed:
