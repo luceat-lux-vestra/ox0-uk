@@ -66,6 +66,18 @@ class LocaleTest(unittest.TestCase):
                 with self.assertRaises(fc.CollectionError):
                     bl.collect_locales(self.api, self.p, self.source, self.metadata)
 
+    def test_malformed_api_shapes_fail_as_collection_error(self):
+        original = self.api.get
+        for path_part, payload in (("/commits/", []), ("/posts", [None]),
+                                   ("/article.json", []), ("/article.json", None)):
+            def get(path, **query):
+                if path_part in path and (path_part != "/posts" or path.endswith("/posts")):
+                    return payload
+                return original(path, **query)
+            with self.subTest(path_part=path_part, payload=payload), patch.object(self.api, "get", side_effect=get):
+                with self.assertRaises(fc.CollectionError):
+                    bl.collect_locales(self.api, self.p, self.source, self.metadata)
+
     def test_publication_requires_locale_and_rss_intersection(self):
         self.p["advanced"]["publications"]["sources"] = [self.source]
         class Feed:
