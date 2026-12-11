@@ -22,9 +22,12 @@ def require(condition, message):
         raise SystemExit(f"FAIL: {message}")
 
 
+def public_text_allowed(value):
+    return not any(host in value.casefold() for host in FORBIDDEN)
+
+
 def check_public_text(value, context):
-    require(not any(host in value.casefold() for host in FORBIDDEN),
-            f"operations host in {context}")
+    require(public_text_allowed(value), f"operations host in {context}")
 
 
 class Site(HTMLParser):
