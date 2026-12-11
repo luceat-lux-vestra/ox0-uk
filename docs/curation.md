@@ -304,8 +304,10 @@ Publication decisions:
   rankings). Never copy old cards into this artifact or advance cached selection.
   Featured uses no Focus tie-breaker if Focus failed. Project sections share a
   visibility boundary: a confirmed project visibility failure suppresses both;
-  other project failures require rechecking the surviving selected projects.
-  Strict preview still requires all four collectors. A degraded publication fails
+  every surviving selected project is rechecked after all collectors, including
+  successful and strict preview runs. A failed final eligibility confirmation
+  suppresses both project sections (strict preview fails). Strict preview still
+  requires all four collectors. A degraded publication fails
   the workflow after byte verification, including no-change decisions.
 - All-section collection failure: no state advance. A prior compatible observation at most
   48 hours old may be retained in place (never re-rendered for deployment)
@@ -345,4 +347,4 @@ PR-file pagination uses a dedicated configured budget covering the 3,000-file li
 
 ### Additional review hardening
 
-A valid bounded Marketplace response with no eligible stable update supplies no Marketplace maturity evidence; GitHub release evidence remains independent. Malformed eligibility, identity and transport errors still fail closed. Closing-prose scanning preserves comment/fence order and ignores tab-indented code; upstream fix merge dates must satisfy the same recency window as authored merged PRs. Template contents are not document metadata. UTC overflow, insufficient search budgets and identity mismatches fail through the appropriate collection/visibility gates; HTTP error responses close before retry. Standalone preview validates all staged public files before its atomic rename.
+A valid bounded Marketplace response with no eligible stable update supplies no Marketplace maturity evidence; GitHub release evidence remains independent. Malformed eligibility, identity and transport errors still fail closed. Closing-prose scanning preserves comment/fence order and ignores tab-indented code; ambiguous nested/container fences conservatively disqualify inferred closing evidence for the body rather than attempting a full GFM parser; upstream fix merge dates must satisfy the same recency window as authored merged PRs. Template and text-only element contents (including scripting-enabled noscript) are not document metadata. UTC overflow, insufficient search budgets and identity mismatches fail through the appropriate collection/visibility gates; HTTP error responses close before retry. Standalone preview validates all staged public files before its atomic rename.
