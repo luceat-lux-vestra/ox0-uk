@@ -181,6 +181,16 @@ class SnapshotTest(unittest.TestCase):
         with self.assertRaisesRegex(core.CollectionError, "invalid publication date"):
             cp.validate_snapshot(self.p, rehash(bad), NOW)
 
+    def test_singular_focus_labels_and_bounded_language(self):
+        s = deepcopy(self.s)
+        s["sections"]["focus"][0].update(completed=1, active_days=1)
+        html = cp.render(self.p, rehash(s), NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
+        self.assertIn("1 completed activity</span>", html)
+        self.assertIn("1 active day</span>", html)
+        s["sections"]["latest"][0]["language"] = "ko-" + "a-" * 40 + "KR"
+        with self.assertRaisesRegex(core.CollectionError, "invalid publication language"):
+            cp.validate_snapshot(self.p, rehash(s), NOW)
+
     def test_blog_requires_english_and_canonical(self):
         for key, value in (("language", "ko"), ("url_evidence", "og_url_and_public_sitemap")):
             bad = deepcopy(self.s)

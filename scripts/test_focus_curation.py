@@ -57,6 +57,7 @@ class Scripted(gh.GitHub):
         p = fixture_policy()
         p["collection"]["page_size"] = 2
         p["collection"]["max_pages"] = 2
+        p["collection"]["max_search_results"] = 1000
         super().__init__(p)
         self.responses = list(responses)
         self.calls = []

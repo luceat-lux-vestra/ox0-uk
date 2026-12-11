@@ -155,7 +155,7 @@ class IsolationTest(unittest.TestCase):
             self.assertEqual(coverage["latest"][names["r2a.ox0.uk"]]["status"], "complete")
             self.assertIsNone(cp.previous_selection(self.p, result, NOW))
             html = cp.render(self.p, result, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
-            self.assertIn("Updates temporarily unavailable: " + names["ek.ox0.uk"] + ".", html)
+            self.assertIn("Updates temporarily unavailable: " + cp.e(names["ek.ox0.uk"]) + ".", html)
             self.assertNotIn('href="https://ek.ox0.uk/first/"', html)
             with self.assertRaisesRegex(core.CollectionError, "page outage"):
                 cp.collect(self.p, None, None, NOW)

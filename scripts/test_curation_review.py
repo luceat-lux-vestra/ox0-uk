@@ -29,6 +29,7 @@ def response(data=b"{}", length=None, error=None, url="https://ek.ox0.uk/test"):
     res = MagicMock()
     res.__enter__.return_value = res
     res.headers = Message()
+    res.status = 200
     if length is not None:
         res.headers["Content-Length"] = str(length)
     res.geturl.return_value = url
@@ -60,6 +61,33 @@ class TransportTest(unittest.TestCase):
         opener = MagicMock()
         opener.open.return_value = response(length=2)
         self.assertEqual(publics.request_public(opener, url, "ek.ox0.uk", 10, "application/json", 1), b"{}")
+
+    def test_public_request_requires_full_representation(self):
+        url = "https://ek.ox0.uk/test"
+        for status, content_range in ((206, None), (200, "bytes 0-1/10"), (204, None)):
+            res = response(length=2)
+            res.status = status
+            if content_range:
+                res.headers["Content-Range"] = content_range
+            opener = MagicMock()
+            opener.open.return_value = res
+            with self.assertRaisesRegex(core.CollectionError, "full HTTP 200"):
+                publics.request_public(opener, url, "ek.ox0.uk", 10, "application/json", 1)
+            res.read.assert_not_called()
+        self.assertIsNone(publics.public_url("https://ek.ox0.uk/caf\u00e9", "ek.ox0.uk"))
+        self.assertEqual(publics.public_url("https://ek.ox0.uk/caf%C3%A9", "ek.ox0.uk"),
+                         "https://ek.ox0.uk/caf%C3%A9")
+
+    def test_malformed_release_flags_never_cached(self):
+        class API:
+            def pages(self, path):
+                return [dict(id=1, draft=False, prerelease="false")]
+        api = API()
+        evidence = repositories.ReleaseEvidence(api)
+        with self.assertRaisesRegex(core.CollectionError, "invalid release flags"):
+            evidence.get(101, "example/project")
+        api.pages = lambda path: [dict(id=1, draft=False, prerelease=True)]
+        self.assertEqual(evidence.get(101, "example/project"), ())
 
     def test_public_worker_has_hard_deadline(self):
         with self.assertRaisesRegex(core.CollectionError, "deadline exceeded"):
@@ -128,6 +156,7 @@ class TransportTest(unittest.TestCase):
         limits = self.p["collection"]
         self.assertGreaterEqual(limits["max_pr_file_pages"] * limits["page_size"], limits["max_pr_files"])
         api = Scripted([[{"id": i}, {"id": i+1}] for i in range(0, 60, 2)])
+        api.limits["max_pr_file_pages"] = 30
         self.assertEqual(len(api.pages("/repos/example/product/pulls/7/files", expected=60)), 60)
         self.assertEqual(len(api.calls), 30)
         with self.assertRaisesRegex(core.CollectionError, "pagination cap"):

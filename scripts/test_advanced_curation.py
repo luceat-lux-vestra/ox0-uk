@@ -70,8 +70,9 @@ class PublicationTest(unittest.TestCase):
             <item><title>Undated</title><link>https://ek.ox0.uk/undated</link></item>
             </channel></rss>"""
         rows = publications.parse_feed(xml, self.source, self.cfg, NOW)
-        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["title"], "Concurrency")
+        self.assertIsNone(rows[1]["feed_date"])
         self.assertNotIn("RAW BODY", str(rows))
 
     def test_future_feed_date_uses_verified_page_authority(self):
@@ -85,6 +86,36 @@ class PublicationTest(unittest.TestCase):
         result, reason = publications.verify_publication(Client(self.html(date=None)), row, self.source, self.cfg, NOW)
         self.assertIsNone(result)
         self.assertEqual(reason, "future_publication")
+
+    def test_missing_feed_date_requires_page_evidence(self):
+        row = dict(self.row, feed_date=None)
+        result, reason = publications.verify_publication(Client(self.html()), row, self.source, self.cfg, NOW)
+        self.assertIsNone(reason)
+        self.assertEqual(result["published"], "2026-12-09T10:00:00+00:00")
+        result, reason = publications.verify_publication(Client(self.html(date=None)), row, self.source, self.cfg, NOW)
+        self.assertIsNone(result)
+        self.assertEqual(reason, "publication_date_not_confirmed")
+
+    def test_language_and_unclosed_foreign_metadata_rejected(self):
+        for tag in ("en-" + "a-" * 40 + "US", "en-abcdefghi"):
+            result, reason = publications.verify_publication(Client(self.html(lang=tag)), self.row, self.source, self.cfg, NOW)
+            self.assertIsNone(result)
+            self.assertEqual(reason, "page_language_not_confirmed")
+        html = ('<html lang="en"><meta property="og:url" content="' + self.url +
+                '"><svg><title>unclosed<link rel="canonical" href="https://ek.ox0.uk/other">')
+        result, reason = publications.verify_publication(Client(html), self.row, self.source, self.cfg, NOW, {self.url})
+        self.assertIsNone(result)
+        self.assertEqual(reason, "ambiguous_page_metadata")
+
+    def test_origin_budget_passes_remaining_timeout_and_rejects_late_result(self):
+        from unittest.mock import patch
+        client = publics.FeedClient(self.p)
+        with patch.object(publications.time, "monotonic", side_effect=[0, 3, 11]), \
+             patch.object(client, "get", return_value=b"{}") as get:
+            budget = publications.OriginBudget(client, 10)
+            with self.assertRaisesRegex(core.CollectionError, "origin deadline"):
+                budget.get(self.url, self.source["host"], 10, "text/html")
+            self.assertEqual(get.call_args.kwargs["timeout"], 7)
 
     def test_sitemap_requested_only_for_matching_og_fallback(self):
         source, cfg, url, html = self.source, self.cfg, self.url, self.html()
@@ -399,15 +430,19 @@ class ImpactTest(unittest.TestCase):
                                           NOW, self.cfg))
 
     def test_short_report_not_notable(self):
-        self.assertEqual(ranking.evidence_score("Bug report", self.cfg), (0, []))
+        self.assertEqual(ranking.evidence_score("Bug report", {"min_body_chars": 20, "signals": {}}), (0, []))
 
     def test_evidence_signals_not_raw_body(self):
         body = ("Steps to reproduce. Expected result. Actual result. Root cause. "
                 "Measurement: 20 MiB. Environment: Linux. " * 4)
-        score, reasons = ranking.evidence_score(body, self.cfg)
-        self.assertGreaterEqual(score, self.cfg["min_score"])
-        self.assertIn("reproduction", reasons)
-        self.assertIn("measurement", reasons)
+        cfg = {"min_body_chars": 30, "signals": {
+            "reproduction": {"pattern": r"steps to reproduce", "points": 2},
+            "measurement": {"pattern": r"\d+ MiB", "points": 3},
+            "unmatched": {"pattern": "unrelated signal", "points": 9},
+        }}
+        score, reasons = ranking.evidence_score(body, cfg)
+        self.assertEqual(score, 5)
+        self.assertEqual(reasons, ["measurement", "reproduction"])
         self.assertNotIn(body, str(reasons))
 
     def test_outcome_and_upstream_diversity(self):

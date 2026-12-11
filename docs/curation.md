@@ -53,8 +53,26 @@ evidence is fetched once on demand only for a matching OG fallback; explicit
 canonical evidence needs no sitemap. A future RSS timestamp is rejected
 when used as the date authority, not when superseded by verified page metadata.
 State and preview output paths must be disjoint; a directory state destination
-is invalid before collection. Local destination inspection errors abort without
-source recovery.
+is invalid before collection. The state directory and temporary observation file
+are prepared before the output commit; the final state is replaced only after
+the output passes verification. Local destination inspection and preparation
+errors abort without source recovery. A late state replacement failure still
+aborts rather than returning a publication decision.
+
+Each publication origin has a configured monotonic time budget
+(`advanced.publications.max_origin_seconds`, initially 120 seconds, chosen to
+leave ample headroom for the 30-minute refresh job). Its feed, page and sitemap
+workers use the smaller of the remaining budget and the per-request timeout.
+The complete Blog locale catalogue read also runs within the remaining budget.
+Expiry discards that origin's partial evidence; other origins remain eligible.
+This is an origin budget, not a guarantee on the total GitHub collection or
+the operating system's process-creation time. Public URL evidence uses ASCII
+wire URLs (non-ASCII paths must already be percent-encoded); require complete
+HTTP 200 responses without Content-Range. Language tags are bounded to the
+accepted application subset (63 characters, 1–8-character subtags). A missing
+or invalid RSS date is not fatal when verified page publication metadata
+supplies the date; fallback requires a usable RSS date. Incomplete foreign
+or inert metadata contexts cannot establish absence of a canonical.
 
 The historical design/probe sections below document evolution, not additional
 live services or active alternative implementations.

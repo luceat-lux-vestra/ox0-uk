@@ -126,6 +126,22 @@ class PublicationTest(unittest.TestCase):
             self.assertFalse(self.target.exists())
         self.assertTrue(self.fresh(False)["fresh"])
 
+    def test_state_preparation_failure_keeps_output_retryable(self):
+        blocked = self.root / "blocked"
+        blocked.write_text("unchanged")
+        with patch.object(cp, "collect", return_value=(self.s, {})), \
+             patch.object(pub, "recover_after_collection_failure") as recover, \
+             self.assertRaises(cp.PreviewCommitError):
+            pub.refresh(self.p, None, None, NOW, self.target, blocked / "child" / "state.json")
+        recover.assert_not_called()
+        self.assertFalse(self.target.exists())
+        self.assertEqual(blocked.read_text(), "unchanged")
+        with patch.object(pub, "prepare_observation", side_effect=OSError("disk full")), \
+             self.assertRaises(cp.PreviewCommitError):
+            self.fresh(False)
+        self.assertFalse(self.target.exists())
+        self.assertTrue(self.fresh(False)["fresh"])
+
     def test_late_destination_permission_error_never_recovers_as_source_outage(self):
         original = Path.exists
 
