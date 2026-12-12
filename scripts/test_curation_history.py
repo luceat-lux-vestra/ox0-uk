@@ -31,6 +31,7 @@ class FakeSearch:
 class HistoryTest(unittest.TestCase):
     def setUp(self):
         self.p = fixture_policy()
+        self.p["collection"]["max_history_queries"] = 5
         self.left = QUERY + " created:<2008-01-03"
         self.right = QUERY + " created:>=2008-01-03"
 

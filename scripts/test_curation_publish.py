@@ -57,6 +57,24 @@ class PublicationTest(unittest.TestCase):
         pub.safe_shell(self.p, NOW, shell)
         self.assertNotIn(b"\r\n", (shell / "index.html").read_bytes())
 
+    def test_public_file_cap_blocks_fresh_and_safe_shell_before_commit(self):
+        self.p["publication"]["max_live_file_bytes"] = 1
+        with self.assertRaisesRegex(cp.PreviewCommitError, "live verification size cap"):
+            self.fresh(False)
+        self.assertFalse(self.target.exists())
+        self.assertFalse(self.state.exists())
+        with patch.object(cp, "build", side_effect=core.CollectionError("source")), \
+             patch.object(pub, "live_matches") as live, \
+             self.assertRaisesRegex(cp.PreviewCommitError, "live verification size cap"):
+            pub.refresh(self.p, None, None, NOW, self.target, self.state)
+        live.assert_not_called()
+        self.assertFalse(self.target.exists())
+        self.assertFalse(self.state.exists())
+        public = self.root / "size-boundary"
+        pub.safe_shell(self.p, NOW, public)
+        self.p["publication"]["max_live_file_bytes"] = max(path.stat().st_size for path in public.iterdir())
+        cp.require_live_readable(self.p, public)
+
     def test_fresh_unchanged_skips_deploy(self):
         result = self.fresh(True)
         self.assertFalse(result["deploy"])

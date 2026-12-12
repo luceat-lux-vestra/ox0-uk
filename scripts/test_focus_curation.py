@@ -150,10 +150,18 @@ class PolicyTest(unittest.TestCase):
                      self.assertRaisesRegex(SystemExit, "prior snapshot schema mismatch"):
                     fc.main()
                 collect.assert_not_called()
-            for prior in ({"schema": 1, "selection": {}}, {}):
+            for prior in ({"schema": 1, "selection": {}}, {"schema": 1, "selection": None},
+                          {}, None, {"selected": None}):
                 previous.write_text(json.dumps(prior), encoding="utf-8")
                 with self.subTest(prior=prior), patch("sys.argv", argv), \
                      patch.object(fc, "policy_load", return_value=p), \
+                     patch.object(fc, "collect") as collect, \
+                     self.assertRaisesRegex(SystemExit, "invalid prior selection"):
+                    fc.main()
+                collect.assert_not_called()
+            for prior in ({"schema": 1, "selection": {"selected": []}}, {"selected": []}):
+                previous.write_text(json.dumps(prior), encoding="utf-8")
+                with patch("sys.argv", argv), patch.object(fc, "policy_load", return_value=p), \
                      patch.object(fc, "collect", side_effect=core.CollectionError("collection reached")), \
                      self.assertRaisesRegex(SystemExit, "collection reached"):
                     fc.main()

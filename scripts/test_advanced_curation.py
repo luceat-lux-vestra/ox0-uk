@@ -363,6 +363,42 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(row["date_source"], "feed_order_only")
         self.assertEqual(row["sort_at"], "2026-12-09T10:00:00+00:00")
 
+    def test_quartz_feed_authority_rejected(self):
+        from unittest.mock import patch
+        for source in self.cfg["sources"]:
+            if source["host"] == "blog.ox0.uk":
+                continue
+            bad = dict(source, date_authority="feed")
+            with self.subTest(host=source["host"]), self.assertRaisesRegex(core.CollectionError, "date authority"):
+                publications.verify_publication(Client(self.html(date=None)), self.row, bad, self.cfg, NOW)
+            source["date_authority"] = "feed"
+            try:
+                with patch.object(core, "policy_load", return_value=self.p), \
+                     self.assertRaisesRegex(core.CollectionError, "invalid feed policy"):
+                    ac.load()
+            finally:
+                source["date_authority"] = "page_or_feed_order"
+
+    def test_malformed_date_rejects_article_without_feed_fallback(self):
+        for date in ("unknown", "2026-99-99T00:00:00Z"):
+            result, reason = publications.verify_publication(Client(self.html(date=date)), self.row, self.source, self.cfg, NOW)
+            self.assertIsNone(result)
+            self.assertEqual(reason, "invalid_publication_date")
+        result, reason = publications.verify_publication(Client(self.html()), self.row, self.source, self.cfg, NOW)
+        self.assertIsNone(reason)
+        self.assertIsNotNone(result)
+
+    def test_abrupt_comment_cannot_hide_conflicting_canonical(self):
+        prefix = '<html lang="en"><meta property="og:url" content="' + self.url + '">'
+        conflict = '<link rel="canonical" href="https://ek.ox0.uk/other">'
+        for opening in ("<!-->", "<!--->", "<!-- text --!>", "<!-- text -- >"):
+            result, reason = publications.verify_publication(Client(prefix + opening + conflict + "<!-- ordinary --></html>"), self.row, self.source, self.cfg, NOW, {self.url})
+            self.assertIsNone(result)
+            self.assertEqual(reason, "ambiguous_page_metadata")
+        result, reason = publications.verify_publication(Client(prefix + "<!-- ordinary --></html>"), self.row, self.source, self.cfg, NOW, {self.url})
+        self.assertIsNone(reason)
+        self.assertEqual(result["url_evidence"], "og_url_and_public_sitemap")
+
     def test_publisher_rss_date(self):
         source = self.blog
         url = "https://blog.ox0.uk/real-english/"

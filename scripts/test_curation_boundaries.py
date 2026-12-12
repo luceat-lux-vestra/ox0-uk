@@ -30,9 +30,10 @@ class BoundaryTest(unittest.TestCase):
         self.p = ac.load()
 
     def test_github_decoder_normalizes_nested_json(self):
-        api = gh.GitHub(self.p)
         depth = core.MAX_JSON_DEPTH + 1
         raw = b"[" * depth + b"0" + b"]" * depth
+        self.p["collection"]["max_response_bytes"] = len(raw)
+        api = gh.GitHub(self.p)
         response = BytesIO(raw)
         response.headers = Message()
         response.headers["Content-Length"] = str(len(raw))

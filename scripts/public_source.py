@@ -95,6 +95,11 @@ def request_public(opener, url, host, limit, accept, timeout, *, live=False):
             core.need(response.geturl() == url, "publication redirect rejected")
             core.need(response.status == 200 and "Content-Range" not in response.headers,
                       "public source requires full HTTP 200 response")
+            if live:
+                codings = response.headers.get_all("Content-Encoding") or []
+                core.need(not codings or all(part.strip().lower() == "identity"
+                          for coding in codings for part in coding.split(",")),
+                          "live verification requires identity content encoding")
             return transport.read_bounded(response, limit)
     except HTTPError as exc:
         code = exc.code

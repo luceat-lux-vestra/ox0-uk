@@ -15,7 +15,7 @@ from curation_core import (POLICY, CollectionError, VisibilityError, decode_json
                            need, policy_load, positive, read_bounded_file, utc)
 from github_source import API, GitHub, get_object
 from curation_rank import focus_rank, focus_select
-from repository_source import ReleaseEvidence
+from repository_source import ReleaseEvidence, repo_meta
 
 
 @dataclass(frozen=True)
@@ -48,15 +48,7 @@ def classify(title, paths, policy, role):
 def metadata(api, policy, row):
     # Same narrowly scoped public-read credential as the activity collector.
     # Explicit visibility and immutable identity, not anonymous transport, gate access.
-    data = api.get("/repos/" + policy["owner"] + "/" + row["name"])
-    if (not isinstance(data, dict) or type(data.get("id")) is not int or
-            data["id"] != row["id"] or not isinstance(data.get("full_name"), str) or
-            data["full_name"].casefold() != (policy["owner"] + "/" + row["name"]).casefold()):
-        raise VisibilityError("repository identity changed")
-    if data.get("visibility") != "public" or data.get("private") is not False:
-        raise VisibilityError("catalogued repository is no longer confirmed public")
-    need(type(data.get("archived")) is bool and type(data.get("fork")) is bool,
-         "missing repository eligibility metadata")
+    data = repo_meta(api, policy["owner"] + "/" + row["name"], row["id"])
     branch = data.get("default_branch")
     need(isinstance(branch, str) and branch, "missing default branch")
     return (not data["archived"] and not data["fork"], branch)
@@ -161,6 +153,9 @@ def main():
             need(type(previous.get("schema")) is int and previous["schema"] == p["schema"],
                  "prior snapshot schema mismatch")
             previous = previous["selection"]
+        if args.previous:
+            need(isinstance(previous, dict) and isinstance(previous.get("selected"), list),
+                 "invalid prior selection")
         eligible, events, coverage = collect(GitHub(p, os.getenv("GITHUB_TOKEN")), p, now)
         ranked = focus_rank(p, eligible, events, now)
         selection = focus_select(p, ranked, now, previous)

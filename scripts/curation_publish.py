@@ -196,6 +196,7 @@ def recover_after_collection_failure(p, api, client, now, target, state, exc):
     with cp.staged_directory(target) as tmp:
         safe_shell(p, now, tmp / "public")
         validate_public(tmp / "public")
+        cp.require_live_readable(p, tmp / "public")
     return publication_decision(p, "safe_shell", manifest(target / "public"))
 
 

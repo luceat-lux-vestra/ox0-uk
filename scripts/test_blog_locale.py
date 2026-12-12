@@ -56,7 +56,9 @@ class LocaleTest(unittest.TestCase):
     def test_pinned_locale_projection(self):
         rows = bl.collect_locales(self.api, self.p, self.source, self.metadata)
         self.assertEqual(rows, {"english": "en", "korean": "ko-KR"})
-        self.assertEqual(len(self.checked), 2)
+        catalogue = self.source["locale_catalogue"]
+        expected = (self.p["owner"] + "/" + catalogue["repo"], catalogue["id"])
+        self.assertEqual(self.checked, [expected, expected])
         for path, query in self.api.calls[1:]:
             self.assertEqual(query, {"ref": "a" * 40})
 

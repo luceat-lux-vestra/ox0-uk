@@ -79,6 +79,25 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(publics.public_url("https://ek.ox0.uk/caf%C3%A9", "ek.ox0.uk"),
                          "https://ek.ox0.uk/caf%C3%A9")
 
+    def test_live_verification_requires_identity_content_encoding(self):
+        url = "https://ek.ox0.uk/test"
+        for headers in (["gzip"], [""], ["identity", "br"], ["identity, gzip"]):
+            res = response(length=2)
+            for value in headers:
+                res.headers["Content-Encoding"] = value
+            opener = MagicMock()
+            opener.open.return_value = res
+            with self.subTest(headers=headers), self.assertRaisesRegex(core.CollectionError, "identity content encoding"):
+                publics.request_public(opener, url, "ek.ox0.uk", 10, "application/json", 1, live=True)
+            res.read.assert_not_called()
+        for headers in ([], ["Identity"]):
+            res = response(length=2)
+            for value in headers:
+                res.headers["Content-Encoding"] = value
+            opener = MagicMock()
+            opener.open.return_value = res
+            self.assertEqual(publics.request_public(opener, url, "ek.ox0.uk", 10, "application/json", 1, live=True), b"{}")
+
     def test_chunked_wire_framing_requires_complete_terminator(self):
         class Socket:
             def __init__(self, data):

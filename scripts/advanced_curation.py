@@ -10,7 +10,7 @@ import curation_core as core
 import github_source as gh
 from public_source import editorial_text_allowed, public_url, FeedClient
 from portfolio_source import collect_featured
-from publication_source import collect_latest
+from publication_source import collect_latest, date_authority_allowed
 from contribution_source import collect_impact
 
 
@@ -49,7 +49,7 @@ def load():
         host = source["host"]
         core.need(host in {"ek.ox0.uk", "r2a.ox0.uk", "blog.ox0.uk"} and
                 public_url("https://" + host + source["path"], host) and
-                source["date_authority"] in {"page", "feed", "page_or_feed_order"} and
+                date_authority_allowed(source) and
                 source["allowed_languages"] == (["en"] if host == "blog.ox0.uk" else ["en", "ko"]),
                 "invalid feed policy")
         core.need(source["url_authority"] == ("canonical" if host == "blog.ox0.uk" else "canonical_or_og_sitemap") and

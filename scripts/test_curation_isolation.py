@@ -45,6 +45,7 @@ class IsolationTest(unittest.TestCase):
         mock(cp, "latest_cards", return_value=self.cards["latest"])
         self.notable = mock(contributions, "collect_impact", return_value=([], {}))
         mock(cp, "notable_cards", return_value=self.cards["notable"])
+        self.real_metadata = fc.metadata
         self.meta = mock(fc, "metadata", return_value=(True, "main"))
 
     def collect(self):
@@ -253,6 +254,18 @@ class IsolationTest(unittest.TestCase):
                 self.assertEqual(snapshot["unavailable"], unavailable)
                 self.assertEqual(snapshot["sections"]["latest"], self.cards["latest"])
                 self.assertEqual(snapshot["sections"]["notable"], self.cards["notable"])
+
+    def test_focus_metadata_404_suppresses_both_sections(self):
+        class API:
+            def __init__(self, status):
+                self.status = status
+            def get(self, path):
+                raise gh.GitHubHTTPError(self.status, path, {})
+        row = next(row for row in self.p["projects"] if row["focus"])
+        for status, unavailable in ((404, ["focus", "featured"]), (503, ["focus"])):
+            with self.subTest(status=status):
+                self.focus.side_effect = lambda *args: self.real_metadata(API(status), self.p, row)
+                self.assertEqual(self.collect()["unavailable"], unavailable)
 
     def test_shared_project_visibility_failure_suppresses_both_project_sections(self):
         self.featured.side_effect = core.VisibilityError("revoked")

@@ -317,6 +317,7 @@ def validate_section(p, section, rows, stamp, selection):
             source = sources.get(row["source"])
             core.need(source and row["source"] not in used and publics.public_url(row["url"], source["host"]),
                     "invalid publication source")
+            core.need(publications.date_authority_allowed(source), "invalid publication date authority")
             used.add(row["source"])
             plain(row["source"], p)
             plain(row["title"], p)
@@ -560,6 +561,15 @@ def staged_directory(target):
         raise PreviewCommitError("local output staging failed") from exc
 
 
+def require_live_readable(p, public):
+    limit = p["publication"]["max_live_file_bytes"]
+    try:
+        if not core.positive(limit) or any((public / name).stat().st_size > limit for name in vs.PUBLIC):
+            raise PreviewCommitError("public artifact exceeds live verification size cap")
+    except OSError as exc:
+        raise PreviewCommitError("local public artifact size check failed") from exc
+
+
 def build(p, api, client, now, target, previous=None, *, isolate=False, before_commit=None):
     require_new_destination(target)
     snapshot_policy(p)
@@ -585,6 +595,7 @@ def build(p, api, client, now, target, previous=None, *, isolate=False, before_c
             vs.validate(public)
         except (SystemExit, core.CollectionError, ET.ParseError) + core.DATA_ERRORS as exc:
             raise PreviewCommitError("local staged artifact validation failed") from exc
+        require_live_readable(p, public)
         snapshot_bytes = (json.dumps(snapshot, indent=2, sort_keys=True,
                                      ensure_ascii=True, allow_nan=False) + "\n").encode("utf-8")
         if len(snapshot_bytes) > p["publication"]["max_state_bytes"]:

@@ -188,14 +188,23 @@ def parse_sitemap(data, host, cfg):
     return urls
 
 
+def date_authority_allowed(source):
+    authority = source["date_authority"]
+    return (authority in {"page", "page_or_feed_order"} or
+            (source["host"] == "blog.ox0.uk" and authority == "feed"))
+
+
 def verify_publication(client, row, source, cfg, now, sitemap=None):
+    core.need(date_authority_allowed(source), "invalid publication date authority")
     meta = PageMeta()
     text = decode_public_text(client.get(row["url"], source["host"],
                                          cfg["max_page_bytes"], "text/html"), "utf-8")
     # Marked sections are context-dependent in HTML5 and not handled
     # consistently by HTMLParser across versions. Reject unsupported syntax
     # before tokenization, even in otherwise inert markup.
-    if "<![" in text:
+    # HTMLParser differs from HTML5 on abruptly closed comments. Reject
+    # unsupported delimiters conservatively, even in inert text.
+    if "<![" in text or re.search(r"<!--(?:>|->)|--!>|--[ \t\r\n\f]+>", text):
         return None, "ambiguous_page_metadata"
     meta.feed(text)
     meta.close()
@@ -220,7 +229,10 @@ def verify_publication(client, row, source, cfg, now, sitemap=None):
         url_evidence = "og_url_and_public_sitemap"
     else:
         return None, "canonical_not_confirmed"
-    dates = {core.utc(value) for value in meta.published if value}
+    try:
+        dates = {core.utc(value) for value in meta.published}
+    except core.CollectionError:
+        return None, "invalid_publication_date"
     if len(dates) > 1:
         return None, "conflicting_publication_date"
     if dates:

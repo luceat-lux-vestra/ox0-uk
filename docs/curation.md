@@ -274,7 +274,11 @@ Korean articles. A Quartz feed timestamp can represent configured created or
 modified dates rather than verified first publication: if explicit page
 publication metadata is missing, use RSS timestamp only for ordering, set
 published=null, date_source=feed_order_only and omit display publication date.
-Do not label such a timestamp as a verified modification date either. Ghost
+Do not label such a timestamp as a verified modification date either. The feed-only
+publication-date authority is rejected for both Quartz origins. An explicit malformed,
+empty or conflicting page publication date rejects that article, not the entire
+origin, and cannot fall back to RSS. Unsupported HTML comment delimiters are
+rejected conservatively rather than inferring canonical absence. Ghost
 publisher RSS pubDate is allowed for verified English Blog pages. Blog's public
 Article manifest locale/slug map is collected at a pinned public revision,
 intersected with actual published RSS URLs, and only explicit en variants are
