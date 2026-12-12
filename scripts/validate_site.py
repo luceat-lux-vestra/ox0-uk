@@ -2,7 +2,9 @@
 import argparse
 from html.parser import HTMLParser
 from pathlib import Path
+import re
 import shutil
+import unicodedata
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
@@ -15,6 +17,11 @@ REQUIRED_LINKS = {
     "https://github.com/luceat-lux-vestra",
 }
 FORBIDDEN = ("npm.ox0.uk", "stats.ox0.uk", "syncthing.ox0.uk")
+# Explicit output contract, independent of the runtime Unicode database.
+# Surrogates are not UTF-8 encodable Unicode scalar values.
+DISALLOWED_PUBLIC_CHARACTERS = re.compile(
+    r"[\u1100-\u11ff\u302e-\u302f\u3130-\u318f\u3200-\u321e\u3260-\u327f"
+    r"\ua960-\ua97f\uac00-\ud7a3\ud7b0-\ud7ff\ud800-\udfff\uffa0-\uffdc]")
 
 
 def require(condition, message):
@@ -22,9 +29,30 @@ def require(condition, message):
         raise SystemExit(f"FAIL: {message}")
 
 
+def public_text_allowed(value):
+    return not any(host in value.casefold() for host in FORBIDDEN)
+
+
+def public_characters_allowed(value):
+    return DISALLOWED_PUBLIC_CHARACTERS.search(value) is None
+
+
+def public_display_allowed(value):
+    """English display-text subset: Latin letters, punctuation and symbols."""
+    return public_characters_allowed(value) and all(
+        not c.isalpha() or "LATIN" in unicodedata.name(c, "") for c in value)
+
+
+DISPLAY_ATTRIBUTES = frozenset({"alt", "title", "aria-label", "aria-description",
+                                "placeholder", "label", "value", "summary"})
+
+
+def navigation_allowed(value):
+    return isinstance(value, str) and (value.startswith(("#", "https://")) or value == "./")
+
+
 def check_public_text(value, context):
-    require(not any(host in value.casefold() for host in FORBIDDEN),
-            f"operations host in {context}")
+    require(public_text_allowed(value), f"operations host in {context}")
 
 
 class Site(HTMLParser):
@@ -46,9 +74,17 @@ class Site(HTMLParser):
         require(len(attrs) == len({key for key, _ in attrs}),
                 f"duplicate attribute on {tag}")
         attrs = dict(attrs)
-        for value in attrs.values():
+        for key, value in attrs.items():
             if value is not None:
                 check_public_text(unquote(value), f"HTML attribute on {tag}")
+                # HTMLParser has decoded character references. All attribute
+                # values share the public character contract, including ARIA.
+                require(public_characters_allowed(value), f"invalid public attribute characters: {key}")
+                display = key in DISPLAY_ATTRIBUTES or (key == "content" and tag == "meta" and
+                    (attrs.get("name") in {"description", "author", "keywords", "application-name"} or
+                     attrs.get("property") in {"og:title", "og:description", "twitter:title", "twitter:description"}))
+                if display:
+                    require(public_display_allowed(value), f"invalid public attribute characters: {key}")
         require(tag not in {"script", "iframe", "object", "embed"},
                 f"runtime content: {tag}")
         require(not any(key.startswith("on") for key in attrs),
@@ -65,7 +101,7 @@ class Site(HTMLParser):
             self.main += 1
         if tag == "a":
             href = attrs.get("href") or ""
-            require(href.startswith(("#", "https://")) or href == "./",
+            require(navigation_allowed(href),
                     f"unsupported navigation: {href}")
             self.links.add(href)
         if tag == "link" and attrs.get("rel") == "canonical":
@@ -74,17 +110,21 @@ class Site(HTMLParser):
             self.stylesheets.append(attrs.get("href"))
 
 
-def validate():
+def validate(root=None):
+    root = ROOT if root is None else root
     for name in PUBLIC:
-        path = ROOT / name
+        path = root / name
         require(path.is_file() and not path.is_symlink() and path.stat().st_size,
                 f"missing, empty or symlinked public file: {name}")
         check_public_text(path.read_text(encoding="utf-8"), name)
 
+    html = (root / "index.html").read_text(encoding="utf-8")
+    require(public_characters_allowed(html), "invalid public HTML characters")
     site = Site()
-    site.feed((ROOT / "index.html").read_text(encoding="utf-8"))
+    site.feed(html)
     site.close()
     check_public_text("".join(site.text), "HTML text")
+    require(public_display_allowed("".join(site.text)), "invalid public text characters")
     require(site.canonicals == [CANONICAL], "canonical mismatch")
     require(site.stylesheets == ["./styles.css"], "stylesheet contract mismatch")
     require(site.h1 == 1 and site.main == 1, "expected one h1 and one main")
@@ -92,14 +132,14 @@ def validate():
     require(all(link[1:] in site.ids for link in site.links if link.startswith("#")),
             "broken fragment link")
     ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
-    xml = (ROOT / "sitemap.xml").read_text(encoding="utf-8")
+    xml = (root / "sitemap.xml").read_text(encoding="utf-8")
     # This fixed-format sitemap never needs a DTD or entity declarations.
     require("<!DOCTYPE" not in xml and "<!ENTITY" not in xml, "sitemap DTD or entity declaration")
     sitemap = ET.fromstring(xml)
     require(sitemap.tag == "{" + ns["s"] + "}urlset", "invalid sitemap root")
     require([loc.text for loc in sitemap.findall("./s:url/s:loc", ns)] == [CANONICAL],
             "sitemap mismatch")
-    robots = (ROOT / "robots.txt").read_text(encoding="utf-8").splitlines()
+    robots = (root / "robots.txt").read_text(encoding="utf-8").splitlines()
     require([line for line in robots if line.startswith("Sitemap:")] ==
             [f"Sitemap: {CANONICAL}sitemap.xml"], "robots sitemap mismatch")
 

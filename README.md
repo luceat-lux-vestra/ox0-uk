@@ -15,13 +15,13 @@ It does not duplicate those systems and must not expose operations/admin surface
 
 ## Implementation
 
-v1 is intentionally plain static HTML/CSS:
+The public surface remains plain static HTML/CSS:
 
 - no application framework;
 - no runtime JavaScript;
 - no CMS;
-- no API dependency;
-- no build step;
+- no client-side API dependency;
+- build-time Python standard-library public evidence collection and static rendering;
 - responsive layout;
 - GitHub Pages deployment via Actions.
 
@@ -34,28 +34,31 @@ GitHub Pages supports apex custom domains. With an Actions publishing source, a 
 ## Local preview
 
 ```bash
-python3 -m http.server 8080
+preview_root="$(mktemp -d)" &&
+python3 scripts/validate_site.py --stage "$preview_root/public" &&
+python3 -m http.server 8080 --directory "$preview_root/public"
 ```
+
+After stopping the local server, remove the temporary preview directory if no longer needed.
+
+For a current dynamic preview, use the public-only collection command described in [curation](docs/curation.md), then serve the preview's public/ directory. Do not serve the repository or snapshot state as the production artifact.
 
 ## Validation and publication
 
-Run `python3 -m unittest discover -s scripts -v` and `python3 scripts/validate_site.py` before review. To inspect the exact deployment artifact, run `python3 scripts/validate_site.py --stage /tmp/ox0-public` using a new directory.
+Run `python3 -m unittest discover -s scripts -v` and `python3 scripts/validate_site.py` before review. Without `--stage`, the static validator validates the original static baseline in place; `--stage NEW_DIRECTORY` validates and stages the four public files. The curation preview command generates the dynamic artifact; its public directory is independently checked with the same four-file contract.
 
-Only index.html, styles.css, robots.txt and sitemap.xml are published. Repository documentation, tests and workflow files are excluded by construction. PRs validate but never publish; deployment is restricted to main. The validator checks the static contract, not live external link availability or rendered layout. Before launch, verify navigation and browser rendering at narrow mobile, tablet and desktop widths, including 1180/1181 px.
+Only index.html, styles.css, robots.txt and sitemap.xml are published. Repository documentation, tests and workflow files are excluded by construction. PRs validate offline but never collect or publish; deployment is restricted to current main. The single Pages workflow refreshes daily at 03:27 UTC (12:27 KST), on main pushes and on manual dispatch. It compares actual public file hashes to skip identical deployments and verifies the live files after deployment. The validator checks the static contract, not live external link availability or rendered layout. Before launch, verify navigation and browser rendering at narrow mobile, tablet and desktop widths, including 1180/1181 px.
 
 ## Deployment boundary
 
-1. review this candidate on a feature branch;
-2. open and validate a PR;
-3. merge after exact-head review;
-4. enable GitHub Pages with the Actions publishing source;
-5. manually dispatch the `Pages` workflow on current `main` and require that run to succeed;
-6. verify the deployed candidate at the default Pages URL before configuring the custom domain (check response status, rendered content and stylesheet; record the deployment SHA);
-7. set the custom domain to `ox0.uk`;
-8. verify custom-domain readiness before changing DNS; do not treat a default-URL redirect to the existing apex as proof of candidate content;
-9. move apex DNS from the current target to GitHub Pages;
-10. verify HTTPS/canonical behavior;
-11. verify `npm.ox0.uk` remains independent.
+GitHub Pages and the custom domain are already configured. This change does
+not require DNS or Pages settings changes. The main-only workflow collects
+fresh evidence, restores optional selection state, generates the artifact,
+checks the current main revision before deployment, and verifies all four live
+files. A degraded refresh fails visibly even if retaining a verified last
+good page or publishing the safe shell succeeds. See [curation](docs/curation.md)
+for state, failure, recovery and verification contracts. Do not merge or deploy
+a diagnostic branch.
 
 ## Explicit exclusions
 

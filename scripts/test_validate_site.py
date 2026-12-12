@@ -54,6 +54,40 @@ class SiteValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "operations host in HTML text"):
             site.validate()
 
+    def test_decoded_display_attributes(self):
+        for fragment in ('<input type="button" value="&#44032;">',
+                         '<span aria-label="&#44032;">English</span>'):
+            with self.subTest(fragment=fragment):
+                original = self.html.read_text(encoding="utf-8")
+                self.insert_html(fragment)
+                with self.assertRaisesRegex(SystemExit, "invalid public attribute characters"):
+                    site.validate()
+                self.html.write_text(original, encoding="utf-8")
+
+    def test_extended_hangul_decoded_text_and_attributes(self):
+        original = self.html.read_text(encoding="utf-8")
+        for char in ("&#xA960;", "&#xD7B0;", "&#xFFA1;", "&#x302E;", "&#x3200;", "&#x3260;"):
+            for fragment in ("<p>" + char + "</p>", '<span aria-label="' + char + '">English</span>'):
+                with self.subTest(fragment=fragment):
+                    self.html.write_text(original, encoding="utf-8")
+                    self.insert_html(fragment)
+                    with self.assertRaisesRegex(SystemExit, "invalid public (text|attribute) characters"):
+                        site.validate()
+
+    def test_non_latin_display_not_structural_attributes(self):
+        original = self.html.read_text(encoding="utf-8")
+        for char in ("&#x4E2D;", "&#x0416;", "&#x03B1;", "&#x3042;", "&#x0627;"):
+            for fragment in ("<p>" + char + "</p>", '<span title="' + char + '">English</span>',
+                             '<meta name="description" content="' + char + '">'):
+                with self.subTest(fragment=fragment):
+                    self.html.write_text(original, encoding="utf-8")
+                    self.insert_html(fragment)
+                    with self.assertRaisesRegex(SystemExit, "invalid public (text|attribute) characters"):
+                        site.validate()
+        self.html.write_text(original, encoding="utf-8")
+        self.insert_html('<a href="https://example.org/&#x4E2D;">Caf&#233; — notes</a>')
+        site.validate()
+
     def test_boolean_href(self):
         self.insert_html("<a href>Invalid</a>")
         with self.assertRaisesRegex(SystemExit, "unsupported navigation"):

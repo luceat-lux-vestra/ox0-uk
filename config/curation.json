@@ -1,0 +1,252 @@
+{
+  "schema": 1,
+  "owner": "luceat-lux-vestra",
+  "focus": {
+    "slots": 2,
+    "lookback_days": 30,
+    "half_life_days": 10,
+    "recent_days": 14,
+    "minimum_completed": 1,
+    "daily_cap": 12,
+    "active_day_weight": 0.3,
+    "open_limit": 2,
+    "weights": {
+      "merged": 5,
+      "proof": 3,
+      "release": 8,
+      "open": 1
+    },
+    "switch_margin": 0.15,
+    "confirm_days": 2
+  },
+  "collection": {
+    "page_size": 100,
+    "max_pages": 20,
+    "max_search_results": 1000,
+    "max_pr_files": 3000,
+    "timeout_seconds": 20,
+    "max_response_bytes": 16777216,
+    "max_retries": 2,
+    "max_rate_wait_seconds": 90,
+    "secondary_backoff_seconds": 60,
+    "max_pr_file_pages": 30,
+    "max_history_queries": 32
+  },
+  "classification": {
+    "noise_title": "^(?:ci|build|chore|governance)(?:\\([^)]*\\))?:|\\((?:ci|deps|governance|qodana|codeql|workflow|security|release)[^)]*\\):",
+    "proof_title": "\\b(?:test|proof|verify|validation|validate|benchmark|probe|reproduc|correctness|recovery|conformance|contract|fixture)",
+    "proof_noise_title": "\\b(?:warm|cache|shard|consolidat|deduplicat|share|reuse|bootstrap|setup|cadence|runner|retention|indexing)",
+    "product_path": "(?:^|/)(?:src/(?!test(?:s|Fixtures)?/|integrationTest/)|(?:app|apps|Sources|sources|lib|engine|runtime|extension|extensions|protocol)/)",
+    "proof_path": "(?:^|/)(?:tests?|integrationTest|testFixtures|e2e|benchmarks?|proof|fixtures)(?:/|$)|(?:^|/)(?:test_[^/]+|[^/]+_test)\\.py$",
+    "excluded_path": "^(?:\\.github/|docs/|scripts/|tools/|AGENTS\\.md$|README(?:\\.|$))|(?:^|/)(?:build|target|node_modules)(?:/|$)|(?:^|/)(?:Cargo\\.lock|package-lock\\.json|pnpm-lock\\.yaml|gradle\\.lockfile|build\\.gradle(?:\\.kts)?|Cargo\\.toml|package\\.json)$",
+    "support_path": "(?:^|/)(?:workloads?|benchmarks?|scenarios?|tests?|proof)(?:/|$)"
+  },
+  "projects": [
+    {
+      "id": 1315088383,
+      "name": "oxide-batch",
+      "family": 1315088383,
+      "role": "product",
+      "focus": true,
+      "featured": true,
+      "display_name": "OxideBatch",
+      "description": "Restartable batch processing for Rust."
+    },
+    {
+      "id": 1198454552,
+      "name": "MarkFlow",
+      "family": 1198454552,
+      "role": "product",
+      "focus": true,
+      "featured": true,
+      "display_name": "MarkFlow",
+      "description": "WYSIWYG Markdown editing for JetBrains IDEs.",
+      "marketplace_xml_id": "com.algorist.markflow",
+      "marketplace_id": 31121
+    },
+    {
+      "id": 1169294894,
+      "name": "zMyBatis",
+      "family": 1169294894,
+      "role": "product",
+      "focus": true,
+      "featured": true,
+      "display_name": "zMyBatis",
+      "description": "MyBatis dynamic SQL evaluation and native database execution.",
+      "marketplace_xml_id": "com.algorist.zMyBatis",
+      "marketplace_id": 30447
+    },
+    {
+      "id": 1214528659,
+      "name": "erdMaid",
+      "family": 1214528659,
+      "role": "product",
+      "focus": true,
+      "featured": true,
+      "display_name": "erdMaid",
+      "description": "Database metadata export as Mermaid ER diagrams.",
+      "marketplace_xml_id": "com.algorist.erdmaid",
+      "marketplace_id": 31576
+    },
+    {
+      "id": 1320678688,
+      "name": "crossinput",
+      "family": 1320678688,
+      "role": "product",
+      "focus": true,
+      "featured": true,
+      "display_name": "CrossInput",
+      "description": "macOS-to-Android keyboard and pointer handoff."
+    },
+    {
+      "id": 1303926791,
+      "name": "zed-spring-tools",
+      "family": 1303926791,
+      "role": "product",
+      "focus": true,
+      "featured": true,
+      "display_name": "Zed Spring Tools",
+      "description": "Spring Boot language intelligence for Zed."
+    },
+    {
+      "id": 1320383839,
+      "name": "arkst",
+      "family": 1320383839,
+      "role": "product",
+      "focus": false,
+      "featured": false,
+      "display_name": "Arkst",
+      "description": "Experimental Quarkdown-compatible document compiler."
+    }
+  ],
+  "advanced": {
+    "portfolio": {
+      "slots": 4,
+      "min_score": 6,
+      "weights": {
+        "documented": 2,
+        "stable_release": 4,
+        "adoption": 1
+      },
+      "star_thresholds": [
+        1,
+        10,
+        50,
+        100
+      ],
+      "max_adoption_band": 4,
+      "marketplace": {
+        "host": "plugins.jetbrains.com",
+        "max_bytes": 1048576,
+        "updates_page_size": 5,
+        "download_thresholds": [
+          100,
+          500,
+          1000,
+          5000
+        ]
+      }
+    },
+    "publications": {
+      "max_items": 3,
+      "max_feed_bytes": 4194304,
+      "max_page_bytes": 4194304,
+      "max_items_per_feed": 100,
+      "max_origin_seconds": 120,
+      "max_title_chars": 240,
+      "sources": [
+        {
+          "name": "Knowledge",
+          "host": "ek.ox0.uk",
+          "path": "/index.xml",
+          "date_authority": "page_or_feed_order",
+          "allowed_languages": [
+            "en",
+            "ko"
+          ],
+          "url_authority": "canonical_or_og_sitemap",
+          "sitemap_path": "/sitemap.xml"
+        },
+        {
+          "name": "Research",
+          "host": "r2a.ox0.uk",
+          "path": "/index.xml",
+          "date_authority": "page_or_feed_order",
+          "allowed_languages": [
+            "en",
+            "ko"
+          ],
+          "url_authority": "canonical_or_og_sitemap",
+          "sitemap_path": "/sitemap.xml"
+        },
+        {
+          "name": "Writing",
+          "host": "blog.ox0.uk",
+          "path": "/rss/",
+          "date_authority": "feed",
+          "locale_catalogue": {
+            "repo": "ox0-blog",
+            "id": 1359376622,
+            "directory": "posts",
+            "manifest": "article.json",
+            "max_entries": 1000
+          },
+          "allowed_languages": [
+            "en"
+          ],
+          "url_authority": "canonical"
+        }
+      ],
+      "max_sitemap_urls": 10000
+    },
+    "impact": {
+      "report_slots": 3,
+      "outcome_slots": 1,
+      "recent_fix_days": 180,
+      "min_body_chars": 220,
+      "min_score": 6,
+      "max_title_chars": 240,
+      "signals": {
+        "reproduction": {
+          "pattern": "\\b(?:steps? to reproduce|reproduction|reproducer|reproducible)\\b",
+          "points": 2
+        },
+        "expected_actual": {
+          "pattern": "\\bexpected\\b[\\s\\S]{0,4000}\\bactual\\b|\\bactual\\b[\\s\\S]{0,4000}\\bexpected\\b",
+          "points": 2
+        },
+        "technical_analysis": {
+          "pattern": "\\b(?:root cause|source paths?|stack trace|call stack|lifecycle|race condition|memory leak)\\b",
+          "points": 2
+        },
+        "environment": {
+          "pattern": "\\b(?:environment|versions?|platform|tested revision)\\b",
+          "points": 1
+        },
+        "empirical": {
+          "pattern": "\\b(?:benchmark|measurement|measured|experiment|comparison)\\b",
+          "points": 2
+        },
+        "code": {
+          "pattern": "```",
+          "points": 1
+        },
+        "measurement": {
+          "pattern": "\\b\\d+(?:\\.\\d+)?\\s*(?:MiB|GiB|MB|GB|ms|%)",
+          "points": 2
+        }
+      }
+    }
+  },
+  "snapshot": {
+    "state_max_age_days": 7,
+    "render_max_age_hours": 24
+  },
+  "publication": {
+    "retain_max_age_hours": 48,
+    "max_live_file_bytes": 4194304,
+    "verification_attempts": 5,
+    "verification_interval_seconds": 10,
+    "max_state_bytes": 262144
+  }
+}
