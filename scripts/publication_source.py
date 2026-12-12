@@ -36,25 +36,25 @@ class PageMeta(HTMLParser):
         self.langs, self.canonicals, self.published, self.og_urls = [], [], [], []
         self.ambiguous = False
         self.template_depth = 0
-        self.foreign_roots = []
-        self.foreign_integration = False
+        self.foreign_contexts = []
+        self.foreign_integration = 0
         self.plaintext = False
 
     def set_cdata_mode(self, tag, *args, **kwargs):
         # Foreign title/desc etc. are not HTML RCDATA. Do not hide tokens
         # that could switch namespace or supply conflicting metadata.
-        if not self.foreign_roots:
+        if not self.foreign_contexts:
             super().set_cdata_mode(tag, *args, **kwargs)
 
     def handle_endtag(self, tag):
-        if self.foreign_roots:
+        if self.foreign_contexts:
             if tag in {"p", "br"}:
                 self.ambiguous = True
-            if tag == self.foreign_roots[-1]:
-                self.foreign_roots.pop()
-                if not self.foreign_roots:
-                    self.foreign_integration = False
-            elif tag in {"svg", "math"}:
+            if tag == self.foreign_contexts[-1]:
+                self.foreign_contexts.pop()
+                if tag in self.FOREIGN_INTEGRATION:
+                    self.foreign_integration -= 1
+            elif tag in {"svg", "math"} or tag in self.FOREIGN_INTEGRATION:
                 self.ambiguous = True
             return
         if tag == "template" and self.template_depth:
@@ -63,27 +63,33 @@ class PageMeta(HTMLParser):
     def handle_startendtag(self, tag, attrs):
         # HTML non-void elements are not closed by a trailing slash.
         self.handle_starttag(tag, attrs)
-        if tag in {"svg", "math"} and self.foreign_roots:
+        if self.foreign_contexts and self.foreign_contexts[-1] == tag:
             self.handle_endtag(tag)
-        if tag in self.CDATA_CONTENT_ELEMENTS and not self.foreign_roots:
+        if tag in self.CDATA_CONTENT_ELEMENTS and not self.foreign_contexts:
             self.set_cdata_mode(tag)
 
     def handle_starttag(self, tag, attrs):
         # Ignore ordinary foreign content; fail closed on unsupported
         # namespace transitions or possible HTML metadata at integration
-        # points. The integration flag is conservative for the entire root.
+        # points. Track nested root/integration contexts, not ordinary
+        # foreign elements; a mismatched context close is ambiguous.
         if tag in {"svg", "math"}:
-            self.foreign_roots.append(tag)
+            self.foreign_contexts.append(tag)
             return
-        if self.foreign_roots:
-            if tag in self.FOREIGN_INTEGRATION:
-                self.foreign_integration = True
+        if self.foreign_contexts:
             if (tag in self.FOREIGN_BREAKOUT or
                     (tag == "font" and any(key in {"color", "face", "size"} for key, _ in attrs)) or
                     (self.foreign_integration and tag in {"html", "link", "meta", "time", "template",
                                                          "plaintext", "script", "style", "textarea",
                                                          "xmp", "iframe", "noembed", "noframes", "noscript"})):
                 self.ambiguous = True
+            if tag in self.FOREIGN_INTEGRATION:
+                # Nested integration names may themselves be HTML tokens.
+                # Reject that unsupported transition rather than guess.
+                if self.foreign_integration:
+                    self.ambiguous = True
+                self.foreign_contexts.append(tag)
+                self.foreign_integration += 1
             return
         if tag == "plaintext":
             self.plaintext = True
@@ -181,7 +187,7 @@ def verify_publication(client, row, source, cfg, now, sitemap=None):
     meta.feed(decode_public_text(client.get(row["url"], source["host"],
                                             cfg["max_page_bytes"], "text/html"), "utf-8"))
     meta.close()
-    if meta.ambiguous or meta.foreign_roots or meta.template_depth or meta.cdata_elem:
+    if meta.ambiguous or meta.foreign_contexts or meta.template_depth or meta.cdata_elem:
         return None, "ambiguous_page_metadata"
     if len(meta.langs) != 1 or not publication_language(meta.langs[0], ("en", "ko")):
         return None, "page_language_not_confirmed"

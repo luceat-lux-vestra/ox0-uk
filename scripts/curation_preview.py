@@ -234,7 +234,8 @@ def collect(p, api, client, now, previous=None, *, isolate=False):
     if partial_latest:
         core.need(isolate, "strict preview requires every publication source")
         for name in partial_latest:
-            print("CURATION_PUBLICATION_SOURCE_UNAVAILABLE=" + name)
+            print("CURATION_PUBLICATION_SOURCE_UNAVAILABLE=" +
+                  name.encode("ascii", errors="backslashreplace").decode("ascii"))
     snapshot = {"schema": SCHEMA, "policy_sha256": digest(p), "as_of": now.isoformat(),
                 "selection": selection, "sections": sections,
                 "content_sha256": content_digest(sections, unavailable, partial_latest)}
@@ -262,7 +263,8 @@ def validate_selection(p, selection, now):
     challenge = selection["challenge"]
     if challenge is not None:
         keys(challenge, "challenger incumbent count")
-        core.need(type(challenge["challenger"]) is int and challenge["challenger"] in allowed - set(ids)
+        core.need(len(ids) == p["focus"]["slots"] and
+                type(challenge["challenger"]) is int and challenge["challenger"] in allowed - set(ids)
                 and type(challenge["incumbent"]) is int and challenge["incumbent"] in ids
                 and core.positive(challenge["count"]) and challenge["count"] < p["focus"]["confirm_days"],
                 "invalid challenger")

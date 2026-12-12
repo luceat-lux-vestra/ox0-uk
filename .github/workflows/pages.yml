@@ -134,7 +134,8 @@ jobs:
       - name: Verify actual public bytes
         env:
           CURATION_FILE_MANIFEST: ${{ needs.refresh.outputs.manifest }}
-        run: python3 scripts/curation_publish.py verify
+        # Eight minutes for verification, leaving two for setup and teardown.
+        run: python3 scripts/curation_publish.py verify --budget-seconds 480
       - name: Surface degraded refresh even after safe publication
         env:
           FRESH: ${{ needs.refresh.outputs.fresh }}

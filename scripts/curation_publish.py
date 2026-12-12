@@ -47,14 +47,18 @@ def valid_manifest(value):
             all(isinstance(x, str) and re.fullmatch(r"[0-9a-f]{64}", x) for x in value.values()))
 
 
-def live_matches(p, expected):
+def live_matches(p, expected, *, deadline=None):
     core.need(valid_manifest(expected), "invalid public file manifest")
     limit = settings(p)["max_live_file_bytes"]
     timeout = p["collection"]["timeout_seconds"]
     try:
         for name, digest in expected.items():
-            data = publics.fetch_live_file(name, limit, timeout)
-            if sha256(data).hexdigest() != digest:
+            remaining = timeout if deadline is None else min(timeout, deadline - time.monotonic())
+            if remaining <= 0:
+                return False
+            data = publics.fetch_live_file(name, limit, remaining)
+            if ((deadline is not None and time.monotonic() >= deadline) or
+                    sha256(data).hexdigest() != digest):
                 return False
     except core.CollectionError:
         return False
@@ -280,15 +284,22 @@ def refresh(p, api, client, now, target, state_path):
             prepared["state_file"].unlink(missing_ok=True)
 
 
-def verify(p, files):
+def verify(p, files, *, budget_seconds):
     core.need(valid_manifest(files), "invalid verification manifest")
+    core.need(core.positive(budget_seconds), "invalid verification deadline")
     cfg = settings(p)
+    deadline = time.monotonic() + budget_seconds
     for attempt in range(cfg["verification_attempts"]):
-        if live_matches(p, files):
+        if time.monotonic() >= deadline:
+            break
+        if live_matches(p, files, deadline=deadline) and time.monotonic() < deadline:
             print("CURATION_PUBLIC_VERIFICATION=PASS")
             return
         if attempt + 1 < cfg["verification_attempts"]:
-            time.sleep(cfg["verification_interval_seconds"])
+            interval = cfg["verification_interval_seconds"]
+            if interval >= deadline - time.monotonic():
+                break
+            time.sleep(interval)
     raise SystemExit("CURATION_PUBLIC_VERIFICATION=FAIL")
 
 
@@ -298,11 +309,13 @@ def main():
     build = sub.add_parser("refresh")
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--state", type=Path, required=True)
-    sub.add_parser("verify")
+    verification = sub.add_parser("verify")
+    verification.add_argument("--budget-seconds", type=int, required=True)
     args = parser.parse_args()
     p = ac.load()
     if args.command == "verify":
-        verify(p, json.loads(os.environ["CURATION_FILE_MANIFEST"]))
+        verify(p, json.loads(os.environ["CURATION_FILE_MANIFEST"]),
+               budget_seconds=args.budget_seconds)
         return
     now = datetime.now(timezone.utc)
     decision = refresh(p, gh.GitHub(p, os.getenv("GITHUB_TOKEN")), publics.FeedClient(p),

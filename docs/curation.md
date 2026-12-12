@@ -53,7 +53,11 @@ reuse that same worker with no-cache and identity-encoding headers, and
 only the four fixed canonical artifact URLs. Each live file request has
 the same hard deadline across connection setup and complete body reading;
 expiry is a mismatch, allowing the existing verification retries. The
-manifest comparison makes at most four such requests per attempt. Sitemap
+manifest comparison makes at most four such requests per attempt. The
+post-deployment verification command additionally takes an explicit total
+budget from the workflow (480 seconds within its 600-second job timeout).
+All attempts, file reads and retry intervals share that monotonic deadline;
+a late match or an interval that consumes the remaining budget fails verification. Sitemap
 evidence is fetched once on demand only for a matching OG fallback; explicit
 canonical evidence needs no sitemap. A future RSS timestamp is rejected
 when used as the date authority, not when superseded by verified page metadata.
@@ -90,7 +94,9 @@ supplies the date; fallback requires a usable RSS date. Incomplete foreign
 or inert metadata contexts cannot establish absence of a canonical.
 The metadata tokenizer is not an HTML5 tree builder: foreign-content
 breakout tokens and possible metadata at foreign integration points make
-the page ambiguous, even if the foreign root later closes. Ordinary
+the page ambiguous, even if the foreign root later closes. Integration
+contexts are scoped to their matching close tokens, including self-closing
+foreign elements; mismatched contexts fail closed. Ordinary
 SVG/MathML without such transitions is still ignored as non-document
 evidence. This conservative boundary also applies when an explicit
 canonical was found; it is not a general-purpose HTML validator.

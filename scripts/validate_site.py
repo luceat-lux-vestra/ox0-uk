@@ -18,7 +18,9 @@ REQUIRED_LINKS = {
 FORBIDDEN = ("npm.ox0.uk", "stats.ox0.uk", "syncthing.ox0.uk")
 # Explicit output contract, independent of the runtime Unicode database.
 # Surrogates are not UTF-8 encodable Unicode scalar values.
-DISALLOWED_PUBLIC_CHARACTERS = re.compile(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f\ud800-\udfff]")
+DISALLOWED_PUBLIC_CHARACTERS = re.compile(
+    r"[\u1100-\u11ff\u302e-\u302f\u3130-\u318f\u3200-\u321e\u3260-\u327f"
+    r"\ua960-\ua97f\uac00-\ud7a3\ud7b0-\ud7ff\ud800-\udfff\uffa0-\uffdc]")
 
 
 def require(condition, message):
