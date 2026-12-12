@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from curation_test_fixtures import publication_sources
 import advanced_curation as ac
 import curation_preview as cp
 import curation_core as core
@@ -30,8 +31,12 @@ def snapshot_test_policy():
     ]
     p["focus"].update(slots=2, lookback_days=30, recent_days=14)
     p["advanced"]["portfolio"]["slots"] = 2
-    p["advanced"]["publications"]["max_items"] = 3
-    p["advanced"]["impact"].update(report_slots=3, outcome_slots=1)
+    p["advanced"]["publications"].update(max_items=3, sources=publication_sources(),
+                                         max_title_chars=240, max_feed_bytes=4096,
+                                         max_page_bytes=4096, max_items_per_feed=10,
+                                         max_sitemap_urls=10, max_origin_seconds=120)
+    p["advanced"]["impact"].update(report_slots=3, outcome_slots=1, max_title_chars=240,
+                                   recent_fix_days=180)
     return p
 
 

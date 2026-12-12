@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from curation_test_fixtures import publication_sources
 import advanced_curation as ac
 import publication_source as publications
 import blog_locale as bl
@@ -38,9 +39,8 @@ class ManifestAPI:
 class LocaleTest(unittest.TestCase):
     def setUp(self):
         self.p = ac.load()
-        self.source = next(row for row in self.p["advanced"]["publications"]["sources"]
+        self.source = next(row for row in publication_sources()
                            if row["host"] == "blog.ox0.uk")
-        self.source["locale_catalogue"]["max_entries"] = 2
         self.api = ManifestAPI(self.p, self.source)
         self.checked = []
 

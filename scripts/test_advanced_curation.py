@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import unittest
 
+from curation_test_fixtures import publication_sources
 import advanced_curation as ac
 import contribution_source as contributions
 import publication_source as publications
@@ -30,11 +31,10 @@ class PublicationTest(unittest.TestCase):
         self.cfg = self.p["advanced"]["publications"]
         self.cfg.update(max_feed_bytes=4096, max_page_bytes=4096,
                         max_items_per_feed=10, max_sitemap_urls=10,
-                        max_title_chars=240, max_origin_seconds=120)
+                        max_title_chars=240, max_origin_seconds=120,
+                        sources=publication_sources())
         self.source = next(row for row in self.cfg["sources"] if row["host"] == "ek.ox0.uk")
         self.blog = next(row for row in self.cfg["sources"] if row["host"] == "blog.ox0.uk")
-        self.source["date_authority"] = "page_or_feed_order"
-        self.blog["date_authority"] = "feed"
         self.url = "https://ek.ox0.uk/concepts/test"
         self.row = {"source": self.source["name"], "title": "Concurrency", "url": self.url,
                     "feed_date": PAST}
@@ -155,6 +155,33 @@ class PublicationTest(unittest.TestCase):
         with self.assertRaisesRegex(core.CollectionError, "unsafe XML"):
             publications.parse_feed(xml, self.source, self.cfg, NOW)
 
+    def test_literal_xml_declaration_text_is_not_a_dtd(self):
+        feed = (f"<rss><channel><item><title>Concurrency</title><link>{self.url}</link>"
+                "<description><![CDATA[Example: <!DOCTYPE html> <!ENTITY x>]]></description>"
+                "</item></channel></rss>").encode()
+        row, = publications.parse_feed(feed, self.source, self.cfg, NOW)
+        self.assertEqual(row["url"], self.url)
+        sitemap = ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                   '<!-- Example: <!DOCTYPE html> <!ENTITY x> -->'
+                   f"<url><loc>{self.url}</loc></url></urlset>").encode()
+        self.assertEqual(publications.parse_sitemap(sitemap, self.source["host"], self.cfg), {self.url})
+        for declaration in (b"<!DOCTYPE urlset>", b'<!DOCTYPE urlset SYSTEM "https://example.invalid/dtd">',
+                            b'<!DOCTYPE urlset [<!ENTITY x "expanded">]>'):
+            with self.subTest(declaration=declaration), self.assertRaisesRegex(core.CollectionError, "unsafe XML"):
+                publications.parse_sitemap(declaration + sitemap, self.source["host"], self.cfg)
+
+    def test_language_extensions_require_complete_sequences(self):
+        for tag in ("en", "ko-KR", "en-x-a", "en-u-ca-gregory", "en-a-abc-x-a"):
+            with self.subTest(valid=tag):
+                self.assertTrue(publics.publication_language(tag, ["en", "ko"]))
+        for tag in ("en-x", "en-u", "en-u-a", "en-a-b-abc", "en-u-ca-u-nu", "en-a-abc-x"):
+            with self.subTest(invalid=tag):
+                self.assertFalse(publics.publication_language(tag, ["en", "ko"]))
+                result, reason = publications.verify_publication(Client(self.html(lang=tag)),
+                                                                self.row, self.source, self.cfg, NOW)
+                self.assertIsNone(result)
+                self.assertEqual(reason, "page_language_not_confirmed")
+
     def test_unknown_feed_structure_fails(self):
         with self.assertRaisesRegex(core.CollectionError, "unexpected RSS"):
             publications.parse_feed(b"<html/>", self.source, self.cfg, NOW)
@@ -163,7 +190,7 @@ class PublicationTest(unittest.TestCase):
         data = b"<rss><channel/></rss>"
         self.cfg["max_feed_bytes"] = len(data)
         self.assertEqual(publications.parse_feed(data, self.source, self.cfg, NOW), [])
-        with self.assertRaisesRegex(core.CollectionError, "invalid feed encoding or size"):
+        with self.assertRaisesRegex(core.CollectionError, "invalid public XML encoding or size"):
             publications.parse_feed(data + b" ", self.source, self.cfg, NOW)
         self.cfg["max_feed_bytes"] = 4096
         for malformed in (b"<rss/>", b"<rss><channel/><channel/></rss>"):

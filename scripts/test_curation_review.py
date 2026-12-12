@@ -14,6 +14,7 @@ from unittest.mock import patch, MagicMock
 import curation_core as core
 import github_source as gh
 import curation_http as transport
+from curation_test_fixtures import publication_sources
 import advanced_curation as ac
 import portfolio_source as portfolio
 import public_source as publics
@@ -172,6 +173,7 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(opened.call_count, 2)
 
     def test_closure_transport_fixed_read_query_and_partial_error_rejection(self):
+        self.p["collection"]["max_response_bytes"] = 4096
         api = gh.GitHub(self.p, "fixture-token")
         result = {"nameWithOwner": "upstream/product"}
         data = {"data": {"repository": result}}
@@ -210,6 +212,7 @@ class TransportTest(unittest.TestCase):
 class SourcePolicyTest(unittest.TestCase):
     def test_writing_locale_cannot_be_removed(self):
         p = ac.load()
+        p["advanced"]["publications"].update(sources=publication_sources(), max_title_chars=240)
         writing = next(x for x in p["advanced"]["publications"]["sources"] if x["host"] == "blog.ox0.uk")
         locale = writing.pop("locale_catalogue")
         with patch.object(core, "policy_load", return_value=p), \

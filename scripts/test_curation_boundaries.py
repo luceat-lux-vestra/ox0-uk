@@ -178,7 +178,7 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual(parser.canonicals, ["https://blog.ox0.uk/test/"])
 
     def test_upstream_fix_merge_recency_not_only_closure(self):
-        cfg = self.p["advanced"]["impact"]
+        cfg = dict(self.p["advanced"]["impact"], recent_fix_days=180)
         issue = {"number": 12, "state": "closed", "state_reason": "completed",
                  "created_at": "2025-01-01T00:00:00Z", "closed_at": NOW.isoformat()}
         for seconds, accepted in ((0, True), (-1, False)):
