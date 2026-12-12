@@ -2,7 +2,6 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
-from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -10,8 +9,6 @@ import re
 import shutil
 import time
 import tempfile
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, build_opener
 import xml.etree.ElementTree as ET
 
 import advanced_curation as ac
@@ -24,7 +21,6 @@ import curation_preview as cp
 import curation_core as core
 import github_source as gh
 import curation_rank as ranking
-import curation_http as transport
 import validate_site as vs
 
 
@@ -53,20 +49,14 @@ def valid_manifest(value):
 
 def live_matches(p, expected):
     core.need(valid_manifest(expected), "invalid public file manifest")
-    opener = build_opener(transport.NoRedirect())
     limit = settings(p)["max_live_file_bytes"]
+    timeout = p["collection"]["timeout_seconds"]
     try:
         for name, digest in expected.items():
-            url = vs.CANONICAL + ("" if name == "index.html" else name)
-            request = Request(url, headers={"User-Agent": "ox0-public-verification",
-                                           "Cache-Control": "no-cache", "Accept-Encoding": "identity"})
-            with opener.open(request, timeout=p["collection"]["timeout_seconds"]) as response:
-                if response.status != 200 or "Content-Range" in response.headers:
-                    return False
-                data = transport.read_bounded(response, limit)
-                if response.geturl() != url or len(data) > limit or sha256(data).hexdigest() != digest:
-                    return False
-    except (HTTPError, URLError, OSError, TimeoutError, HTTPException, core.CollectionError):
+            data = publics.fetch_live_file(name, limit, timeout)
+            if sha256(data).hexdigest() != digest:
+                return False
+    except core.CollectionError:
         return False
     return True
 

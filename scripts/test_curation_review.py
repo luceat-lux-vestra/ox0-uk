@@ -151,14 +151,58 @@ class TransportTest(unittest.TestCase):
             self.assertIn("https://ek.ox0.uk/test", args[0])
 
     def test_live_matches_incomplete_response_is_false(self):
+        self.p["publication"]["max_live_file_bytes"] = 10
+        self.p["collection"]["timeout_seconds"] = 5
         files = {name: sha256(b"{}").hexdigest() for name in vs.PUBLIC}
-        for kwargs in ({"error": IncompleteRead(b"{}")}, {"length": 3}):
-            with self.subTest(kwargs=kwargs), patch.object(pub, "build_opener") as opener:
-                opener.return_value.open.side_effect = lambda req, **kw: response(url=req.full_url, **kwargs)
-                self.assertFalse(pub.live_matches(self.p, files))
-        with patch.object(pub, "build_opener") as opener:
-            opener.return_value.open.side_effect = lambda req, **kw: response(length=2, url=req.full_url)
+        opener = MagicMock()
+
+        def worker(command, timeout, limit):
+            url, host, declared_limit, accept, declared_timeout, mode = command[2:]
+            self.assertEqual(mode, "live")
+            self.assertEqual((timeout, limit), (5, 10))
+            self.assertEqual((float(declared_timeout), int(declared_limit)), (timeout, limit))
+            return publics.request_public(opener, url, host, limit, accept, timeout, live=True)
+
+        with patch.object(publics, "run_public_worker", side_effect=worker) as run:
+            for kwargs in ({"error": IncompleteRead(b"{}")}, {"length": 3}):
+                with self.subTest(kwargs=kwargs):
+                    opener.open.side_effect = lambda req, **kw: response(url=req.full_url, **kwargs)
+                    self.assertFalse(pub.live_matches(self.p, files))
+            opener.open.side_effect = lambda req, **kw: response(length=2, url=req.full_url)
+            run.reset_mock()
             self.assertTrue(pub.live_matches(self.p, files))
+            self.assertEqual(run.call_count, len(vs.PUBLIC))
+            self.assertEqual({call.args[0][2] for call in run.call_args_list},
+                             {vs.CANONICAL + ("" if name == "index.html" else name) for name in vs.PUBLIC})
+            request = opener.open.call_args.args[0]
+            self.assertEqual(request.get_header("Cache-control"), "no-cache")
+            self.assertEqual(request.get_header("Accept-encoding"), "identity")
+            self.assertEqual(request.get_header("User-agent"), "ox0-public-verification")
+
+    def test_live_matches_hard_deadline_and_verification_retry(self):
+        self.p["collection"]["timeout_seconds"] = 1
+        self.p["publication"].update(max_live_file_bytes=10, verification_attempts=2,
+                                     verification_interval_seconds=1)
+        files = {name: sha256(b"{}").hexdigest() for name in vs.PUBLIC}
+        run = publics.run_public_worker
+
+        def slow_worker(command, timeout, limit):
+            # Simulate a body that keeps producing data but never completes
+            # within the configured wall-clock request deadline.
+            return run([sys.executable, "-c",
+                        "import sys,time; [(sys.stdout.buffer.write(b'x'), sys.stdout.flush(), time.sleep(0.1)) for _ in range(100)]"],
+                       timeout, limit)
+
+        with patch.object(publics, "run_public_worker", side_effect=slow_worker) as worker:
+            self.assertFalse(pub.live_matches(self.p, files))
+            worker.assert_called_once()
+        with patch.object(publics, "run_public_worker",
+                          side_effect=[core.CollectionError("public source deadline exceeded")] +
+                                      [b"{}"] * len(vs.PUBLIC)) as worker, \
+             patch.object(pub.time, "sleep") as sleep:
+            pub.verify(self.p, files)
+            sleep.assert_called_once_with(1)
+            self.assertEqual(worker.call_count, len(vs.PUBLIC) + 1)
 
     def test_retry_transport_and_rate_limit_share_budget(self):
         self.p["collection"].update(max_retries=2, max_rate_wait_seconds=10)

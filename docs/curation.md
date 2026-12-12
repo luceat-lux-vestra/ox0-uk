@@ -48,7 +48,12 @@ these modes; the observation file is not deployment authority.
 Public web requests run in a short-lived standard-library subprocess with a
 hard request timeout; expiry kills and reaps the worker, allowing the origin
 isolation boundary to handle the failure. This is distinct from the socket
-inactivity timeout. The worker returns only bounded response bytes. Sitemap
+inactivity timeout. The worker returns only bounded response bytes. Live production hash checks
+reuse that same worker with no-cache and identity-encoding headers, and
+only the four fixed canonical artifact URLs. Each live file request has
+the same hard deadline across connection setup and complete body reading;
+expiry is a mismatch, allowing the existing verification retries. The
+manifest comparison makes at most four such requests per attempt. Sitemap
 evidence is fetched once on demand only for a matching OG fallback; explicit
 canonical evidence needs no sitemap. A future RSS timestamp is rejected
 when used as the date authority, not when superseded by verified page metadata.
