@@ -291,6 +291,26 @@ class PublicationTest(unittest.TestCase):
                 self.assertEqual(pub.revalidate_prior(self.p, API(), None, state, NOW), expected)
                 self.assertEqual(live.call_count, len(matches))
 
+    def test_retention_rechecks_origins_even_when_latest_empty(self):
+        for section in cp.SECTIONS:
+            self.s["sections"][section] = []
+        self.s["selection"]["selected"] = []
+        self.s["content_sha256"] = cp.digest(self.s["sections"])
+        self.fresh(False)
+        state = pub.load_state(self.p, self.state, NOW)
+        with patch.object(pub, "live_matches", return_value=True), \
+             patch.object(publications, "collect_latest", return_value=([], {})) as collect:
+            self.assertTrue(pub.revalidate_prior(self.p, None, None, state, NOW))
+            collect.assert_called_once_with(None, self.p, NOW, None)
+        with patch.object(pub, "live_matches", return_value=False), \
+             patch.object(cp, "build", side_effect=core.CollectionError("outage")), \
+             patch.object(publications, "collect_latest", side_effect=core.CollectionError("origin outage")) as collect:
+            # Initial retained-byte check must match, but safe-shell comparison must not.
+            with patch.object(pub, "live_matches", side_effect=[True, False]):
+                result = pub.refresh(self.p, None, None, NOW, self.root / "retry-empty", self.state)
+            self.assertEqual(result["mode"], "safe_shell")
+            collect.assert_called_once()
+
     def test_retention_rechecks_focus_and_featured_after_other_collectors(self):
         sections = self.s["sections"]
         focus_id = self.s["selection"]["selected"][0]

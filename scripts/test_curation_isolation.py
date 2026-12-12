@@ -240,6 +240,20 @@ class IsolationTest(unittest.TestCase):
         self.assertEqual(s["sections"]["latest"], self.cards["latest"])
         self.meta.assert_not_called()
 
+    def test_repository_404_suppresses_projects_but_other_http_failure_isolated(self):
+        class API:
+            def __init__(self, status):
+                self.status = status
+            def get(self, path):
+                raise gh.GitHubHTTPError(self.status, path, {})
+        for status, unavailable in ((404, ["focus", "featured"]), (503, ["featured"])):
+            with self.subTest(status=status):
+                self.featured.side_effect = lambda *args: repositories.repo_meta(API(status), "example/product")
+                snapshot = self.collect()
+                self.assertEqual(snapshot["unavailable"], unavailable)
+                self.assertEqual(snapshot["sections"]["latest"], self.cards["latest"])
+                self.assertEqual(snapshot["sections"]["notable"], self.cards["notable"])
+
     def test_shared_project_visibility_failure_suppresses_both_project_sections(self):
         self.featured.side_effect = core.VisibilityError("revoked")
         s = self.collect()

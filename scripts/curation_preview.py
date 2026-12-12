@@ -588,7 +588,7 @@ def build(p, api, client, now, target, previous=None, *, isolate=False, before_c
         snapshot_bytes = (json.dumps(snapshot, indent=2, sort_keys=True,
                                      ensure_ascii=True, allow_nan=False) + "\n").encode("utf-8")
         if len(snapshot_bytes) > p["publication"]["max_state_bytes"]:
-            raise PreviewCommitError("snapshot size exceeded")
+            raise PreviewCommitError("snapshot state size exceeded")
         (tmp / "snapshot.json").write_bytes(snapshot_bytes)
         (tmp / "coverage.json").write_text(json.dumps(coverage, indent=2, sort_keys=True,
                                       ensure_ascii=True, allow_nan=False) + "\n", encoding="utf-8")

@@ -163,6 +163,27 @@ class PublicationTest(unittest.TestCase):
                 self.assertIsNone(result)
                 self.assertEqual(reason, "ambiguous_page_metadata")
 
+    def test_unsupported_html_marked_sections_and_script_escape(self):
+        prefix = '<html lang="en"><meta property="og:url" content="' + self.url + '">'
+        matching = '<link rel="canonical" href="' + self.url + '">'
+        conflicting = '<link rel="canonical" href="https://ek.ox0.uk/other">'
+        for fragment in ("<![CDATA[example>" + conflicting + "]]>",
+                         "<script><!--<script></script>" + matching + "</script>",
+                         "<script><!--<script></script>" + conflicting + "</script>"):
+            with self.subTest(fragment=fragment):
+                result, reason = publications.verify_publication(
+                    Client(prefix + fragment), self.row, self.source, self.cfg, NOW, {self.url})
+                self.assertIsNone(result)
+                self.assertEqual(reason, "ambiguous_page_metadata")
+        for fragment, evidence in (("<script>const x = 1;</script>" + matching, "canonical"),
+                                   ("<script>const x = 1;</script>", "og_url_and_public_sitemap"),
+                                   ("<!-- ordinary comment -->" + matching, "canonical")):
+            with self.subTest(control=fragment):
+                result, reason = publications.verify_publication(
+                    Client(prefix + fragment), self.row, self.source, self.cfg, NOW, {self.url})
+                self.assertIsNone(reason)
+                self.assertEqual(result["url_evidence"], evidence)
+
     def test_origin_budget_passes_remaining_timeout_and_rejects_late_result(self):
         from unittest.mock import patch
         client = publics.FeedClient(self.p)
@@ -412,6 +433,8 @@ class PortfolioTest(unittest.TestCase):
         rows = [{"id": i, "documented": True, "stable_release": True, "stars": 0}
                 for i in (1, 2)]
         self.assertEqual([x["id"] for x in ranking.featured_rank(p, rows, [1])], [2, 1])
+        rows[0]["stars"] = 100
+        self.assertEqual([x["id"] for x in ranking.featured_rank(p, rows, [1])], [1, 2])
 
 
 class FixAPI:

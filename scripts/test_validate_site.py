@@ -74,6 +74,20 @@ class SiteValidationTest(unittest.TestCase):
                     with self.assertRaisesRegex(SystemExit, "invalid public (text|attribute) characters"):
                         site.validate()
 
+    def test_non_latin_display_not_structural_attributes(self):
+        original = self.html.read_text(encoding="utf-8")
+        for char in ("&#x4E2D;", "&#x0416;", "&#x03B1;", "&#x3042;", "&#x0627;"):
+            for fragment in ("<p>" + char + "</p>", '<span title="' + char + '">English</span>',
+                             '<meta name="description" content="' + char + '">'):
+                with self.subTest(fragment=fragment):
+                    self.html.write_text(original, encoding="utf-8")
+                    self.insert_html(fragment)
+                    with self.assertRaisesRegex(SystemExit, "invalid public (text|attribute) characters"):
+                        site.validate()
+        self.html.write_text(original, encoding="utf-8")
+        self.insert_html('<a href="https://example.org/&#x4E2D;">Caf&#233; — notes</a>')
+        site.validate()
+
     def test_boolean_href(self):
         self.insert_html("<a href>Invalid</a>")
         with self.assertRaisesRegex(SystemExit, "unsupported navigation"):

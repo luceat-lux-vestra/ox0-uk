@@ -257,12 +257,27 @@ class SnapshotTest(unittest.TestCase):
             output = Path(root) / "preview"
             argv = ["curation_preview.py", "--output", str(output), "--previous", str(previous)]
             nested = '{"schema":0,"unused":' + "[" * core.MAX_JSON_DEPTH + "0" + "]" * core.MAX_JSON_DEPTH + "}"
-            for value in (nested, '{"schema":true}', '{"schema":1.0}'):
-                previous.write_text(value, encoding="utf-8")
-                with self.subTest(value=value[:50]), patch("sys.argv", argv), \
-                     patch.object(cp, "build", wraps=cp.build), self.assertRaises(core.CollectionError):
+            self.p["publication"]["max_state_bytes"] = 4096
+            with patch("sys.argv", argv), patch.object(ac, "load", return_value=self.p):
+                for value, message in ((nested, "invalid previous snapshot JSON"),
+                                       ('{"schema":0,"unused":"' + "x" * 4096 + '"}', "previous snapshot size exceeded")):
+                    previous.write_text(value, encoding="utf-8")
+                    with self.subTest(message=message), patch.object(cp, "build") as build, \
+                         self.assertRaisesRegex(core.CollectionError, message):
+                        cp.main()
+                    build.assert_not_called()
+                    self.assertFalse(output.exists())
+                for value in ('{"schema":true}', '{"schema":1.0}'):
+                    previous.write_text(value, encoding="utf-8")
+                    with self.subTest(value=value), patch.object(cp, "collect") as collect, \
+                         self.assertRaisesRegex(core.CollectionError, "invalid previous snapshot schema"):
+                        cp.main()
+                    collect.assert_not_called()
+                    self.assertFalse(output.exists())
+                previous.write_text('{"schema":0}', encoding="utf-8")
+                with patch.object(cp, "build", return_value=self.s) as build:
                     cp.main()
-                self.assertFalse(output.exists())
+                self.assertEqual(build.call_args.args[-1], {"schema": 0})
             self.assertIsNone(cp.previous_selection(self.p, {"schema": 0}, NOW))
 
     def test_encoded_hangul_in_static_template_is_rejected(self):
@@ -288,6 +303,16 @@ class SnapshotTest(unittest.TestCase):
                 template = self.template.replace("<!-- CURATION:FOCUS -->", fragment + "<!-- CURATION:FOCUS -->")
                 with self.subTest(fragment=fragment), self.assertRaises((core.CollectionError, SystemExit)):
                     cp.render(self.p, self.s, NOW, template)
+
+    def test_non_latin_decoded_display_and_structural_url(self):
+        for char in ("&#x4E2D;", "&#x0416;", "&#x03B1;", "&#x3042;", "&#x0627;"):
+            for fragment in (char, '<span title="' + char + '">English</span>'):
+                template = self.template.replace("<!-- CURATION:FOCUS -->", fragment + "<!-- CURATION:FOCUS -->")
+                with self.subTest(fragment=fragment), self.assertRaises((core.CollectionError, SystemExit)):
+                    cp.render(self.p, self.s, NOW, template)
+        template = self.template.replace("<!-- CURATION:FOCUS -->",
+            '<a href="https://example.org/&#x4E2D;">Caf&#233; — notes</a><!-- CURATION:FOCUS -->')
+        self.assertIn("Caf&#233;", cp.render(self.p, self.s, NOW, template))
 
     def test_empty_sections_without_invented_items(self):
         empty = deepcopy(self.s)
