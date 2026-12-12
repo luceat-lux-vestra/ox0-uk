@@ -223,6 +223,20 @@ class SnapshotTest(unittest.TestCase):
         with self.assertRaisesRegex(core.CollectionError, "invalid upstream fix link"):
             cp.validate_snapshot(self.p, rehash(bad), NOW)
 
+    def test_restored_challenge_requires_full_selection(self):
+        self.p["focus"]["confirm_days"] = 2
+        third = dict(self.p["projects"][1], id=103, family=103, name="fixture-third")
+        self.p["projects"].append(third)
+        self.s["policy_sha256"] = cp.digest(self.p)
+        selection = self.s["selection"]
+        self.assertEqual(cp.previous_selection(self.p, self.s, NOW), selection)
+        selection["challenge"] = {"challenger": 103, "incumbent": 101, "count": 1}
+        self.assertIsNone(cp.previous_selection(self.p, self.s, NOW))
+        with self.assertRaisesRegex(core.CollectionError, "invalid challenger"):
+            cp.validate_selection(self.p, selection, NOW)
+        selection["selected"].append(102)
+        cp.validate_selection(self.p, selection, NOW)
+
     def test_previous_only_for_fresh_compatible_selection(self):
         self.assertEqual(cp.previous_selection(self.p, self.s, NOW), self.s["selection"])
         boundary = NOW + timedelta(days=self.p["snapshot"]["state_max_age_days"])
@@ -266,6 +280,13 @@ class SnapshotTest(unittest.TestCase):
                     path.write_bytes((cp.ROOT / name).read_bytes())
             with self.assertRaisesRegex(SystemExit, "invalid public text characters"):
                 vs.validate(target)
+
+    def test_extended_hangul_decoded_template_text_and_attributes(self):
+        for char in ("&#xA960;", "&#xD7B0;", "&#xFFA1;", "&#x302E;", "&#x3200;", "&#x3260;"):
+            for fragment in (char, '<span aria-label="' + char + '">English</span>'):
+                template = self.template.replace("<!-- CURATION:FOCUS -->", fragment + "<!-- CURATION:FOCUS -->")
+                with self.subTest(fragment=fragment), self.assertRaises((core.CollectionError, SystemExit)):
+                    cp.render(self.p, self.s, NOW, template)
 
     def test_empty_sections_without_invented_items(self):
         empty = deepcopy(self.s)

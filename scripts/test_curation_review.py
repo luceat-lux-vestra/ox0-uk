@@ -200,9 +200,22 @@ class TransportTest(unittest.TestCase):
                           side_effect=[core.CollectionError("public source deadline exceeded")] +
                                       [b"{}"] * len(vs.PUBLIC)) as worker, \
              patch.object(pub.time, "sleep") as sleep:
-            pub.verify(self.p, files)
+            pub.verify(self.p, files, budget_seconds=30)
             sleep.assert_called_once_with(1)
             self.assertEqual(worker.call_count, len(vs.PUBLIC) + 1)
+
+    def test_live_match_uses_remaining_deadline_and_rejects_late_result(self):
+        self.p["collection"]["timeout_seconds"] = 40
+        self.p["publication"]["max_live_file_bytes"] = 10
+        files = {name: sha256(b"{}").hexdigest() for name in vs.PUBLIC}
+        with patch.object(pub.time, "monotonic", side_effect=[0, 36, 36, 48]), \
+             patch.object(publics, "fetch_live_file", return_value=b"{}") as fetch:
+            self.assertFalse(pub.live_matches(self.p, files, deadline=45))
+            self.assertEqual([call.args[2] for call in fetch.call_args_list], [40, 9])
+        with patch.object(pub.time, "monotonic", return_value=45), \
+             patch.object(publics, "fetch_live_file") as fetch:
+            self.assertFalse(pub.live_matches(self.p, files, deadline=45))
+            fetch.assert_not_called()
 
     def test_retry_transport_and_rate_limit_share_budget(self):
         self.p["collection"].update(max_retries=2, max_rate_wait_seconds=10)

@@ -145,6 +145,24 @@ class PublicationTest(unittest.TestCase):
                 self.assertIsNone(reason)
                 self.assertEqual(result["url_evidence"], "og_url_and_public_sitemap")
 
+    def test_foreign_integration_scope_ends_at_matching_close(self):
+        prefix = self.html().replace("</head></html>", "</head>")
+        for foreign in ("<svg><title>Diagram</title><style>path { fill: red; }</style></svg>",
+                        "<svg><title/><style>path { fill: red; }</style></svg>",
+                        "<math><mi>x</mi><mrow><mn>1</mn><mo>+</mo><mn>2</mn></mrow></math>"):
+            with self.subTest(control=foreign):
+                result, reason = publications.verify_publication(
+                    Client(prefix + foreign + "</html>"), self.row, self.source, self.cfg, NOW)
+                self.assertIsNone(reason)
+                self.assertEqual(result["url_evidence"], "canonical")
+        for foreign in ('<svg><title><link rel="canonical" href="https://ek.ox0.uk/other"></title></svg>',
+                        "<svg><title></svg></title>", "<svg><title><math></title></math></svg>"):
+            with self.subTest(ambiguous=foreign):
+                result, reason = publications.verify_publication(
+                    Client(prefix + foreign + "</html>"), self.row, self.source, self.cfg, NOW)
+                self.assertIsNone(result)
+                self.assertEqual(reason, "ambiguous_page_metadata")
+
     def test_origin_budget_passes_remaining_timeout_and_rejects_late_result(self):
         from unittest.mock import patch
         client = publics.FeedClient(self.p)
@@ -386,6 +404,8 @@ class PortfolioTest(unittest.TestCase):
                "stars": 10, "marketplace": {"downloads": 1632}}
         result = ranking.featured_rank(p, [row])[0]
         self.assertEqual(result["score"], 9)  # 2 documentation + 4 maturity + max(2, 3)
+        row["stars"] = 100
+        self.assertEqual(ranking.featured_rank(p, [row])[0]["score"], 10)
 
     def test_focus_only_breaks_ties(self):
         p = self.policy()

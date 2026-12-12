@@ -64,6 +64,16 @@ class SiteValidationTest(unittest.TestCase):
                     site.validate()
                 self.html.write_text(original, encoding="utf-8")
 
+    def test_extended_hangul_decoded_text_and_attributes(self):
+        original = self.html.read_text(encoding="utf-8")
+        for char in ("&#xA960;", "&#xD7B0;", "&#xFFA1;", "&#x302E;", "&#x3200;", "&#x3260;"):
+            for fragment in ("<p>" + char + "</p>", '<span aria-label="' + char + '">English</span>'):
+                with self.subTest(fragment=fragment):
+                    self.html.write_text(original, encoding="utf-8")
+                    self.insert_html(fragment)
+                    with self.assertRaisesRegex(SystemExit, "invalid public (text|attribute) characters"):
+                        site.validate()
+
     def test_boolean_href(self):
         self.insert_html("<a href>Invalid</a>")
         with self.assertRaisesRegex(SystemExit, "unsupported navigation"):

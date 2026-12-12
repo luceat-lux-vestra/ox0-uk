@@ -390,11 +390,23 @@ class PublicationTest(unittest.TestCase):
         self.assertFalse(self.state.is_symlink())
         self.assertEqual(unrelated.read_text(), "unchanged")
 
+    def test_verification_deadline_bounds_retries_and_late_success(self):
+        self.p["publication"].update(verification_attempts=5, verification_interval_seconds=10)
+        expected = {name: "0" * 64 for name in vs.PUBLIC}
+        for match, clock in ((False, [0, 0, 471]), (True, [0, 0, 480, 480])):
+            with self.subTest(match=match), patch.object(pub.time, "monotonic", side_effect=clock), \
+                 patch.object(pub, "live_matches", return_value=match) as live, \
+                 patch.object(pub.time, "sleep") as sleep, self.assertRaisesRegex(SystemExit, "VERIFICATION=FAIL"):
+                pub.verify(self.p, expected, budget_seconds=480)
+            live.assert_called_once_with(self.p, expected, deadline=480)
+            sleep.assert_not_called()
+
     def test_post_deployment_verification_retries_then_passes(self):
+        self.p["publication"].update(verification_attempts=2, verification_interval_seconds=1)
         expected = {name: "0" * 64 for name in vs.PUBLIC}
         with patch.object(pub, "live_matches", side_effect=[False, True]) as matches, \
              patch.object(pub.time, "sleep") as sleep:
-            pub.verify(self.p, expected)
+            pub.verify(self.p, expected, budget_seconds=480)
         self.assertEqual(matches.call_count, 2)
         sleep.assert_called_once()
 
@@ -402,7 +414,7 @@ class PublicationTest(unittest.TestCase):
         expected = {name: "0" * 64 for name in vs.PUBLIC}
         with patch.object(pub, "live_matches", return_value=False), \
              patch.object(pub.time, "sleep"), self.assertRaises(SystemExit):
-            pub.verify(self.p, expected)
+            pub.verify(self.p, expected, budget_seconds=480)
 
 
 if __name__ == "__main__":

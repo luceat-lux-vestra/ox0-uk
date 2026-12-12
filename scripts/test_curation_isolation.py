@@ -174,6 +174,29 @@ class IsolationTest(unittest.TestCase):
                 self.assertTrue(decision["deploy"])
                 self.assertEqual(state.read_text(), "previous observation")
 
+    def test_non_ascii_unavailable_origin_keeps_healthy_sections(self):
+        import io
+        import sys
+        source = next(row for row in self.p["advanced"]["publications"]["sources"]
+                      if row["host"] == "ek.ox0.uk")
+        source["name"] = "Caf\u00e9"
+        self.cards["latest"] = [self.cards["latest"][1]]
+        cp.latest_cards.return_value = self.cards["latest"]
+        names = [row["name"] for row in self.p["advanced"]["publications"]["sources"]]
+        self.latest.return_value = ([], {name: {"status": "unavailable" if name == source["name"] else "complete"}
+                                         for name in names})
+        stream = io.BytesIO()
+        with io.TextIOWrapper(stream, encoding="ascii") as stdout, patch.object(sys, "stdout", stdout):
+            result = self.collect()
+            stdout.flush()
+            self.assertIn(b"CURATION_PUBLICATION_SOURCE_UNAVAILABLE=Caf\\xe9", stream.getvalue())
+        self.assertEqual(result["partial_latest"], [source["name"]])
+        self.assertNotIn("unavailable", result)
+        for section in ("focus", "featured", "notable", "latest"):
+            self.assertEqual(result["sections"][section], self.cards[section])
+        html = cp.render(self.p, result, NOW, cp.TEMPLATE.read_text(encoding="utf-8"))
+        self.assertIn("Updates temporarily unavailable: Caf\u00e9.", html)
+
     def test_partial_latest_status_is_validated_and_digest_bound(self):
         self.cards["latest"] = [self.cards["latest"][1]]
         cp.latest_cards.return_value = self.cards["latest"]
