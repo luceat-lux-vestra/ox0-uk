@@ -99,7 +99,17 @@ contexts are scoped to their matching close tokens, including self-closing
 foreign elements; mismatched contexts fail closed. Ordinary
 SVG/MathML without such transitions is still ignored as non-document
 evidence. This conservative boundary also applies when an explicit
-canonical was found; it is not a general-purpose HTML validator.
+canonical was found; it is not a general-purpose HTML validator. Raw marked
+sections (including CDATA-like syntax) and HTML script comment openers
+are unsupported metadata contexts; they fail closed even if a canonical
+would otherwise match. This may reject legitimate pages containing such markup.
+Standalone preview snapshots are read and written within the configured
+publication state byte cap; oversized previous input is rejected before
+JSON decoding. Cached state reads use the same actual-byte bound.
+Retention rechecks all configured publication origins even when Latest
+was empty. Decoded display text and human-readable attributes use the
+same Latin-letter subset as editorial titles, while structural attributes
+retain the existing scalar/character policy.
 
 The historical design/probe sections below document evolution, not additional
 live services or active alternative implementations.

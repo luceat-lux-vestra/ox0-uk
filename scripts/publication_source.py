@@ -40,6 +40,12 @@ class PageMeta(HTMLParser):
         self.foreign_integration = 0
         self.plaintext = False
 
+    def handle_data(self, data):
+        # HTMLParser does not consistently implement HTML5 script escaped/
+        # double-escaped states. A script comment opener is unsupported.
+        if self.cdata_elem == "script" and "<!--" in data:
+            self.ambiguous = True
+
     def set_cdata_mode(self, tag, *args, **kwargs):
         # Foreign title/desc etc. are not HTML RCDATA. Do not hide tokens
         # that could switch namespace or supply conflicting metadata.
@@ -184,8 +190,14 @@ def parse_sitemap(data, host, cfg):
 
 def verify_publication(client, row, source, cfg, now, sitemap=None):
     meta = PageMeta()
-    meta.feed(decode_public_text(client.get(row["url"], source["host"],
-                                            cfg["max_page_bytes"], "text/html"), "utf-8"))
+    text = decode_public_text(client.get(row["url"], source["host"],
+                                         cfg["max_page_bytes"], "text/html"), "utf-8")
+    # Marked sections are context-dependent in HTML5 and not handled
+    # consistently by HTMLParser across versions. Reject unsupported syntax
+    # before tokenization, even in otherwise inert markup.
+    if "<![" in text:
+        return None, "ambiguous_page_metadata"
+    meta.feed(text)
     meta.close()
     if meta.ambiguous or meta.foreign_contexts or meta.template_depth or meta.cdata_elem:
         return None, "ambiguous_page_metadata"

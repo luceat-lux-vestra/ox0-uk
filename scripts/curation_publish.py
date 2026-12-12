@@ -71,7 +71,9 @@ def load_state(p, state_path, now):
     try:
         core.need(state_path.is_file() and not state_path.is_symlink() and
                 state_path.stat().st_size <= settings(p)["max_state_bytes"], "invalid cached state")
-        state = core.decode_json(state_path.read_text(encoding="utf-8"), "cached state")
+        state = core.decode_json(
+            core.read_bounded_file(state_path, settings(p)["max_state_bytes"], "cached state"),
+            "cached state")
         cp.keys(state, "snapshot files")
         core.need(valid_manifest(state["files"]), "invalid cached file manifest")
         if cp.previous_selection(p, state["snapshot"], now) is None:
@@ -108,11 +110,11 @@ def revalidate_prior(p, api, client, state, now):
         current = cp.featured_cards(p, portfolio.collect_featured(api, p, now, families, client))
         if any(row not in current for row in sections["featured"]):
             return False
-    if sections["latest"]:
-        rows, _ = publications.collect_latest(client, p, now, api)
-        current = cp.latest_cards(p, rows)
-        if any(row not in current for row in sections["latest"]):
-            return False
+    # Empty prior Latest is not evidence that origins are healthy.
+    rows, _ = publications.collect_latest(client, p, now, api)
+    current = cp.latest_cards(p, rows)
+    if any(row not in current for row in sections["latest"]):
+        return False
     # Recheck exact selected upstream thread identities, title and fix.
     for row in sections["notable"]:
         meta = repositories.repo_meta(api, row["repo"])

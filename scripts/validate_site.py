@@ -4,6 +4,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 import re
 import shutil
+import unicodedata
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
@@ -34,6 +35,16 @@ def public_text_allowed(value):
 
 def public_characters_allowed(value):
     return DISALLOWED_PUBLIC_CHARACTERS.search(value) is None
+
+
+def public_display_allowed(value):
+    """English display-text subset: Latin letters, punctuation and symbols."""
+    return public_characters_allowed(value) and all(
+        not c.isalpha() or "LATIN" in unicodedata.name(c, "") for c in value)
+
+
+DISPLAY_ATTRIBUTES = frozenset({"alt", "title", "aria-label", "aria-description",
+                                "placeholder", "label", "value", "summary"})
 
 
 def navigation_allowed(value):
@@ -69,6 +80,11 @@ class Site(HTMLParser):
                 # HTMLParser has decoded character references. All attribute
                 # values share the public character contract, including ARIA.
                 require(public_characters_allowed(value), f"invalid public attribute characters: {key}")
+                display = key in DISPLAY_ATTRIBUTES or (key == "content" and tag == "meta" and
+                    (attrs.get("name") in {"description", "author", "keywords", "application-name"} or
+                     attrs.get("property") in {"og:title", "og:description", "twitter:title", "twitter:description"}))
+                if display:
+                    require(public_display_allowed(value), f"invalid public attribute characters: {key}")
         require(tag not in {"script", "iframe", "object", "embed"},
                 f"runtime content: {tag}")
         require(not any(key.startswith("on") for key in attrs),
@@ -108,7 +124,7 @@ def validate(root=None):
     site.feed(html)
     site.close()
     check_public_text("".join(site.text), "HTML text")
-    require(public_characters_allowed("".join(site.text)), "invalid public text characters")
+    require(public_display_allowed("".join(site.text)), "invalid public text characters")
     require(site.canonicals == [CANONICAL], "canonical mismatch")
     require(site.stylesheets == ["./styles.css"], "stylesheet contract mismatch")
     require(site.h1 == 1 and site.main == 1, "expected one h1 and one main")

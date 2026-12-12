@@ -20,12 +20,12 @@ def english_title(value, limit):
         return None
     title = " ".join(value.split())
     if (not title or len(title) > limit or not vs.public_text_allowed(title) or
-            not vs.public_characters_allowed(title)):
+            not vs.public_display_allowed(title)):
         return None
     if any(unicodedata.category(c) in {"Cc", "Cf"} or c in "<>" for c in title):
         return None
     letters = [c for c in title if c.isalpha()]
-    if not letters or any("LATIN" not in unicodedata.name(c, "") for c in letters):
+    if not letters:
         return None
     return title
 

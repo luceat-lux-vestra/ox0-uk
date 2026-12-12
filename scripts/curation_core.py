@@ -57,6 +57,16 @@ def check_json_depth(text):
                 raise ValueError("unmatched JSON container")
 
 
+def read_bounded_file(path, limit, context):
+    """Bound actual bytes read rather than relying only on a prior stat."""
+    need(positive(limit) and path.is_file() and not path.is_symlink(),
+         "invalid " + context + " file")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    need(len(data) <= limit, context + " size exceeded")
+    return data
+
+
 def decode_json(raw, context):
     try:
         # Public network JSON and stored files use UTF-8. Retain optional

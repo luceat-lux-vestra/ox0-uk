@@ -4,6 +4,7 @@ from datetime import datetime
 import re
 
 import curation_core as core
+from github_source import GitHubHTTPError
 from curation_core import need, positive, utc
 
 
@@ -15,7 +16,12 @@ def repo_meta(api, repo, expected=None):
             "invalid repository slug")
     # The caller supplies only a site-scoped read-only/public-read credential.
     # Public eligibility is checked on the actual metadata before any detail reads.
-    data = api.get("/repos/" + repo)
+    try:
+        data = api.get("/repos/" + repo)
+    except GitHubHTTPError as exc:
+        if exc.status == 404:
+            raise core.VisibilityError("repository identity not confirmed") from exc
+        raise
     if (not isinstance(data, dict) or not core.positive(data.get("id")) or
             not isinstance(data.get("full_name"), str) or
             data["full_name"].casefold() != repo.casefold()):

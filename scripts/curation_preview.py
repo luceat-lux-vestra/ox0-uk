@@ -496,7 +496,7 @@ def render(p, snapshot, now, template):
                "rendered site contract")
     vs.check_public_text("".join(parser.text), "rendered HTML text")
     core.need(vs.public_characters_allowed(template) and
-            vs.public_characters_allowed("".join(parser.text)), "non-English or invalid site text")
+            vs.public_display_allowed("".join(parser.text)), "non-English or invalid site text")
     return template
 
 
@@ -585,8 +585,11 @@ def build(p, api, client, now, target, previous=None, *, isolate=False, before_c
             vs.validate(public)
         except (SystemExit, core.CollectionError, ET.ParseError) + core.DATA_ERRORS as exc:
             raise PreviewCommitError("local staged artifact validation failed") from exc
-        (tmp / "snapshot.json").write_text(json.dumps(snapshot, indent=2, sort_keys=True,
-                                      ensure_ascii=True, allow_nan=False) + "\n", encoding="utf-8")
+        snapshot_bytes = (json.dumps(snapshot, indent=2, sort_keys=True,
+                                     ensure_ascii=True, allow_nan=False) + "\n").encode("utf-8")
+        if len(snapshot_bytes) > p["publication"]["max_state_bytes"]:
+            raise PreviewCommitError("snapshot size exceeded")
+        (tmp / "snapshot.json").write_bytes(snapshot_bytes)
         (tmp / "coverage.json").write_text(json.dumps(coverage, indent=2, sort_keys=True,
                                       ensure_ascii=True, allow_nan=False) + "\n", encoding="utf-8")
         if before_commit is not None:
@@ -601,7 +604,9 @@ def main():
     args = parser.parse_args()
     p = ac.load()
     now = datetime.now(timezone.utc)
-    previous = core.decode_json(args.previous.read_bytes(), "previous snapshot") if args.previous else None
+    previous = (core.decode_json(
+        core.read_bounded_file(args.previous, p["publication"]["max_state_bytes"], "previous snapshot"),
+        "previous snapshot") if args.previous else None)
     snapshot = build(p, gh.GitHub(p, os.getenv("GITHUB_TOKEN")), publics.FeedClient(p), now,
                      args.output, previous)
     print("CURATION_PREVIEW_SHA256=" + snapshot["content_sha256"])
