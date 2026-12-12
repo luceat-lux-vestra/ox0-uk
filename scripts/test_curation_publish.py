@@ -59,6 +59,7 @@ class PublicationTest(unittest.TestCase):
 
     def test_public_file_cap_blocks_fresh_and_safe_shell_before_commit(self):
         self.p["publication"]["max_live_file_bytes"] = 1
+        self.s = fixture(self.p)
         with self.assertRaisesRegex(cp.PreviewCommitError, "live verification size cap"):
             self.fresh(False)
         self.assertFalse(self.target.exists())
