@@ -231,7 +231,8 @@ class SnapshotTest(unittest.TestCase):
         selection = self.s["selection"]
         self.assertEqual(cp.previous_selection(self.p, self.s, NOW), selection)
         selection["challenge"] = {"challenger": 103, "incumbent": 101, "count": 1}
-        self.assertIsNone(cp.previous_selection(self.p, self.s, NOW))
+        with self.assertRaisesRegex(core.CollectionError, "invalid challenger"):
+            cp.previous_selection(self.p, self.s, NOW)
         with self.assertRaisesRegex(core.CollectionError, "invalid challenger"):
             cp.validate_selection(self.p, selection, NOW)
         selection["selected"].append(102)
