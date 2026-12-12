@@ -34,15 +34,18 @@ GitHub Pages supports apex custom domains. With an Actions publishing source, a 
 ## Local preview
 
 ```bash
-python3 scripts/validate_site.py --stage /tmp/ox0-static
-python3 -m http.server 8080 --directory /tmp/ox0-static
+preview_root="$(mktemp -d)" &&
+python3 scripts/validate_site.py --stage "$preview_root/public" &&
+python3 -m http.server 8080 --directory "$preview_root/public"
 ```
+
+After stopping the local server, remove the temporary preview directory if no longer needed.
 
 For a current dynamic preview, use the public-only collection command described in [curation](docs/curation.md), then serve the preview's public/ directory. Do not serve the repository or snapshot state as the production artifact.
 
 ## Validation and publication
 
-Run `python3 -m unittest discover -s scripts -v` and `python3 scripts/validate_site.py` before review. The static validator stages the original static baseline. The curation preview command generates the dynamic artifact; its public directory is independently checked with the same four-file contract.
+Run `python3 -m unittest discover -s scripts -v` and `python3 scripts/validate_site.py` before review. Without `--stage`, the static validator validates the original static baseline in place; `--stage NEW_DIRECTORY` validates and stages the four public files. The curation preview command generates the dynamic artifact; its public directory is independently checked with the same four-file contract.
 
 Only index.html, styles.css, robots.txt and sitemap.xml are published. Repository documentation, tests and workflow files are excluded by construction. PRs validate offline but never collect or publish; deployment is restricted to current main. The single Pages workflow refreshes daily at 03:27 UTC (12:27 KST), on main pushes and on manual dispatch. It compares actual public file hashes to skip identical deployments and verifies the live files after deployment. The validator checks the static contract, not live external link availability or rendered layout. Before launch, verify navigation and browser rendering at narrow mobile, tablet and desktop widths, including 1180/1181 px.
 

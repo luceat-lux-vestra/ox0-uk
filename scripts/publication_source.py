@@ -88,14 +88,23 @@ def decode_public_text(data, encoding):
         raise core.CollectionError("invalid public source encoding") from None
 
 
-def parse_feed(data, source, cfg, now):
-    core.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data,
-            "invalid feed encoding or size")
-    # Accept UTF-8 only; reject DTD/entity declarations before XML parsing.
+class NoDTDTreeBuilder(ET.TreeBuilder):
+    """Abort at the DOCTYPE callback before processing DTD/entity contents."""
+    def doctype(self, name, pubid, system):
+        raise core.CollectionError("unsafe XML declaration")
+
+
+def parse_public_xml(data, limit):
+    core.need(len(data) <= limit and b"\x00" not in data,
+              "invalid public XML encoding or size")
     text = decode_public_text(data, "utf-8-sig")
-    core.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I),
-            "unsafe XML declaration")
-    root = ET.fromstring(text)
+    # Parser-level detection permits literal declaration-like text in comments,
+    # CDATA and processing instructions but never processes an actual DTD.
+    return ET.fromstring(text, parser=ET.XMLParser(target=NoDTDTreeBuilder()))
+
+
+def parse_feed(data, source, cfg, now):
+    root = parse_public_xml(data, cfg["max_feed_bytes"])
     channels = root.findall("channel")
     core.need(root.tag == "rss" and len(channels) == 1, "unexpected RSS structure")
     items = channels[0].findall("item")
@@ -120,10 +129,7 @@ def parse_feed(data, source, cfg, now):
 
 
 def parse_sitemap(data, host, cfg):
-    core.need(len(data) <= cfg["max_feed_bytes"] and b"\x00" not in data, "invalid sitemap encoding or size")
-    text = decode_public_text(data, "utf-8-sig")
-    core.need(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I), "unsafe sitemap XML")
-    root = ET.fromstring(text)
+    root = parse_public_xml(data, cfg["max_feed_bytes"])
     ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
     core.need(root.tag == ns + "urlset", "unexpected sitemap structure")
     items = list(root.findall(ns + "url"))

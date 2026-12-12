@@ -37,9 +37,26 @@ def editorial_text_allowed(value, limit):
 
 def publication_language(value, allowed):
     """Bound the accepted application subset of language tags."""
-    return (isinstance(value, str) and len(value) <= 63 and
-            re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]{1,8})*", value) is not None and
-            value.split("-")[0].lower() in allowed)
+    if not (isinstance(value, str) and len(value) <= 63 and
+            re.fullmatch(r"[A-Za-z]{2}(?:-[A-Za-z0-9]{1,8})*", value) is not None):
+        return False
+    primary, *subtags = value.lower().split("-")
+    if primary not in allowed:
+        return False
+    # Extensions require a unique non-x singleton and one or more 2–8
+    # character subtags. Private use consumes the remaining 1–8 character
+    # subtags, including single-character values.
+    used = set()
+    for index, subtag in enumerate(subtags):
+        if len(subtag) != 1:
+            continue
+        if subtag == "x":
+            return index + 1 < len(subtags)
+        if (subtag in used or index + 1 == len(subtags) or
+                len(subtags[index + 1]) == 1):
+            return False
+        used.add(subtag)
+    return True
 
 
 # HTTP request-target interoperability bound, below native worker argv limits.

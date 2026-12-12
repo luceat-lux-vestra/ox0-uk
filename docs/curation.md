@@ -75,7 +75,11 @@ CRLF delimiters and the final trailer terminator directly on the buffered
 wire stream; unsupported framing fails closed. RSS must contain exactly one
 direct channel, which may be empty. After successful atomic output or state
 replacement, do not clean up the former temporary pathname. Language tags are bounded to the
-accepted application subset (63 characters, 1–8-character subtags). A missing
+accepted application subset (63 characters, 1–8-character subtags, complete
+extension/private-use sequences and no repeated extension singleton).
+RSS and sitemap parsing use a shared XML parser with a rejecting DOCTYPE
+callback; comments and CDATA containing declaration-like literal text are
+not DTDs and remain admissible. A missing
 or invalid RSS date is not fatal when verified page publication metadata
 supplies the date; fallback requires a usable RSS date. Incomplete foreign
 or inert metadata contexts cannot establish absence of a canonical.
