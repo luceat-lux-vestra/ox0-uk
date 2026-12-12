@@ -1,0 +1,235 @@
+# Isolated read-only acceptance diagnostic. Never merge or deploy.
+name: Curation final read-only acceptance
+on:
+  push:
+    branches: [diagnostic/curation-final-db4de70]
+    paths: [.github/workflows/curation-graphql-acceptance.yml]
+permissions: {}
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact candidate and isolated workflow delta
+        run: |
+          test "$(git rev-parse HEAD^)" = db4de70a6187618b47d30e5b0fcde51f6d12e0eb
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/curation-graphql-acceptance.yml
+      - name: Run offline regression tests
+        run: python3 -m unittest discover -s scripts -v
+      - name: Run regression tests with ASCII default encoding
+        env:
+          LC_ALL: C
+          PYTHONUTF8: '0'
+          PYTHONCOERCECLOCALE: '0'
+          PYTHONIOENCODING: utf-8
+        run: |
+          python3 -c 'import locale; assert locale.getpreferredencoding(False).lower() in {"ansi_x3.4-1968", "ascii", "us-ascii"}'
+          python3 -m unittest discover -s scripts -v
+      - name: Run actual read-only publication decision
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          from copy import deepcopy
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from unittest.mock import patch
+          sys.path.insert(0, "scripts")
+          import advanced_curation as ac
+          import curation_publish as pub
+          import focus_curation as fc
+          import github_source as gh
+          import public_source as publics
+          import contribution_source as contributions
+          import curation_rank as ranking
+          import validate_site as vs
+          p = ac.load()
+          now = datetime.now(timezone.utc)
+          root = Path(os.environ["RUNNER_TEMP"])
+          api = gh.GitHub(p, os.environ["GITHUB_TOKEN"])
+          client = publics.FeedClient(p)
+          observed = []
+          original = fc.collect
+          def capture(*args, **kwargs):
+              result = original(*args, **kwargs)
+              observed.append(result)
+              return result
+          with patch.object(fc, "collect", side_effect=capture):
+              decision = pub.refresh(p, api, client, now, root / "ox0-preview",
+                                     root / "diagnostic-state/state.json")
+          assert decision["fresh"] is True and decision["deploy"] is True
+          assert len(observed) == 1
+          eligible, events, coverage = observed[0]
+          names = {row["id"]: row["name"] for row in p["projects"]}
+          scenarios = {}
+          for label, key, value in (
+              ("baseline", None, None), ("half_life_5", "half_life_days", 5),
+              ("half_life_20", "half_life_days", 20), ("daily_cap_6", "daily_cap", 6),
+              ("daily_cap_24", "daily_cap", 24), ("proof_weight_2", "proof", 2),
+              ("proof_weight_4", "proof", 4)):
+              variant = deepcopy(p)
+              if key == "proof":
+                  variant["focus"]["weights"][key] = value
+              elif key:
+                  variant["focus"][key] = value
+              ranked = ranking.focus_rank(variant, eligible, events, now)
+              scenarios[label] = [{"project": names[row["family"]],
+                                  "score": round(row["score"], 6),
+                                  "completed": row["completed"], "days": row["active_days"]}
+                                  for row in ranked]
+          print("CURATION_FOCUS_SENSITIVITY=" + json.dumps(scenarios, sort_keys=True))
+          # Force the partition path with a lower diagnostic-only ceiling.
+          query = "author:" + p["owner"] + " is:issue is:public -user:" + p["owner"]
+          baseline = api.search(query)
+          assert len(baseline) > 1, "Insufficient public issue history to exercise partition"
+          limited = deepcopy(p)
+          limited["collection"]["max_search_results"] = len(baseline) - 1
+          partitioned = gh.search_history(gh.GitHub(limited, os.environ["GITHUB_TOKEN"]),
+                                         query, now, limited)
+          assert {row["id"] for row in baseline} == {row["id"] for row in partitioned}
+          print("CURATION_HISTORY_PARTITION=PASS count=" + str(len(baseline)))
+          state = pub.load_state(p, root / "diagnostic-state/state.json", now)
+          assert state is not None, "Fresh successful observation required"
+          public = root / "ox0-preview/public"
+          assert pub.manifest(public) == state["files"]
+          assert not pub.live_matches(p, state["files"]), "Expected preview to differ from unmodified production"
+          # The current production site has not changed. Simulate the matching
+          # published bytes only; all underlying selected source checks are live.
+          api = gh.GitHub(p, os.environ["GITHUB_TOKEN"])
+          with patch.object(pub, "live_matches", return_value=True):
+              assert pub.revalidate_prior(p, api, publics.FeedClient(p), state, now), "Actual selected evidence retention failed"
+          pub.safe_shell(p, now, root / "ox0-safe-shell/public")
+          pub.validate_public(root / "ox0-safe-shell/public")
+          # Confirm the production adapter, not just a separate GraphQL probe.
+          repo = "HotswapProjects/HotswapAgent"
+          issue = gh.get_object(api, "/repos/" + repo + "/issues/443")
+          direct = api.issue_closure(repo, 443)
+          fix = contributions.verified_fix(api, repo, issue, now, p["advanced"]["impact"])
+          print("CURATION_CLOSURE_AUTHORITY=" + json.dumps({
+              "repository": direct["nameWithOwner"],
+              "state": direct["issue"]["state"],
+              "closure": direct["issue"]["timelineItems"],
+              "verified_fix": fix
+          }, sort_keys=True))
+          assert fix and fix["fix_url"] == "https://github.com/HotswapProjects/HotswapAgent/pull/788", "Historical known closure not proven by production adapter"
+          print("CURATION_ACCEPTANCE=" + json.dumps({
+              "sha": os.environ["GITHUB_SHA"], "manifest": state["files"],
+              "sections": {k: len(v) for k, v in state["snapshot"]["sections"].items()},
+              "focus": state["snapshot"]["sections"]["focus"],
+              "notable": state["snapshot"]["sections"]["notable"],
+              "prior_public_evidence": "PASS_LIVE_SOURCE_CHECKS_WITH_SIMULATED_DEPLOYED_BYTES",
+              "safe_shell": "PASS", "actual_production_changed": False
+          }, sort_keys=True))
+          PY
+      - name: Install isolated browser verification dependency
+        run: |
+          python3 -m pip install --disable-pip-version-check playwright
+          python3 -m playwright install --with-deps chromium
+      - name: Verify responsive layout and semantic controls
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          root = Path(os.environ["RUNNER_TEMP"])
+          widths = [320, 360, 375, 390, 414, 480, 560, 561, 768, 820, 821, 1024, 1180, 1181, 1440, 1920]
+          results = []
+          with sync_playwright() as play:
+              browser = play.chromium.launch()
+              for variant in ("ox0-preview", "ox0-safe-shell"):
+                  page = browser.new_page(viewport={"width": 1280, "height": 900})
+                  page.goto((root / variant / "public/index.html").as_uri(), wait_until="load")
+                  assert page.locator("html").get_attribute("lang") == "en"
+                  assert page.locator("h1").count() == 1
+                  assert page.locator("main").count() == 1
+                  assert page.locator("a a").count() == 0
+                  assert page.locator("a").evaluate_all("links => links.every(a => (a.textContent.trim() || a.getAttribute('aria-label')) && a.getAttribute('href'))")
+                  assert page.locator("#notable-title").count() == 1
+                  if variant == "ox0-preview":
+                      assert page.locator(".feature-card").count() > 0
+                      assert page.locator(".project-card").count() > 0
+                      assert page.locator("article.update-item").count() > 0
+                  else:
+                      assert page.locator(".curation-empty").count() == 4
+                  for width in widths:
+                      page.set_viewport_size({"width": width, "height": 900})
+                      metrics = page.evaluate("""() => ({
+                        width: document.documentElement.clientWidth,
+                        scroll: document.documentElement.scrollWidth,
+                        overflow: [...document.querySelectorAll('.feature-card, .project-card, .update-item')].filter(
+                          e => e.scrollWidth > e.clientWidth + 2).length
+                      })""")
+                      assert metrics["scroll"] <= metrics["width"] + 1 and metrics["overflow"] == 0, (variant, width, metrics)
+                      results.append({"variant": variant, "width": width, **metrics})
+                  page.keyboard.press("Tab")
+                  assert page.evaluate("document.activeElement.classList.contains('skip-link')")
+                  page.close()
+              browser.close()
+          print("CURATION_BROWSER=" + json.dumps({"cases": len(results), "results": results}, sort_keys=True))
+          print("CURATION_PUBLICATION_DIAGNOSTIC=PASS")
+          PY
+  native-commit:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            python: python3
+          - os: windows-latest
+            python: python
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify native no-replace directory commit
+        shell: bash
+        run: |
+          ${{ matrix.python }} - <<'PY'
+          import sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import curation_preview as cp
+          with tempfile.TemporaryDirectory() as directory:
+              root = Path(directory)
+              target = root / "successful"
+              with cp.staged_directory(target) as staging:
+                  (staging / "sentinel").write_text("committed", encoding="utf-8")
+              assert (target / "sentinel").read_text(encoding="utf-8") == "committed"
+              for kind in ("empty", "nonempty", "file"):
+                  target = root / kind
+                  try:
+                      with cp.staged_directory(target) as staging:
+                          (staging / "sentinel").write_text("new", encoding="utf-8")
+                          if kind == "file":
+                              target.write_text("owned", encoding="utf-8")
+                          else:
+                              target.mkdir()
+                              if kind == "nonempty":
+                                  (target / "sentinel").write_text("owned", encoding="utf-8")
+                          identity = target.stat().st_ino
+                  except cp.PreviewCommitError:
+                      assert target.stat().st_ino == identity
+                  else:
+                      raise AssertionError("occupied destination replaced")
+                  if kind == "file":
+                      assert target.read_text(encoding="utf-8") == "owned"
+                  elif kind == "nonempty":
+                      assert (target / "sentinel").read_text(encoding="utf-8") == "owned"
+                  else:
+                      assert list(target.iterdir()) == []
+                  assert list(root.glob(".curation-*")) == []
+              print("CURATION_NATIVE_COMMIT=PASS platform=" + sys.platform)
+          PY
