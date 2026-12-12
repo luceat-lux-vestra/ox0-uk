@@ -88,6 +88,12 @@ not DTDs and remain admissible. A missing
 or invalid RSS date is not fatal when verified page publication metadata
 supplies the date; fallback requires a usable RSS date. Incomplete foreign
 or inert metadata contexts cannot establish absence of a canonical.
+The metadata tokenizer is not an HTML5 tree builder: foreign-content
+breakout tokens and possible metadata at foreign integration points make
+the page ambiguous, even if the foreign root later closes. Ordinary
+SVG/MathML without such transitions is still ignored as non-document
+evidence. This conservative boundary also applies when an explicit
+canonical was found; it is not a general-purpose HTML validator.
 
 The historical design/probe sections below document evolution, not additional
 live services or active alternative implementations.

@@ -112,6 +112,39 @@ class PublicationTest(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(reason, "ambiguous_page_metadata")
 
+    def test_foreign_breakout_never_establishes_canonical_absence(self):
+        prefix = '<html lang="en"><meta property="og:url" content="' + self.url + '">'
+        link = '<link rel="canonical" href="https://ek.ox0.uk/other">'
+        for foreign in (
+            "<svg><p></p>" + link + "</svg>",
+            "<math><div></div>" + link + "</math>",
+            '<svg><font color="red">' + link + "</font></svg>",
+            "<svg></p>" + link + "</svg>",
+            "<svg></br>" + link + "</svg>",
+            "<svg><title>" + link + "</title></svg>",
+            "<svg><foreignObject>" + link + "</foreignObject></svg>",
+            "<math><mtext>" + link + "</mtext></math>",
+            '<math><annotation-xml encoding="text/html">' + link + "</annotation-xml></math>",
+            "<svg><math></svg></math></svg>",
+        ):
+            with self.subTest(foreign=foreign):
+                def sitemap():
+                    self.fail("ambiguous metadata must not request sitemap")
+                result, reason = publications.verify_publication(
+                    Client(prefix + foreign), self.row, self.source, self.cfg, NOW, sitemap)
+                self.assertIsNone(result)
+                self.assertEqual(reason, "ambiguous_page_metadata")
+        # Ordinary foreign markup and a fully parsed page with no HTML
+        # canonical still permit matching OG/sitemap evidence.
+        for foreign in ("", "<svg>" + link + "</svg>",
+                        "<svg><title>Diagram</title><path d='M0 0'/></svg>",
+                        "<math><mi>x</mi></math>"):
+            with self.subTest(control=foreign):
+                result, reason = publications.verify_publication(
+                    Client(prefix + foreign), self.row, self.source, self.cfg, NOW, {self.url})
+                self.assertIsNone(reason)
+                self.assertEqual(result["url_evidence"], "og_url_and_public_sitemap")
+
     def test_origin_budget_passes_remaining_timeout_and_rejects_late_result(self):
         from unittest.mock import patch
         client = publics.FeedClient(self.p)

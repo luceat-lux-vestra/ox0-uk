@@ -145,6 +145,7 @@ class BoundaryTest(unittest.TestCase):
                 parser.feed('<html lang="en">' + foreign + "<head>" + link + "</head>")
                 parser.close()
                 self.assertEqual(parser.canonicals, [url])
+                self.assertEqual(parser.ambiguous, "foreignObject" in foreign)
         parser = publications.PageMeta()
         parser.feed('<html lang="en"><svg/><head>' + link + "</head>")
         self.assertEqual(parser.canonicals, [url])

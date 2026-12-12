@@ -21,18 +21,41 @@ class PageMeta(HTMLParser):
     CDATA_CONTENT_ELEMENTS = HTMLParser.CDATA_CONTENT_ELEMENTS + (
         "noscript", "title", "textarea", "xmp", "iframe", "noembed", "noframes")
 
+    # HTML foreign-content parsing can pop SVG/MathML on these tokens.
+    # This tokenizer is not an HTML5 tree builder: reject the transition
+    # rather than risk treating hidden HTML metadata as absent.
+    FOREIGN_BREAKOUT = frozenset(
+        "b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 "
+        "head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike "
+        "sub sup table tt u ul var".split())
+    FOREIGN_INTEGRATION = frozenset(
+        ("foreignobject", "desc", "title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml"))
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.langs, self.canonicals, self.published, self.og_urls = [], [], [], []
         self.ambiguous = False
         self.template_depth = 0
         self.foreign_roots = []
+        self.foreign_integration = False
         self.plaintext = False
+
+    def set_cdata_mode(self, tag):
+        # Foreign title/desc etc. are not HTML RCDATA. Do not hide tokens
+        # that could switch namespace or supply conflicting metadata.
+        if not self.foreign_roots:
+            super().set_cdata_mode(tag)
 
     def handle_endtag(self, tag):
         if self.foreign_roots:
+            if tag in {"p", "br"}:
+                self.ambiguous = True
             if tag == self.foreign_roots[-1]:
                 self.foreign_roots.pop()
+                if not self.foreign_roots:
+                    self.foreign_integration = False
+            elif tag in {"svg", "math"}:
+                self.ambiguous = True
             return
         if tag == "template" and self.template_depth:
             self.template_depth -= 1
@@ -46,12 +69,21 @@ class PageMeta(HTMLParser):
             self.set_cdata_mode(tag)
 
     def handle_starttag(self, tag, attrs):
-        # Conservative evidence boundary: ignore all foreign subtrees, even
-        # HTML integration points. Never use embedded SVG/MathML as metadata.
+        # Ignore ordinary foreign content; fail closed on unsupported
+        # namespace transitions or possible HTML metadata at integration
+        # points. The integration flag is conservative for the entire root.
         if tag in {"svg", "math"}:
             self.foreign_roots.append(tag)
             return
         if self.foreign_roots:
+            if tag in self.FOREIGN_INTEGRATION:
+                self.foreign_integration = True
+            if (tag in self.FOREIGN_BREAKOUT or
+                    (tag == "font" and any(key in {"color", "face", "size"} for key, _ in attrs)) or
+                    (self.foreign_integration and tag in {"html", "link", "meta", "time", "template",
+                                                         "plaintext", "script", "style", "textarea",
+                                                         "xmp", "iframe", "noembed", "noframes", "noscript"})):
+                self.ambiguous = True
             return
         if tag == "plaintext":
             self.plaintext = True
