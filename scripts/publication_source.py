@@ -40,11 +40,11 @@ class PageMeta(HTMLParser):
         self.foreign_integration = False
         self.plaintext = False
 
-    def set_cdata_mode(self, tag):
+    def set_cdata_mode(self, tag, *args, **kwargs):
         # Foreign title/desc etc. are not HTML RCDATA. Do not hide tokens
         # that could switch namespace or supply conflicting metadata.
         if not self.foreign_roots:
-            super().set_cdata_mode(tag)
+            super().set_cdata_mode(tag, *args, **kwargs)
 
     def handle_endtag(self, tag):
         if self.foreign_roots:
