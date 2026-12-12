@@ -12,7 +12,7 @@ import re
 from urllib.parse import quote
 
 from curation_core import (POLICY, CollectionError, VisibilityError, decode_json,
-                           need, policy_load, positive, utc)
+                           need, policy_load, positive, read_bounded_file, utc)
 from github_source import API, GitHub, get_object
 from curation_rank import focus_rank, focus_select
 from repository_source import ReleaseEvidence
@@ -152,7 +152,11 @@ def main():
     try:
         p = policy_load(args.policy)
         now = utc(args.as_of) if args.as_of else datetime.now(timezone.utc)
-        previous = decode_json(args.previous.read_text(encoding="utf-8"), "previous selection") if args.previous else None
+        # The Focus diagnostic can include complete ranked evidence, so use
+        # the larger configured response cap rather than the preview-state cap.
+        limit = p["collection"]["max_response_bytes"]
+        previous = (decode_json(read_bounded_file(args.previous, limit, "previous selection"),
+                                "previous selection") if args.previous else None)
         if isinstance(previous, dict) and "selection" in previous:
             need(type(previous.get("schema")) is int and previous["schema"] == p["schema"],
                  "prior snapshot schema mismatch")
@@ -160,10 +164,13 @@ def main():
         eligible, events, coverage = collect(GitHub(p, os.getenv("GITHUB_TOKEN")), p, now)
         ranked = focus_rank(p, eligible, events, now)
         selection = focus_select(p, ranked, now, previous)
-        print(json.dumps({"schema": p["schema"], "as_of": now.isoformat(),
-                          "eligible_families": sorted(eligible), "coverage": coverage,
-                          "ranked": ranked, "selection": selection},
-                         indent=2, sort_keys=True, allow_nan=False))
+        output = json.dumps({"schema": p["schema"], "as_of": now.isoformat(),
+                             "eligible_families": sorted(eligible), "coverage": coverage,
+                             "ranked": ranked, "selection": selection},
+                            indent=2, sort_keys=True, allow_nan=False, ensure_ascii=True)
+        # Leave room for stdout's newline even on platforms using CRLF.
+        need(len(output.encode("ascii")) + len(os.linesep) <= limit, "Focus diagnostic size exceeded")
+        print(output)
     except (CollectionError, ValueError, TypeError, KeyError, AttributeError, OSError, re.error) as exc:
         raise SystemExit("Curation dry-run failed: " + str(exc) if isinstance(exc, CollectionError)
                          else "Curation dry-run failed: invalid configuration or source data") from None

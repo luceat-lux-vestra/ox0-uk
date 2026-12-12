@@ -105,7 +105,11 @@ are unsupported metadata contexts; they fail closed even if a canonical
 would otherwise match. This may reject legitimate pages containing such markup.
 Standalone preview snapshots are read and written within the configured
 publication state byte cap; oversized previous input is rejected before
-JSON decoding. Cached state reads use the same actual-byte bound.
+JSON decoding. Cached state reads use the same actual-byte bound. Standalone
+Focus diagnostics can contain full ranking evidence, so their input and output
+use the configured collection response byte cap. A prior challenge requires
+a full prior selection, and its confirmation count cannot carry across an
+incumbent vacancy.
 Retention rechecks all configured publication origins even when Latest
 was empty. Decoded display text and human-readable attributes use the
 same Latin-letter subset as editorial titles, while structural attributes

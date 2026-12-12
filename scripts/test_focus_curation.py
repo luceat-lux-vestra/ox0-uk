@@ -158,6 +158,19 @@ class PolicyTest(unittest.TestCase):
                      self.assertRaisesRegex(SystemExit, "collection reached"):
                     fc.main()
 
+    def test_previous_cli_bounds_input_before_collection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = Path(tmp) / "previous.json"
+            argv = ["focus_curation.py", "--previous", str(previous)]
+            p = fixture_policy()
+            p["collection"]["max_response_bytes"] = 128
+            previous.write_bytes(b" " * 129)
+            with patch("sys.argv", argv), patch.object(fc, "policy_load", return_value=p), \
+                 patch.object(fc, "collect") as collect, \
+                 self.assertRaisesRegex(SystemExit, "previous selection size exceeded"):
+                fc.main()
+            collect.assert_not_called()
+
     def test_duplicate_identity_rejected(self):
         p = fixture_policy()
         p["projects"].append(deepcopy(p["projects"][0]))
@@ -433,6 +446,19 @@ class RankingTest(unittest.TestCase):
         later = ranking.focus_select(self.p, ranked, NOW + timedelta(days=1), first)
         self.assertEqual(later["selected"], [103, 101])
         self.assertIsNone(later["challenge"])
+
+    def test_challenge_requires_full_prior_selection_and_resets_on_vacancy(self):
+        self.p["focus"].update(slots=2, switch_margin=0.15, confirm_days=2)
+        ranked = [{"family": 102, "score": 10}, {"family": 103, "score": 9},
+                  {"family": 101, "score": 2}]
+        prior = {"selected": [101], "challenge": {"challenger": 103, "incumbent": 101, "count": 1},
+                 "date": "2026-12-09"}
+        with self.assertRaisesRegex(core.CollectionError, "invalid challenge state"):
+            ranking.focus_select(self.p, ranked, NOW, prior)
+        prior["selected"].append(105)
+        result = ranking.focus_select(self.p, ranked, NOW, prior)
+        self.assertEqual(result["selected"], [102, 101])
+        self.assertEqual(result["challenge"], prior["challenge"])
 
     def test_ineligible_incumbent_replaced_immediately(self):
         ranked = [{"family": 103, "score": 2}, {"family": 102, "score": 1}]

@@ -68,6 +68,14 @@ def focus_select(policy, ranked, as_of, previous=None):
     need(old_date is None or (isinstance(old_date, str) and
          utc(old_date + "T00:00:00Z").date().isoformat() == old_date <= today),
          "invalid previous observation date")
+    prior = old.get("challenge")
+    if prior is not None:
+        need(isinstance(prior, dict) and set(prior) == {"challenger", "incumbent", "count"} and
+             len(old["selected"]) == f["slots"] and positive(prior["challenger"]) and
+             prior["challenger"] not in old["selected"] and positive(prior["incumbent"]) and
+             prior["incumbent"] in old["selected"] and positive(prior["count"]) and
+             prior["count"] < f["confirm_days"] and old_date is not None,
+             "invalid challenge state")
     chosen = [identity for identity in old["selected"] if identity in scores]
     for identity in order:
         if len(chosen) < f["slots"] and identity not in chosen:
@@ -77,12 +85,9 @@ def focus_select(policy, ranked, as_of, previous=None):
     if chosen and challenger is not None and len(chosen) == f["slots"]:
         weak = min(chosen, key=lambda identity: (scores[identity], -identity))
         if scores[challenger] > scores[weak] * (1 + f["switch_margin"]):
-            prior = old.get("challenge")
             count = 1
-            if isinstance(prior, dict) and prior.get("challenger") == challenger and \
-                    prior.get("incumbent") == weak:
-                need(positive(prior.get("count")) and prior["count"] < f["confirm_days"] and
-                     old_date is not None, "invalid challenge state")
+            if (prior is not None and set(chosen) == set(old["selected"]) and
+                    prior["challenger"] == challenger and prior["incumbent"] == weak):
                 count = prior["count"] + int(old_date != today)
             if count >= f["confirm_days"]:
                 chosen.remove(weak)
