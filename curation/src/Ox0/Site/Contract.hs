@@ -1,0 +1,375 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | Strict 4-file static public site contract validator.
+--
+-- Enforces fail-closed invariants by construction across @index.html@,
+-- @styles.css@, @robots.txt@, and @sitemap.xml@:
+--   * Zero JavaScript, zero inline event handlers, zero @<style>@ / @style=@.
+--   * Zero CSS @\@import@ and zero CSS @url(...)@ in @styles.css@.
+--   * Only local @url(#ident)@ fragment references in non-URL SVG/HTML attributes.
+--   * Zero @srcset@ / @imagesrcset@ multi-URL attributes; every URL attribute
+--     validated via @network-uri@ ('parseStrictHttpsUri') or local allowlist.
+--   * Zero internal operations host leakage (including HTML entity, CSS escape,
+--     percent-encoding, and split-tag obfuscation).
+--   * Strict XML Sitemap validation via @xml-conduit@ ('parseSitemapUrls').
+module Ox0.Site.Contract
+  ( PublicArtifactSet (..)
+  , ContractError (..)
+  , validatePublicSite
+  ) where
+
+import Control.Monad (unless, when)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import Data.Char (chr, digitToInt, isAlphaNum, isAscii, isDigit, isHexDigit)
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import Numeric (readDec, readHex)
+import Ox0.Codec.StrictXml (parseSitemapUrls)
+import Ox0.Net.Uri (parseStrictHttpsUri)
+import Ox0.Policy (Policy (..), PublicationsConfig (..), RuntimeLimits (..), SitePolicy (..))
+import Text.HTML.TagSoup (Tag (..), parseTags)
+
+data PublicArtifactSet = PublicArtifactSet
+  { pasIndexHtml  :: !ByteString
+  , pasStylesCss  :: !ByteString
+  , pasRobotsTxt  :: !ByteString
+  , pasSitemapXml :: !ByteString
+  } deriving (Eq, Show)
+
+newtype ContractError = ContractError { unContractError :: Text }
+  deriving (Eq, Show)
+
+validatePublicSite :: Policy -> PublicArtifactSet -> Either ContractError ()
+validatePublicSite pol art = do
+  let sp   = polSite pol
+      maxB = rtMaxLiveFileBytes (polRuntime pol)
+  requireBoundedBytes maxB "index.html"  (pasIndexHtml art)
+  requireBoundedBytes maxB "styles.css"  (pasStylesCss art)
+  requireBoundedBytes maxB "robots.txt"  (pasRobotsTxt art)
+  requireBoundedBytes maxB "sitemap.xml" (pasSitemapXml art)
+
+  htmlTxt   <- decodeUtf8Strict "index.html"  (pasIndexHtml art)
+  cssTxt    <- decodeUtf8Strict "styles.css"  (pasStylesCss art)
+  robotsTxt <- decodeUtf8Strict "robots.txt"  (pasRobotsTxt art)
+  smapTxt   <- decodeUtf8Strict "sitemap.xml" (pasSitemapXml art)
+
+  forbidOpsHosts sp "index.html"  htmlTxt
+  forbidOpsHosts sp "styles.css"  cssTxt
+  forbidOpsHosts sp "robots.txt"  robotsTxt
+  forbidOpsHosts sp "sitemap.xml" smapTxt
+
+  validateCssStrict cssTxt
+  validateHtml sp htmlTxt
+  validateSitemap pol (pasSitemapXml art)
+  validateRobots sp robotsTxt
+
+requireBoundedBytes :: Int -> Text -> ByteString -> Either ContractError ()
+requireBoundedBytes maxB name bs = do
+  when (BS.null bs) $
+    Left (ContractError ("missing or empty public file: " <> name))
+  when (BS.length bs > maxB) $
+    Left (ContractError ("public file exceeds max_live_file_bytes (" <> T.pack (show maxB) <> "): " <> name))
+
+decodeUtf8Strict :: Text -> ByteString -> Either ContractError Text
+decodeUtf8Strict name bs =
+  case TE.decodeUtf8' bs of
+    Left _    -> Left (ContractError ("invalid UTF-8 in public file: " <> name))
+    Right txt -> pure txt
+
+-- | Fail closed if any forbidden operations host appears raw or obfuscated via
+-- HTML entities, CSS backslash escapes, percent-encoding, or control characters.
+forbidOpsHosts :: SitePolicy -> Text -> Text -> Either ContractError ()
+forbidOpsHosts sp ctx raw = do
+  let normalized = T.toLower (percentDecode (decodeCssEscapes (percentDecode (decodeHtmlEntities raw))))
+      noCtrl     = T.filter (\c -> c > '\x1f' && c /= '\x7f') normalized
+      leaked     = filter (\h -> h `T.isInfixOf` normalized || h `T.isInfixOf` noCtrl) (siteForbiddenHosts sp)
+  unless (null leaked) $
+    Left (ContractError ("operations host leaked in " <> ctx <> ": " <> T.intercalate ", " leaked))
+
+-- | Strictly forbid CSS @\@import@ and CSS @url(...)@ in @styles.css@.
+-- The static site uses zero external fonts, images, or stylesheet imports.
+validateCssStrict :: Text -> Either ContractError ()
+validateCssStrict raw = do
+  let stripped = stripCssComments raw
+      decoded  = T.toLower (decodeCssEscapes stripped)
+      compact  = T.filter (\c -> c > '\x20' && c /= '\x7f') decoded
+  when ("@import" `T.isInfixOf` decoded || "@import" `T.isInfixOf` compact) $
+    Left (ContractError "CSS @import is forbidden in static styles.css")
+  when ("url(" `T.isInfixOf` decoded || "url(" `T.isInfixOf` compact) $
+    Left (ContractError "CSS url(...) is forbidden in static styles.css")
+
+-- | Linear-time O(n) CSS comment stripper that preserves quoted strings
+-- (@"..."@ and @'...'@ with backslash escapes) so literal @/*@ inside a string
+-- cannot mask subsequent declarations.
+stripCssComments :: Text -> Text
+stripCssComments = T.concat . reverse . go []
+  where
+    go acc t =
+      case T.uncons t of
+        Nothing -> acc
+        Just ('/', rest)
+          | Just ('*', body) <- T.uncons rest ->
+              let (_, after) = T.breakOn "*/" body
+              in if T.null after
+                   then " " : acc
+                   else go (" " : acc) (T.drop 2 after)
+        Just ('\\', rest) ->
+          case T.uncons rest of
+            Nothing       -> "\\" : acc
+            Just (c2, r2) -> go (T.singleton c2 : "\\" : acc) r2
+        Just (q, rest) | q == '"' || q == '\'' ->
+          let (strChunk, afterQ) = takeCssString q rest
+          in go (strChunk : T.singleton q : acc) afterQ
+        Just (c, rest) ->
+          let (plain, next) = T.break (\ch -> ch == '/' || ch == '"' || ch == '\'' || ch == '\\') rest
+          in go (plain : T.singleton c : acc) next
+
+    takeCssString :: Char -> Text -> (Text, Text)
+    takeCssString q = loop []
+      where
+        loop acc s =
+          case T.uncons s of
+            Nothing -> (T.concat (reverse acc), T.empty)
+            Just ('\\', r) ->
+              case T.uncons r of
+                Nothing       -> (T.concat (reverse ("\\" : acc)), T.empty)
+                Just (c2, r2) -> loop (T.singleton c2 : "\\" : acc) r2
+            Just (c, r)
+              | c == q -> (T.concat (reverse (T.singleton c : acc)), r)
+              | otherwise ->
+                  let (plain, next) = T.break (\ch -> ch == q || ch == '\\') r
+                  in loop (plain : T.singleton c : acc) next
+
+validateHtml :: SitePolicy -> Text -> Either ContractError ()
+validateHtml sp htmlTxt = do
+  let tags = parseTags htmlTxt
+  st <- foldTags tags initState
+  forbidOpsHosts sp "combined HTML text" (T.concat (reverse (stTextChunks st)))
+  unless (stHasLang st) $
+    Left (ContractError "missing <html lang=\"...\"> declaration")
+  unless (stH1Count st == 1) $
+    Left (ContractError ("expected exactly one <h1>, found " <> T.pack (show (stH1Count st))))
+  unless (stMainCount st == 1) $
+    Left (ContractError ("expected exactly one <main>, found " <> T.pack (show (stMainCount st))))
+  unless (stCanonicals st == [siteCanonicalUrl sp]) $
+    Left (ContractError ("canonical URL mismatch: " <> T.intercalate ", " (stCanonicals st)))
+  unless (stStylesheets st == ["./styles.css"]) $
+    Left (ContractError ("stylesheet contract mismatch: " <> T.intercalate ", " (stStylesheets st)))
+  let missingLinks = filter (`Set.notMember` stLinks st) (siteRequiredLinks sp)
+  unless (null missingLinks) $
+    Left (ContractError ("missing required links: " <> T.intercalate ", " missingLinks))
+  let brokenFragments =
+        [ T.drop 1 l
+        | l <- Set.toList (stLinks st)
+        , "#" `T.isPrefixOf` l
+        , T.drop 1 l `Set.notMember` stIds st
+        ]
+  unless (null brokenFragments) $
+    Left (ContractError ("broken fragment link(s): " <> T.intercalate ", " brokenFragments))
+  where
+    foldTags [] st     = pure st
+    foldTags (t:ts) st = stepTag t st >>= foldTags ts
+
+    stepTag (TagOpen rawName rawAttrs) st = do
+      let tag   = T.toLower rawName
+          attrs = [(T.toLower k, v) | (k, v) <- rawAttrs]
+      when (length attrs /= Set.size (Set.fromList (map fst attrs))) $
+        Left (ContractError ("duplicate attribute on <" <> tag <> ">"))
+      when (tag `elem` ["script", "iframe", "object", "embed", "form", "style", "base"]) $
+        Left (ContractError ("forbidden tag in zero-JS static site: <" <> tag <> ">"))
+      when (any (\(k, _) -> "on" `T.isPrefixOf` k || k == "style" || k == "srcset" || k == "imagesrcset" || k == "ping") attrs) $
+        Left (ContractError ("forbidden inline handler, style, srcset, or ping attribute on <" <> tag <> ">"))
+
+      mapM_ (uncurry (validateAttr sp tag attrs)) attrs
+
+      ids' <- case lookup "id" attrs of
+        Nothing -> pure (stIds st)
+        Just ident -> do
+          when (T.null ident || ident `Set.member` stIds st) $
+            Left (ContractError ("empty or duplicate id: " <> ident))
+          pure (Set.insert ident (stIds st))
+
+      let links' = case (tag, lookup "href" attrs) of
+            ("a", Just href) -> Set.insert href (stLinks st)
+            _                -> stLinks st
+          canon' = case (tag, lookup "rel" attrs, lookup "href" attrs) of
+            ("link", Just "canonical", Just h) -> stCanonicals st <> [h]
+            _                                  -> stCanonicals st
+          css' = case (tag, lookup "rel" attrs, lookup "href" attrs) of
+            ("link", Just "stylesheet", Just h) -> stStylesheets st <> [h]
+            _                                   -> stStylesheets st
+          lang' = stHasLang st || (tag == "html" && maybe False (not . T.null) (lookup "lang" attrs))
+          h1'   = stH1Count st + if tag == "h1" then 1 else 0
+          main' = stMainCount st + if tag == "main" then 1 else 0
+
+      pure st
+        { stIds         = ids'
+        , stLinks       = links'
+        , stCanonicals  = canon'
+        , stStylesheets = css'
+        , stHasLang     = lang'
+        , stH1Count     = h1'
+        , stMainCount   = main'
+        }
+    stepTag (TagText txt) st = do
+      forbidOpsHosts sp "HTML text" txt
+      pure st { stTextChunks = txt : stTextChunks st }
+    stepTag _ st = pure st
+
+urlAttrs :: [Text]
+urlAttrs = ["href", "xlink:href", "action", "formaction", "src", "poster", "cite"]
+
+validateAttr :: SitePolicy -> Text -> [(Text, Text)] -> Text -> Text -> Either ContractError ()
+validateAttr sp tag attrs k v = do
+  forbidOpsHosts sp ("attribute " <> k <> " on <" <> tag <> ">") v
+  if k `elem` urlAttrs
+    then validateUrlAttr tag attrs k v
+    else do
+      -- For non-URL attributes (e.g. SVG fill/stroke/clip-path), allow strictly
+      -- local #fragment references inside url(...).
+      let vDec = decodeHtmlEntities v
+          vLow = T.toLower (decodeCssEscapes vDec)
+      when ("url(" `T.isInfixOf` vLow) $
+        unless (isLocalFragmentUrl vDec) $
+          Left (ContractError ("non-local url(...) in attribute " <> k <> " on <" <> tag <> ">: " <> v))
+
+isLocalFragmentUrl :: Text -> Bool
+isLocalFragmentUrl v =
+  case T.stripPrefix "url(#" (T.strip v) >>= T.stripSuffix ")" of
+    Just ident -> not (T.null ident) && T.all (\c -> isAscii c && (isAlphaNum c || c == '-' || c == '_')) ident
+    Nothing    -> False
+
+validateUrlAttr :: Text -> [(Text, Text)] -> Text -> Text -> Either ContractError ()
+validateUrlAttr tag attrs k rawVal
+  | rawVal == "./" && tag `elem` ["a", "area"] && k == "href" =
+      Right ()
+  | rawVal == "./styles.css" && tag == "link" && k == "href" && lookup "rel" attrs == Just "stylesheet" =
+      Right ()
+  | Just frag <- T.stripPrefix "#" rawVal
+  , not (T.null frag)
+  , T.all (\c -> isAscii c && (isAlphaNum c || c == '-' || c == '_')) frag
+  , tag `elem` ["a", "area"] && k == "href" =
+      Right ()
+  | otherwise =
+      case parseStrictHttpsUri rawVal of
+        Right _ -> Right ()
+        Left err ->
+          Left (ContractError ("invalid URL in " <> k <> " on <" <> tag <> ">: " <> T.pack err))
+
+data HtmlState = HtmlState
+  { stIds         :: !(Set.Set Text)
+  , stLinks       :: !(Set.Set Text)
+  , stCanonicals  :: ![Text]
+  , stStylesheets :: ![Text]
+  , stHasLang     :: !Bool
+  , stH1Count     :: !Int
+  , stMainCount   :: !Int
+  , stTextChunks  :: ![Text]
+  }
+
+initState :: HtmlState
+initState = HtmlState Set.empty Set.empty [] [] False 0 0 []
+
+validateSitemap :: Policy -> ByteString -> Either ContractError ()
+validateSitemap pol raw =
+  let sp       = polSite pol
+      maxBytes = rtMaxLiveFileBytes (polRuntime pol)
+      maxUrls  = pubMaxSitemapUrls (polPublications pol)
+  in case parseSitemapUrls maxBytes maxUrls raw of
+       Left err -> Left (ContractError (T.pack err))
+       Right locs ->
+         unless (locs == [siteCanonicalUrl sp]) $
+           Left (ContractError ("sitemap <loc> mismatch: " <> T.intercalate ", " locs))
+
+validateRobots :: SitePolicy -> Text -> Either ContractError ()
+validateRobots sp txt = do
+  let expected = "Sitemap: " <> siteCanonicalUrl sp <> "sitemap.xml"
+      lines'   = filter ("Sitemap:" `T.isPrefixOf`) (map T.strip (T.lines txt))
+  unless (lines' == [expected]) $
+    Left (ContractError ("robots.txt sitemap directive mismatch: expected " <> expected))
+
+decodeHtmlEntities :: Text -> Text
+decodeHtmlEntities = T.pack . go . T.unpack
+  where
+    go [] = []
+    go ('&':rest) =
+      case scanEntity 12 [] rest of
+        Just (ent, after) | not (null ent) ->
+          case decodeEntity ent of
+            Just ch -> ch : go after
+            Nothing -> '&' : go rest
+        _ -> '&' : go rest
+    go (c:rest) = c : go rest
+
+    scanEntity :: Int -> String -> String -> Maybe (String, String)
+    scanEntity _ acc (';':after) = Just (reverse acc, after)
+    scanEntity 0 _   _           = Nothing
+    scanEntity _ _   []          = Nothing
+    scanEntity n acc (c:cs)      = scanEntity (n - 1) (c : acc) cs
+
+    decodeEntity :: String -> Maybe Char
+    decodeEntity ('#':'x':hex) | not (null hex) && all isHexDigit hex =
+      case readHex hex of
+        [(n, "")] -> validUnicode n
+        _         -> Nothing
+    decodeEntity ('#':'X':hex) | not (null hex) && all isHexDigit hex =
+      case readHex hex of
+        [(n, "")] -> validUnicode n
+        _         -> Nothing
+    decodeEntity ('#':dec) | not (null dec) && all isDigit dec =
+      case readDec dec of
+        [(n, "")] -> validUnicode n
+        _         -> Nothing
+    decodeEntity named =
+      case T.toLower (T.pack named) of
+        "period" -> Just '.'
+        "sol"    -> Just '/'
+        "colon"  -> Just ':'
+        "hyphen" -> Just '-'
+        "dash"   -> Just '-'
+        "amp"    -> Just '&'
+        "lt"     -> Just '<'
+        "gt"     -> Just '>'
+        "quot"   -> Just '"'
+        "apos"   -> Just '\''
+        _        -> Nothing
+
+    validUnicode :: Int -> Maybe Char
+    validUnicode n
+      | n > 0 && n <= 0x10FFFF && not (n >= 0xD800 && n <= 0xDFFF) = Just (chr n)
+      | otherwise = Nothing
+
+percentDecode :: Text -> Text
+percentDecode = T.pack . go . T.unpack
+  where
+    go [] = []
+    go ('%':a:b:rest)
+      | isHexDigit a && isHexDigit b =
+          chr (digitToInt a * 16 + digitToInt b) : go rest
+    go (c:rest) = c : go rest
+
+decodeCssEscapes :: Text -> Text
+decodeCssEscapes = T.pack . go . T.unpack
+  where
+    go [] = []
+    go ('\\':'\r':'\n':rest) = go rest
+    go ('\\':c:rest) | c `elem` ("\n\r\f" :: String) = go rest
+    go ('\\':rest) =
+      case span isHexDigit (take 6 rest) of
+        (hex@(_:_), _) ->
+          let afterHex = drop (length hex) rest
+              afterWs  = case afterHex of
+                           ('\r':'\n':cs) -> cs
+                           (c:cs) | c `elem` (" \t\n\r\f" :: String) -> cs
+                           _ -> afterHex
+          in case readHex hex of
+               [(n, "")] | n > 0 && n <= 0x10FFFF && not (n >= 0xD800 && n <= 0xDFFF) ->
+                 chr n : go afterWs
+               _ -> '\\' : go rest
+        ([], _) ->
+          case rest of
+            (c:cs) -> c : go cs
+            []     -> ['\\']
+    go (c:rest) = c : go rest

@@ -1,0 +1,127 @@
+cabal-version:      3.4
+name:               ox0-curation
+version:            2.1.0
+synopsis:           PwTP (LiquidHaskell) pure-Haskell curation engine for ox0.uk
+description:
+  Evidence-driven static portfolio curation engine for ox0.uk.
+  Layer 1 (proof-core) is verified by LiquidHaskell with Z3 SMT proofs across
+  Selection, Focus hysteresis, Featured scoring, Impact disjointness, and
+  fail-closed Retention. Layer 2 (ox0-curation) is 100% pure Haskell with zero
+  C FFI bindings and dynamic Engineering Portfolio Project #2 discovery.
+license:            MIT
+author:             luceat-lux-vestra
+maintainer:         luceat-lux-vestra
+build-type:         Simple
+
+flag verify-proofs
+  description: Run LiquidHaskell refinement typechecker on proof-core
+  default:     True
+  manual:      True
+
+common warnings
+  ghc-options:
+    -Wall
+    -Wcompat
+    -Widentities
+    -Wincomplete-record-updates
+    -Wincomplete-uni-patterns
+    -Wmissing-export-lists
+    -Wmissing-home-modules
+    -Wpartial-fields
+    -Wredundant-constraints
+    -Wunused-packages
+  default-language: GHC2021
+
+-- | Layer 1: LiquidHaskell-verified domain core.
+-- Zero external I/O or C dependencies; depends strictly on base and containers.
+library proof-core
+  import:          warnings
+  hs-source-dirs:  src-proof
+  exposed-modules:
+    Ox0.Proof.Selection
+    Ox0.Proof.Focus
+    Ox0.Proof.Featured
+    Ox0.Proof.Impact
+    Ox0.Proof.Retention
+  build-depends:
+    , base
+    , containers
+  if flag(verify-proofs)
+    build-depends:
+      , liquidhaskell
+    ghc-options:
+      -fplugin=LiquidHaskell
+      -fplugin-opt=LiquidHaskell:--reflection
+      -fplugin-opt=LiquidHaskell:--ple
+
+-- | Layer 2: Pure Haskell effect, strict parsing, rendering, and contract shell.
+-- Zero C FFI (pure Haskell SHA-256, xml-conduit, network-uri, aeson, linear matchers).
+-- Exact versions are resolved automatically from Stackage latest LTS via cabal.project.freeze.
+library
+  import:          warnings
+  hs-source-dirs:  src
+  exposed-modules:
+    Ox0.Crypto.Sha256
+    Ox0.Codec.StrictJson
+    Ox0.Codec.StrictXml
+    Ox0.Text.Matcher
+    Ox0.Policy
+    Ox0.Net.Uri
+    Ox0.Net.Http
+    Ox0.Evidence.Types
+    Ox0.Evidence.Collectors
+    Ox0.Site.Contract
+    Ox0.Site.Render
+    Ox0.Site.Staging
+    Ox0.Pipeline
+  build-depends:
+    , aeson
+    , base
+    , bytestring
+    , case-insensitive
+    , containers
+    , directory
+    , filepath
+    , http-client
+    , http-client-tls
+    , http-types
+    , network-uri
+    , ox0-curation:proof-core
+    , scientific
+    , tagsoup
+    , text
+    , time
+    , unix
+    , vector
+    , xml-conduit
+    , xml-types
+
+executable ox0-curation
+  import:          warnings
+  hs-source-dirs:  app
+  main-is:         Main.hs
+  ghc-options:     -threaded -rtsopts -with-rtsopts=-N1
+  build-depends:
+    , aeson
+    , base
+    , bytestring
+    , ox0-curation
+    , text
+
+test-suite ox0-curation-test
+  import:          warnings
+  type:            exitcode-stdio-1.0
+  hs-source-dirs:  test
+  main-is:         Spec.hs
+  build-depends:
+    , aeson
+    , base
+    , bytestring
+    , containers
+    , directory
+    , filepath
+    , ox0-curation
+    , ox0-curation:proof-core
+    , scientific
+    , text
+    , time

@@ -1,0 +1,1341 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | Dependency-injected public evidence collectors (GitHub REST + GraphQL EP #2
+-- discovery + Search, crates.io, JetBrains Marketplace, and publication RSS/Atom
+-- feeds) invoking the LiquidHaskell-verified Layer 1 @Ox0.Proof.*@ modules.
+module Ox0.Evidence.Collectors
+  ( EpRepoMeta (..)
+  , collectCuratedData
+  , rankFocusCandidates
+  , scoreImpactBody
+  , extractJetBrainsLocator
+  , extractEpPublicRepoMeta
+  , extractLiveOwnerRepos
+  , parseOwnerRepoName
+  , formatDomainHosts
+  , isHubFeedUrl
+  , isEligibleFeedEntry
+  ) where
+
+import Data.Aeson (FromJSON (..), Value (..), encode, object, withObject, (.!=), (.:), (.:?), (.=))
+import qualified Data.Aeson.KeyMap as KM
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as BL
+import Data.Char (isAlphaNum, isDigit)
+import Data.List (sort, sortBy)
+import qualified Data.List as L
+import qualified Data.Map.Strict as Map
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Ord (Down (..), comparing)
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import Data.Time (Day, UTCTime (..), addUTCTime, diffDays, diffUTCTime, getCurrentTime)
+import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
+import Data.Time.Format (defaultTimeLocale, formatTime, parseTimeM)
+import qualified Data.Vector as V
+import Ox0.Codec.StrictJson (decodeStrictJson)
+import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries)
+import Ox0.Crypto.Sha256 (sha256)
+import Ox0.Evidence.Types
+import Ox0.Net.Http
+  ( HttpResponse (..)
+  , HttpTransport (..)
+  , mkGetRequest
+  , mkPostJsonRequest
+  )
+import Ox0.Net.Uri
+  ( parseStrictHttpsUri
+  , uriHostLower
+  , uriPathText
+  , uriQueryParam
+  )
+import Ox0.Policy
+import Ox0.Proof.Featured
+  ( FeaturedResult (..)
+  , ProductMetrics (..)
+  , selectFeatured
+  )
+import Ox0.Proof.Focus
+  ( Challenge (..)
+  , FocusCandidate (..)
+  , FocusState (..)
+  , advanceFocus
+  , applyDailyCap
+  , decayMilliPoints
+  )
+import Ox0.Proof.Impact
+  ( ImpactItem (..)
+  , ImpactKind (..)
+  , ImpactSelection (..)
+  , StateReason (..)
+  , selectImpact
+  )
+import Ox0.Proof.Selection (SelectItem (..), selectTopDistinct)
+import Ox0.Text.Matcher (ImpactSignalKey (..), detectImpactSignals)
+import Text.HTML.TagSoup (Tag (..), parseTags)
+import Text.Read (readMaybe)
+
+data GhRepo = GhRepo
+  { ghrId          :: !Integer
+  , ghrName        :: !Text
+  , ghrHtmlUrl     :: !Text
+  , ghrDescription :: !(Maybe Text)
+  , ghrLanguage    :: !(Maybe Text)
+  , ghrHomepage    :: !(Maybe Text)
+  , ghrTopics      :: ![Text]
+  , ghrStars       :: !Integer
+  , ghrPushedAt    :: !(Maybe UTCTime)
+  , ghrArchived    :: !Bool
+  , ghrFork        :: !Bool
+  , ghrPrivate     :: !Bool
+  } deriving (Eq, Show)
+
+instance FromJSON GhRepo where
+  parseJSON = withObject "GhRepo" $ \o ->
+    GhRepo
+      <$> o .: "id"
+      <*> o .: "name"
+      <*> o .: "html_url"
+      <*> o .:? "description"
+      <*> o .:? "language"
+      <*> o .:? "homepage"
+      <*> (fromMaybe [] <$> o .:? "topics")
+      <*> (fromMaybe 0 <$> o .:? "stargazers_count")
+      <*> o .:? "pushed_at"
+      <*> (fromMaybe False <$> o .:? "archived")
+      <*> (fromMaybe False <$> o .:? "fork")
+      <*> (fromMaybe False <$> o .:? "private")
+
+data GhRelease = GhRelease
+  { grlTagName     :: !Text
+  , grlDraft       :: !Bool
+  , grlPrerelease  :: !Bool
+  , grlPublishedAt :: !(Maybe UTCTime)
+  } deriving (Eq, Show)
+
+instance FromJSON GhRelease where
+  parseJSON = withObject "GhRelease" $ \o ->
+    GhRelease
+      <$> o .: "tag_name"
+      <*> (fromMaybe False <$> o .:? "draft")
+      <*> (fromMaybe False <$> o .:? "prerelease")
+      <*> o .:? "published_at"
+
+newtype GhPrMeta = GhPrMeta
+  { gpmMergedAt :: Maybe UTCTime
+  } deriving (Eq, Show)
+
+instance FromJSON GhPrMeta where
+  parseJSON = withObject "GhPrMeta" $ \o ->
+    GhPrMeta <$> o .:? "merged_at"
+
+data GhSearchResponse = GhSearchResponse
+  { gsrTotalCount        :: !Integer
+  , gsrIncompleteResults :: !Bool
+  , gsrItems             :: ![GhSearchItem]
+  } deriving (Eq, Show)
+
+instance FromJSON GhSearchResponse where
+  parseJSON = withObject "GhSearchResponse" $ \o ->
+    GhSearchResponse
+      <$> (o .:? "total_count" .!= 0)
+      <*> (o .:? "incomplete_results" .!= False)
+      <*> o .: "items"
+
+data GhSearchItem = GhSearchItem
+  { gsiTitle       :: !Text
+  , gsiHtmlUrl     :: !Text
+  , gsiRepoUrl     :: !Text
+  , gsiState       :: !Text
+  , gsiStateReason :: !(Maybe Text)
+  , gsiPullRequest :: !(Maybe GhPrMeta)
+  , gsiBody        :: !(Maybe Text)
+  , gsiUpdatedAt   :: !UTCTime
+  , gsiClosedAt    :: !(Maybe UTCTime)
+  , gsiDraft       :: !(Maybe Bool)
+  } deriving (Eq, Show)
+
+instance FromJSON GhSearchItem where
+  parseJSON = withObject "GhSearchItem" $ \o ->
+    GhSearchItem
+      <$> o .: "title"
+      <*> o .: "html_url"
+      <*> o .: "repository_url"
+      <*> o .: "state"
+      <*> o .:? "state_reason"
+      <*> o .:? "pull_request"
+      <*> o .:? "body"
+      <*> o .: "updated_at"
+      <*> o .:? "closed_at"
+      <*> o .:? "draft"
+
+newtype MpPlugin = MpPlugin
+  { mpDownloads :: Integer
+  } deriving (Eq, Show)
+
+instance FromJSON MpPlugin where
+  parseJSON = withObject "MpPlugin" $ \o ->
+    MpPlugin <$> (o .:? "downloads" .!= 0)
+
+data MpSearchEntry = MpSearchEntry
+  { mseXmlId     :: !(Maybe Text)
+  , mseDownloads :: !Integer
+  } deriving (Eq, Show)
+
+instance FromJSON MpSearchEntry where
+  parseJSON = withObject "MpSearchEntry" $ \o ->
+    MpSearchEntry
+      <$> o .:? "xmlId"
+      <*> (fromMaybe 0 <$> o .:? "downloads")
+
+newtype MpSearchResponse = MpSearchResponse
+  { msrPlugins :: [MpSearchEntry]
+  } deriving (Eq, Show)
+
+instance FromJSON MpSearchResponse where
+  parseJSON = withObject "MpSearchResponse" $ \o ->
+    MpSearchResponse <$> (o .:? "plugins" .!= [])
+
+data CrateInner = CrateInner
+  { ciDownloads        :: !Integer
+  , ciMaxStableVersion :: !(Maybe Text)
+  , ciRepository       :: !(Maybe Text)
+  } deriving (Eq, Show)
+
+instance FromJSON CrateInner where
+  parseJSON = withObject "CrateInner" $ \o ->
+    CrateInner
+      <$> (o .:? "downloads" .!= 0)
+      <*> o .:? "max_stable_version"
+      <*> o .:? "repository"
+
+newtype CrateResponse = CrateResponse
+  { crCrate :: CrateInner
+  } deriving (Eq, Show)
+
+instance FromJSON CrateResponse where
+  parseJSON = withObject "CrateResponse" $ \o ->
+    CrateResponse <$> o .: "crate"
+
+data EpRepoMeta = EpRepoMeta
+  { epDisplayName :: !(Maybe Text)
+  , epCategory    :: !(Maybe Text)
+  } deriving (Eq, Show)
+
+mergeEpMeta :: EpRepoMeta -> EpRepoMeta -> EpRepoMeta
+mergeEpMeta a b =
+  EpRepoMeta
+    { epDisplayName = case epDisplayName a of { Just x -> Just x; Nothing -> epDisplayName b }
+    , epCategory    = case epCategory a    of { Just x -> Just x; Nothing -> epCategory b }
+    }
+
+data DiscoveredProject = DiscoveredProject
+  { dpId           :: !Integer
+  , dpName         :: !Text
+  , dpDisplayName  :: !Text
+  , dpDescription  :: !Text
+  , dpLanguage     :: !Text
+  , dpCategory     :: !(Maybe Text)
+  , dpRepo         :: !GhRepo
+  , dpSupportRepos :: ![Text]
+  } deriving (Eq, Show)
+
+data PackageAdoption = PackageAdoption
+  { paDownloads  :: !Integer
+  , paSourceName :: !Text
+  , paVersion    :: !(Maybe Text)
+  } deriving (Eq, Show)
+
+data ProjectEvidence = ProjectEvidence
+  { peRecentCommits     :: !Integer
+  , peActiveDays        :: !Integer
+  , peCommitsLowerBound :: !Bool
+  , peHasReadme         :: !Bool
+  , peStableRelease     :: !(Maybe GhRelease)
+  } deriving (Eq, Show)
+
+emptyEvidence :: ProjectEvidence
+emptyEvidence = ProjectEvidence 0 0 False False Nothing
+
+data JetBrainsLocator
+  = JbPluginId !Integer
+  | JbXmlId !Text
+  deriving (Eq, Show)
+
+-- | Extract a JetBrains Marketplace numeric ID or xmlId from a repository's
+-- public homepage URL using the policy-configured marketplace host.
+httpsScheme :: Text
+httpsScheme = "https:" <> "//"
+
+extractJetBrainsLocator :: Text -> Text -> Maybe JetBrainsLocator
+extractJetBrainsLocator expectedHost rawUrl =
+  case parseStrictHttpsUri (T.strip rawUrl) of
+    Left _ -> Nothing
+    Right u
+      | uriHostLower u /= T.toLower (T.strip expectedHost) -> Nothing
+      | otherwise ->
+          case uriQueryParam "xmlId" u of
+            Just xmlId -> Just (JbXmlId xmlId)
+            Nothing ->
+              let path = uriPathText u
+              in case T.breakOn "/plugin/" path of
+                   (_, rest) | not (T.null rest) ->
+                     let digits = T.takeWhile isDigit (T.drop 8 rest)
+                     in fmap JbPluginId (readMaybe (T.unpack digits))
+                   _ -> Nothing
+
+-- | Minimal consumer defense for downstream RSS feeds (e.g. Quartz hubs).
+-- Drops strictly exact root (@/@) and @/tags/@ listing paths while leaving
+-- other folder hubs (e.g. @/concepts/@) and upstream feed metadata to source
+-- repositories.
+isHubFeedUrl :: Text -> Text -> Bool
+isHubFeedUrl host rawUrl =
+  case parseStrictHttpsUri (T.strip rawUrl) of
+    Left _ -> True
+    Right u ->
+      let h = uriHostLower u
+          p = T.toLower (uriPathText u)
+      in h == T.toLower host
+           && (p == ""
+                 || p == "/"
+                 || p == "/tags"
+                 || "/tags/" `T.isPrefixOf` p)
+
+-- | Minimal consumer-side eligibility gate for a single publication feed item:
+-- non-empty title, canonical source host, and not a root or @/tags/@ hub.
+isEligibleFeedEntry :: Text -> FeedEntry -> Bool
+isEligibleFeedEntry host e =
+  not (T.null (T.strip (feTitle e)))
+    && case parseStrictHttpsUri (T.strip (feLink e)) of
+         Left _  -> False
+         Right u -> uriHostLower u == T.toLower host && not (isHubFeedUrl host (feLink e))
+
+-- | Deterministic best-first ordering for Focus candidates:
+-- higher milli-point score first, ties broken by ascending family ID.
+rankFocusCandidates :: [FocusCandidate] -> [FocusCandidate]
+rankFocusCandidates =
+  sortBy (comparing (Down . fcScoreMp) <> comparing fcFamily)
+
+-- | Compute linear-time evidence quality score for an external issue/PR body.
+scoreImpactBody :: ImpactConfig -> Text -> (Integer, [Text])
+scoreImpactBody ic body =
+  let keys   = detectImpactSignals body
+      points = sum [Map.findWithDefault 0 k (impSignalPoints ic) | k <- keys]
+      labels = map signalLabel keys
+  in (points, labels)
+
+signalLabel :: ImpactSignalKey -> Text
+signalLabel SigReproduction      = "reproduction"
+signalLabel SigExpectedActual    = "expected/actual"
+signalLabel SigTechnicalAnalysis = "root-cause analysis"
+signalLabel SigEnvironment       = "environment"
+signalLabel SigEmpirical         = "empirical benchmark"
+signalLabel SigCodeBlock         = "code reproducer"
+signalLabel SigMeasurement       = "measurement"
+
+-- | Collect verified public evidence via injected 'HttpTransport', dynamically
+-- discover Engineering Portfolio projects (with public owner-repo fallback),
+-- restore bounded Focus hysteresis state across runs, and run all selection
+-- decisions through the LiquidHaskell-verified @Ox0.Proof.*@ core.
+collectCuratedData
+  :: Policy
+  -> HttpTransport
+  -> Maybe BS.ByteString -- ^ @GITHUB_TOKEN@ (REST / Search)
+  -> Maybe BS.ByteString -- ^ @EP_READ_TOKEN@ (optional Classic PAT for EP #2 GraphQL)
+  -> Maybe PersistedFocusState
+  -> Maybe BS.ByteString -- ^ Live @index.html@ bytes for live visibility verification
+  -> IO (EvidenceBundle, PersistedFocusState)
+collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
+  now <- getCurrentTime
+  let today = utctDay now
+  (rawRepoMap, ghListingOk, ghWarns) <- fetchGitHubRepos pol transport mGhToken
+  (mEpMetaMap, epWarns)              <- fetchEpProjectMetadata pol transport mEpToken
+
+  let (sameDay, prevSel, prevChal) = restoreFocusState pol today mPrevState
+      -- Verified visibility failure: prefer repositories actually linked on the
+      -- live page when available (confirming any missing live repo via bounded
+      -- direct lookup to guard against cross-page pagination drift, and merging
+      -- any confirmed-public repos back into discovery). Fall back to
+      -- non-expired Focus state only when no live HTML baseline exists.
+      rawPublicNames = Set.fromList [T.toLower (ghrName r) | r <- Map.elems rawRepoMap, not (ghrPrivate r)]
+      liveRepoNames = maybe [] (extractLiveOwnerRepos (polOwner pol)) mLiveHtml
+      missingLiveNames =
+        if ghListingOk && isJust mLiveHtml
+          then [n | n <- liveRepoNames, Set.notMember n rawPublicNames]
+          else []
+  (confirmedLiveLoss, recoveredRepos, visWarns) <- confirmMissingLiveRepos pol transport mGhToken (take 20 missingLiveNames)
+  let repoMap   = Map.union rawRepoMap (Map.fromList [(T.toLower (ghrName r), r) | r <- recoveredRepos])
+      projects  = buildDiscoveredProjects pol repoMap mEpMetaMap
+      publicIds = Set.fromList [ghrId r | r <- Map.elems repoMap, not (ghrPrivate r)]
+      visFailure =
+        ghListingOk
+          && (if isJust mLiveHtml
+                then confirmedLiveLoss
+                else any (`Set.notMember` publicIds) prevSel)
+
+  (evMap, evWarns)                <- fetchProjectEvidence pol now transport mGhToken projects
+  (pkgMap, pkgWarns)              <- fetchPackageAdoption pol transport projects
+  (pubs, pubWarns)                <- fetchPublications pol transport
+  (impactCards, upCount, impWarns) <- fetchImpactItems pol now transport mGhToken
+
+  let fc       = polFocus pol
+      baseWt   = Map.findWithDefault 2000 EventMerged (fcWeightsMp fc)
+      proofWt  = Map.findWithDefault 2500 EventProof (fcWeightsMp fc)
+      relWt    = Map.findWithDefault 3000 EventRelease (fcWeightsMp fc)
+
+      rawFocusCandidates :: [FocusCandidate]
+      rawFocusCandidates =
+        [ FocusCandidate (dpId p) sc
+        | p <- projects
+        , dpId p > 0
+        , let ev = Map.findWithDefault emptyEvidence (dpId p) evMap
+              sc = computeFocusScore now fc baseWt proofWt relWt p ev repoMap pkgMap
+        , sc > 0
+        ]
+
+      rankedFocus :: [FocusCandidate]
+      rankedFocus = rankFocusCandidates rawFocusCandidates
+
+      focusState :: FocusState
+      focusState =
+        advanceFocus
+          (fcSlots fc)
+          (fcConfirmDays fc)
+          (fcSwitchMarginBps fc)
+          sameDay
+          prevSel
+          prevChal
+          rankedFocus
+
+      projectById   = Map.fromList [(dpId p, p) | p <- projects]
+      scoreByFamily = Map.fromList [(fcFamily c, fcScoreMp c) | c <- rankedFocus]
+
+      focusCards =
+        [ let ev = Map.findWithDefault emptyEvidence (dpId p) evMap
+              mPkg = Map.lookup (dpId p) pkgMap
+          in FocusCard
+               { fcardName        = dpDisplayName p
+               , fcardRepoUrl     = ghrHtmlUrl (dpRepo p)
+               , fcardLanguage    = dpLanguage p
+               , fcardCategory    = dpCategory p
+               , fcardDescription = T.take (pcMaxDescChars (polPortfolio pol)) (dpDescription p)
+               , fcardHighlight   = describeFocusEvidence fc p ev mPkg repoMap now
+               , fcardScoreMp     = Map.findWithDefault 0 fid scoreByFamily
+               }
+        | fid <- fsSelected focusState
+        , Just p <- [Map.lookup fid projectById]
+        ]
+
+      metrics :: [ProductMetrics]
+      metrics =
+        [ let ev    = Map.findWithDefault emptyEvidence (dpId p) evMap
+              mPkg  = Map.lookup (dpId p) pkgMap
+              stars = max 0 (ghrStars (dpRepo p))
+              dls   = max 0 (maybe 0 paDownloads mPkg)
+              hasRel = isJust (peStableRelease ev) || isJust (mPkg >>= paVersion)
+          in ProductMetrics
+               { pmId            = dpId p
+               , pmEligible      = not (ghrPrivate (dpRepo p)) && not (ghrArchived (dpRepo p))
+               , pmDocumented    = peHasReadme ev
+               , pmStableRelease = hasRel
+               , pmMarketplace   = dls > 0
+               , pmStars         = stars
+               , pmDownloads     = dls
+               }
+        | p <- projects
+        , dpId p > 0
+        ]
+
+      featuredRes :: [FeaturedResult]
+      featuredRes = selectFeatured (toProofFeaturedPolicy (polPortfolio pol)) metrics
+
+      featuredCards =
+        [ let ev   = Map.findWithDefault emptyEvidence (dpId p) evMap
+              mPkg = Map.lookup (dpId p) pkgMap
+              relTag = case peStableRelease ev of
+                         Just r  -> Just (grlTagName r)
+                         Nothing -> fmap (\v -> if "v" `T.isPrefixOf` v then v else "v" <> v) (mPkg >>= paVersion)
+          in FeaturedCard
+               { featName          = T.take (pcMaxNameChars (polPortfolio pol)) (dpDisplayName p)
+               , featRepoUrl       = ghrHtmlUrl (dpRepo p)
+               , featLanguage      = dpLanguage p
+               , featCategory      = dpCategory p
+               , featDescription   = T.take (pcMaxDescChars (polPortfolio pol)) (dpDescription p)
+               , featReleaseTag    = relTag
+               , featPackageSource = fmap paSourceName mPkg
+               , featScore         = frScore res
+               , featBand          = frAdoptionBand res
+               , featStars         = pmStars (frProduct res)
+               , featDownloads     = pmDownloads (frProduct res)
+               }
+        | res <- featuredRes
+        , Just p <- [Map.lookup (pmId (frProduct res)) projectById]
+        ]
+
+      totalInstalls = sum [max 0 (paDownloads pa) | pa <- Map.elems pkgMap]
+      activeCount   = toInteger (length projects)
+      domainCount   = toInteger (length (pubSources (polPublications pol)))
+      domainHosts   = formatDomainHosts (map psHost (pubSources (polPublications pol)))
+      langSummary   = summarizeTopLanguages 4 projects
+      scopeLabel    = if isJust mEpMetaMap then "EP public repos" else "Public owned repos"
+      projectsNote  = if T.null langSummary then scopeLabel else scopeLabel <> " · " <> langSummary
+      pkgSources    = nubOrd (sort [paSourceName pa | pa <- Map.elems pkgMap, paDownloads pa > 0])
+      installsNote  =
+        if null pkgSources
+          then crHost (dcCratesIo (polDiscovery pol)) <> " · " <> mpHost (pcMarketplace (polPortfolio pol))
+          else T.intercalate " · " pkgSources
+      overview = OverviewMetrics
+        { omActiveProjects    = activeCount
+        , omProjectsNote      = projectsNote
+        , omTotalInstalls     = totalInstalls
+        , omInstallsNote      = installsNote
+        , omPublishingDomains = domainCount
+        , omDomainsNote       = domainHosts
+        , omUpstreamCount     = max (toInteger (length impactCards)) upCount
+        , omUpstreamNote      = "Public GitHub PRs & issues"
+        }
+
+      siteData = CuratedSiteData
+        { csdGeneratedAt  = T.pack (show now)
+        , csdOverview     = overview
+        , csdFocus        = focusCards
+        , csdFeatured     = featuredCards
+        , csdPublications = pubs
+        , csdImpact       = impactCards
+        }
+
+      allWarnings = ghWarns <> epWarns <> visWarns <> evWarns <> pkgWarns <> pubWarns <> impWarns
+      nextPersisted = PersistedFocusState
+        { pfsObservedDay  = today
+        , pfsSelected     = fsSelected focusState
+        , pfsChallenge    = fmap toPersistedChallenge (fsChallenge focusState)
+        , pfsLastFreshUtc =
+            if null allWarnings && not visFailure
+              then Just now
+              else mPrevState >>= pfsLastFreshUtc
+        }
+
+  pure (EvidenceBundle siteData allWarnings visFailure, nextPersisted)
+
+-- | Build the dynamically discovered project catalog strictly from public,
+-- non-archived, non-forked GitHub repositories, scoped by EP #2 enrollment
+-- when available and filtered by policy exclusions. Display name and category
+-- are projected directly from EP #2 fields and GitHub repository metadata
+-- with zero hardcoded repository names or keyword heuristics.
+buildDiscoveredProjects
+  :: Policy
+  -> Map.Map Text GhRepo
+  -> Maybe (Map.Map Text EpRepoMeta)
+  -> [DiscoveredProject]
+buildDiscoveredProjects pol repoMap mEpMeta =
+  let dc        = polDiscovery pol
+      exclSet   = Set.fromList (dcExcludeRepos dc)
+      exclSufs  = dcExcludeSuffixes dc
+      suppSuf   = dcSupportRepoSuffix dc
+      allKeys   = Map.keysSet repoMap
+
+      isExcluded nameLow =
+        Set.member nameLow exclSet || any (`T.isSuffixOf` nameLow) exclSufs
+
+      inScope nameLow =
+        case mEpMeta of
+          Just epMap -> Map.member nameLow epMap
+          Nothing    -> True
+
+      candidates =
+        [ r
+        | (nameLow, r) <- Map.toList repoMap
+        , not (ghrPrivate r)
+        , not (ghrArchived r)
+        , not (ghrFork r)
+        , not (isExcluded nameLow)
+        , inScope nameLow
+        ]
+
+      toDiscovered r =
+        let nameLow  = T.toLower (ghrName r)
+            mMeta    = mEpMeta >>= Map.lookup nameLow
+            suppKey  = nameLow <> suppSuf
+            supports = case Map.lookup suppKey repoMap of
+                         Just sr | not (ghrPrivate sr) && not (ghrArchived sr) -> [ghrName sr]
+                         _ -> []
+            lang     = fromMaybe "" (nonEmptyText (ghrLanguage r))
+            dispName = fromMaybe (ghrName r) (mMeta >>= epDisplayName)
+            cat      = case mMeta >>= epCategory of
+                         Just c  -> Just c
+                         Nothing -> firstNonEmptyTopic (ghrTopics r)
+            desc     = fromMaybe ("Open-source repository " <> ghrName r <> ".") (nonEmptyText (ghrDescription r))
+        in DiscoveredProject
+             { dpId           = ghrId r
+             , dpName         = ghrName r
+             , dpDisplayName  = dispName
+             , dpDescription  = desc
+             , dpLanguage     = lang
+             , dpCategory     = cat
+             , dpRepo         = r
+             , dpSupportRepos = if Set.member suppKey allKeys then supports else []
+             }
+  in sortBy (comparing (Down . ghrPushedAt . dpRepo) <> comparing dpId) (map toDiscovered candidates)
+
+nonEmptyText :: Maybe Text -> Maybe Text
+nonEmptyText Nothing = Nothing
+nonEmptyText (Just t) =
+  let s = T.strip t
+  in if T.null s then Nothing else Just s
+
+firstNonEmptyTopic :: [Text] -> Maybe Text
+firstNonEmptyTopic = L.find (not . T.null) . map T.strip
+
+-- | Order-preserving O(n log n) deduplication replacing O(n^2) 'Data.List.nub'.
+nubOrd :: Ord a => [a] -> [a]
+nubOrd = go Set.empty
+  where
+    go _ [] = []
+    go seen (x:xs)
+      | Set.member x seen = go seen xs
+      | otherwise         = x : go (Set.insert x seen) xs
+
+-- | Summarize the most frequent repository languages dynamically from discovered projects.
+summarizeTopLanguages :: Int -> [DiscoveredProject] -> Text
+summarizeTopLanguages maxLangs projs =
+  let counts =
+        L.foldl'
+          (\acc p ->
+            let l = T.strip (dpLanguage p)
+            in if T.null l then acc else Map.insertWith (+) l (1 :: Int) acc)
+          Map.empty
+          projs
+      ranked = sortBy (comparing (Down . snd) <> comparing fst) (Map.toList counts)
+  in T.intercalate " · " (map fst (take maxLangs ranked))
+
+-- | Format configured publication hosts dynamically, compacting a shared
+-- multi-label suffix (e.g. @ek · r2a · blog.example.org@) when all hosts share it.
+formatDomainHosts :: [Text] -> Text
+formatDomainHosts [] = ""
+formatDomainHosts [h] = h
+formatDomainHosts hosts =
+  let splitHost h =
+        case T.breakOn "." h of
+          (sub, rest) | not (T.null sub) && T.count "." rest >= 2 -> Just (sub, rest)
+          _ -> Nothing
+  in case mapM splitHost hosts of
+       Just pairs@((_, commonSuffix):_)
+         | all ((== commonSuffix) . snd) pairs ->
+             T.intercalate " · " (map fst pairs) <> commonSuffix
+       _ -> T.intercalate " · " hosts
+
+toPersistedChallenge :: Challenge -> PersistedChallenge
+toPersistedChallenge c =
+  PersistedChallenge (chChallenger c) (chIncumbent c) (chCount c)
+
+restoreFocusState
+  :: Policy
+  -> Day
+  -> Maybe PersistedFocusState
+  -> (Bool, [Integer], Maybe Challenge)
+restoreFocusState _ _ Nothing = (False, [], Nothing)
+restoreFocusState pol today (Just st) =
+  let maxAge = toInteger (rtStateMaxAgeDays (polRuntime pol))
+      age    = diffDays today (pfsObservedDay st)
+      slots  = fromIntegral (fcSlots (polFocus pol))
+  in if age < 0 || age > maxAge
+       then (False, [], Nothing)
+       else
+         let sel = take slots (nubOrd (filter (> 0) (pfsSelected st)))
+             chal = case pfsChallenge st of
+               Just pc
+                 | pcChallenger pc > 0
+                 , pcIncumbent pc > 0
+                 , pcChallenger pc /= pcIncumbent pc
+                 , pcCount pc >= 1
+                 , pcCount pc < fcConfirmDays (polFocus pol) ->
+                     Just (Challenge (pcChallenger pc) (pcIncumbent pc) (pcCount pc))
+               _ -> Nothing
+         in (age == 0, sel, chal)
+
+extractLiveOwnerRepos :: Text -> BS.ByteString -> [Text]
+extractLiveOwnerRepos owner rawHtml =
+  case TE.decodeUtf8' rawHtml of
+    Left _ -> []
+    Right txt ->
+      let prefix = httpsScheme <> "github" <> ".com/" <> T.toLower owner <> "/"
+          isRepoChar c = isAlphaNum c || c == '-' || c == '_' || c == '.'
+          extractHref (TagOpen rawName rawAttrs)
+            | T.toLower rawName == "a" =
+                case lookup "href" [(T.toLower k, v) | (k, v) <- rawAttrs] of
+                  Just href ->
+                    case T.stripPrefix prefix (T.toLower (T.strip href)) of
+                      Just rest ->
+                        let name = T.takeWhile isRepoChar rest
+                        in if T.null name then Nothing else Just name
+                      Nothing -> Nothing
+                  Nothing -> Nothing
+          extractHref _ = Nothing
+      in nubOrd (mapMaybe extractHref (parseTags txt))
+
+computeFocusScore
+  :: UTCTime
+  -> FocusConfig
+  -> Integer
+  -> Integer
+  -> Integer
+  -> DiscoveredProject
+  -> ProjectEvidence
+  -> Map.Map Text GhRepo
+  -> Map.Map Integer PackageAdoption
+  -> Integer
+computeFocusScore now fc baseWt proofWt relWt proj ev repoMap pkgMap =
+  let repo = dpRepo proj
+      ageDays =
+        case ghrPushedAt repo of
+          Just ts -> max 0 (floor (diffUTCTime now ts / 86400))
+          Nothing -> fcLookbackDays fc + 1
+      hasCompletedWork = peRecentCommits ev >= fcMinimumCompleted fc
+      supportActive =
+        any
+          (\sr ->
+             case Map.lookup (T.toLower sr) repoMap >>= ghrPushedAt of
+               Just ts -> diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
+               Nothing -> False)
+          (dpSupportRepos proj)
+      recentRelease =
+        case peStableRelease ev >>= grlPublishedAt of
+          Just ts -> diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
+          Nothing -> False
+      verifiedAdoption = maybe 0 paDownloads (Map.lookup (dpId proj) pkgMap) > 0
+      activeDayPts = max 0 (peActiveDays ev) * fcActiveDayWeightMp fc
+      rawPts =
+        if not hasCompletedWork && not recentRelease
+          then 0
+          else
+            (if hasCompletedWork then baseWt + activeDayPts else 0)
+              + (if supportActive then proofWt else 0)
+              + (if recentRelease || verifiedAdoption then relWt else 0)
+      capped = applyDailyCap (fcDailyCapMp fc) (max 0 rawPts)
+  in if ageDays > fcLookbackDays fc || capped == 0
+       then 0
+       else decayMilliPoints capped ageDays (max 1 (fcHalfLifeDays fc))
+
+describeFocusEvidence
+  :: FocusConfig
+  -> DiscoveredProject
+  -> ProjectEvidence
+  -> Maybe PackageAdoption
+  -> Map.Map Text GhRepo
+  -> UTCTime
+  -> Text
+describeFocusEvidence fc proj ev mPkg repoMap now =
+  let commitCountTxt =
+        if peCommitsLowerBound ev || peRecentCommits ev >= 500
+          then T.pack (show (peRecentCommits ev)) <> "+"
+          else T.pack (show (peRecentCommits ev))
+      commitPart = commitCountTxt <> " commits in the last " <> T.pack (show (fcLookbackDays fc)) <> " days"
+      relPart = case peStableRelease ev of
+        Just r  -> "; latest release " <> grlTagName r
+        Nothing -> case mPkg >>= paVersion of
+                     Just v  -> "; published v" <> v
+                     Nothing -> ""
+      pkgPart = case mPkg of
+        Just pa | paDownloads pa > 0 ->
+          "; " <> T.pack (show (paDownloads pa)) <> "+ " <> paSourceName pa <> " downloads"
+        _ -> ""
+      activeSupports =
+        [ sr
+        | sr <- dpSupportRepos proj
+        , Just ts <- [Map.lookup (T.toLower sr) repoMap >>= ghrPushedAt]
+        , diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
+        ]
+      proofPart =
+        if null activeSupports
+          then ""
+          else "; active validation suite (" <> T.intercalate ", " activeSupports <> ")"
+  in "Verified public activity: " <> commitPart <> relPart <> pkgPart <> proofPart <> "."
+
+ghHeaders :: Maybe BS.ByteString -> [(BS.ByteString, BS.ByteString)]
+ghHeaders mToken =
+  ("Accept", "application/vnd.github+json")
+    : case mToken of
+        Just tok | not (BS.null tok) -> [("Authorization", "Bearer " <> tok)]
+        _ -> []
+
+-- | Fetch all public owner repositories across up to 5 pages (500 repos cap).
+-- Returns @ghListingOk = True@ strictly when every page returned HTTP 200 and
+-- decoded cleanly so transient API outages never impersonate visibility loss.
+fetchGitHubRepos
+  :: Policy
+  -> HttpTransport
+  -> Maybe BS.ByteString
+  -> IO (Map.Map Text GhRepo, Bool, [CollectionWarning])
+fetchGitHubRepos pol transport mToken = go (1 :: Int) Map.empty
+  where
+    maxPages = 5
+    go page acc
+      | page > maxPages =
+          pure (acc, False, [CollectionWarning "github.com/repos" "repository listing reached 5-page (500 repo) pagination cap"])
+      | otherwise = do
+          let url =
+                "https://api.github.com/users/" <> polOwner pol
+                  <> "/repos?type=owner&per_page=100&sort=updated&page=" <> T.pack (show page)
+              req = mkGetRequest url (ghHeaders mToken) (2 * 1024 * 1024) (15 * 1000 * 1000)
+          res <- runHttpRequest transport req
+          case res of
+            Left err ->
+              pure (acc, False, [CollectionWarning "github.com/repos" (T.pack err)])
+            Right resp | hresStatus resp /= 200 ->
+              pure (acc, False, [CollectionWarning "github.com/repos" ("HTTP " <> T.pack (show (hresStatus resp)))])
+            Right resp ->
+              case decodeStrictJson (2 * 1024 * 1024) (hresBody resp) :: Either String [GhRepo] of
+                Left err ->
+                  pure (acc, False, [CollectionWarning "github.com/repos" (T.pack err)])
+                Right repos ->
+                  let merged = Map.union acc (Map.fromList [(T.toLower (ghrName r), r) | r <- repos])
+                  in if length repos < 100
+                       then pure (merged, True, [])
+                       else go (page + 1) merged
+
+-- | Confirm whether repositories linked on the live site that were absent from
+-- the paginated listing genuinely disappeared or turned private, guarding
+-- against cross-page pagination drift. Inconclusive lookups emit a warning
+-- without claiming verified visibility loss.
+confirmMissingLiveRepos
+  :: Policy
+  -> HttpTransport
+  -> Maybe BS.ByteString
+  -> [Text]
+  -> IO (Bool, [GhRepo], [CollectionWarning])
+confirmMissingLiveRepos _ _ _ [] = pure (False, [], [])
+confirmMissingLiveRepos pol transport mToken names = go names False [] []
+  where
+    hdrs = ghHeaders mToken
+    go [] lost rec warns = pure (lost, reverse rec, reverse warns)
+    go (n:ns) lost rec warns = do
+      let url = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> n
+      res <- runHttpRequest transport (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
+      case res of
+        Right resp | hresStatus resp == 404 ->
+          go ns True rec warns
+        Right resp | hresStatus resp == 200 ->
+          case decodeStrictJson (512 * 1024) (hresBody resp) :: Either String GhRepo of
+            Right r | ghrPrivate r -> go ns True rec warns
+            Right r                -> go ns lost (r : rec) warns
+            Left err               -> go ns lost rec (CollectionWarning url (T.pack err) : warns)
+        Right resp ->
+          go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
+        Left err ->
+          go ns lost rec (CollectionWarning url (T.pack err) : warns)
+
+-- | Query GitHub Project v2 (EP #2) via GraphQL when @EP_READ_TOKEN@ is
+-- provided, reading both public repository enrollment and optional native
+-- Project v2 metadata fields (@Display Name@ / @Category@). Strictly drops
+-- private repositories in memory and falls back cleanly when @EP_READ_TOKEN@
+-- is unset (PR/local runs).
+fetchEpProjectMetadata
+  :: Policy
+  -> HttpTransport
+  -> Maybe BS.ByteString
+  -> IO (Maybe (Map.Map Text EpRepoMeta), [CollectionWarning])
+fetchEpProjectMetadata _ _ Nothing = pure (Nothing, [])
+fetchEpProjectMetadata _ _ (Just tok) | BS.null tok = pure (Nothing, [])
+fetchEpProjectMetadata pol transport (Just tok) = go (1 :: Int) Nothing Map.empty
+  where
+    owner    = polOwner pol
+    pnum     = dcPortfolioProjectNumber (polDiscovery pol)
+    maxPages = 5
+    gqlUrl   = httpsScheme <> "api.github.com/graphql"
+    queryTxt :: Text
+    queryTxt =
+      "query($owner:String!,$num:Int!,$cursor:String){user(login:$owner){projectV2(number:$num){items(first:50,after:$cursor){pageInfo{hasNextPage endCursor}nodes{content{... on Issue{repository{name nameWithOwner isPrivate}}... on PullRequest{repository{name nameWithOwner isPrivate}}}fieldValues(first:20){nodes{... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2FieldCommon{name}}}... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}}}}}}"
+
+    go page mCursor acc
+      | page > maxPages =
+          pure (if Map.null acc then Nothing else Just acc, [CollectionWarning "github.com/graphql/ep" "EP project pagination reached 5-page cap"])
+      | otherwise = do
+          let vars = case mCursor of
+                Just c  -> object ["owner" .= owner, "num" .= pnum, "cursor" .= c]
+                Nothing -> object ["owner" .= owner, "num" .= pnum, "cursor" .= Null]
+              payload = BL.toStrict $ encode $ object ["query" .= queryTxt, "variables" .= vars]
+              req = mkPostJsonRequest gqlUrl (ghHeaders (Just tok)) payload (1024 * 1024) (15 * 1000 * 1000)
+          res <- runHttpRequest transport req
+          case res of
+            Left err ->
+              pure (Nothing, [CollectionWarning "github.com/graphql/ep" (T.pack err)])
+            Right resp | hresStatus resp /= 200 ->
+              pure (Nothing, [CollectionWarning "github.com/graphql/ep" ("HTTP " <> T.pack (show (hresStatus resp)))])
+            Right resp ->
+              case decodeStrictJson (1024 * 1024) (hresBody resp) :: Either String Value of
+                Left err ->
+                  pure (Nothing, [CollectionWarning "github.com/graphql/ep" (T.pack err)])
+                Right val ->
+                  if hasGraphQlErrors val
+                    then pure (Nothing, [CollectionWarning "github.com/graphql/ep" "GraphQL response contained errors"])
+                    else
+                      let pageMeta = extractEpPublicRepoMeta owner val
+                          merged   = Map.unionWith mergeEpMeta acc pageMeta
+                          hasNext  = lookupPath ["data", "user", "projectV2", "items", "pageInfo", "hasNextPage"] val == Just (Bool True)
+                          nextCur  = case lookupPath ["data", "user", "projectV2", "items", "pageInfo", "endCursor"] val of
+                                       Just (String c) | not (T.null c) -> Just c
+                                       _                                -> Nothing
+                      in if hasNext && isJust nextCur
+                           then go (page + 1) nextCur merged
+                           else if Map.null merged
+                             then pure (Nothing, [CollectionWarning "github.com/graphql/ep" "no public repositories resolved from EP project"])
+                             else pure (Just merged, [])
+
+hasGraphQlErrors :: Value -> Bool
+hasGraphQlErrors (Object o) =
+  case KM.lookup "errors" o of
+    Just (Array v) -> not (V.null v)
+    Just Null      -> False
+    Just _         -> True
+    Nothing        -> False
+hasGraphQlErrors _ = False
+
+extractEpPublicRepoMeta :: Text -> Value -> Map.Map Text EpRepoMeta
+extractEpPublicRepoMeta owner rootVal =
+  case lookupPath ["data", "user", "projectV2", "items", "nodes"] rootVal of
+    Just (Array nodes) ->
+      L.foldl' (Map.unionWith mergeEpMeta) Map.empty (map (extractNodeRepoMeta owner) (V.toList nodes))
+    _ -> Map.empty
+
+extractNodeRepoMeta :: Text -> Value -> Map.Map Text EpRepoMeta
+extractNodeRepoMeta owner node =
+  let ownerPrefix = T.toLower owner <> "/"
+      fromContent =
+        case lookupPath ["content", "repository"] node of
+          Just (Object o) ->
+            case (KM.lookup "name" o, KM.lookup "nameWithOwner" o, KM.lookup "isPrivate" o) of
+              (Just (String n), Just (String nwo), Just (Bool False))
+                | ownerPrefix `T.isPrefixOf` T.toLower (T.strip nwo) -> [T.toLower (T.strip n)]
+              _ -> []
+          _ -> []
+      fieldNodes =
+        case lookupPath ["fieldValues", "nodes"] node of
+          Just (Array fvs) -> V.toList fvs
+          _                -> []
+      fromFields = mapMaybe (extractSourceRepoField owner) fieldNodes
+      repoNames  = nubOrd (fromContent <> fromFields)
+      meta       = extractItemMeta fieldNodes
+  in Map.fromList [(rn, meta) | rn <- repoNames]
+
+extractItemMeta :: [Value] -> EpRepoMeta
+extractItemMeta fvs =
+  let mDisp = listToMaybe (mapMaybe (extractFieldVal ["display name", "project name"]) fvs)
+      mCat  = listToMaybe (mapMaybe (extractFieldVal ["category", "track", "domain"]) fvs)
+  in EpRepoMeta mDisp mCat
+
+extractFieldVal :: [Text] -> Value -> Maybe Text
+extractFieldVal allowedNames fv =
+  case lookupPath ["field", "name"] fv of
+    Just (String fname) | T.toLower (T.strip fname) `elem` allowedNames ->
+      case lookupPath ["name"] fv of
+        Just (String v) -> nonEmptyText (Just v)
+        _ -> case lookupPath ["text"] fv of
+               Just (String v) -> nonEmptyText (Just v)
+               _               -> Nothing
+    _ -> Nothing
+
+extractSourceRepoField :: Text -> Value -> Maybe Text
+extractSourceRepoField owner fv =
+  case (lookupPath ["field", "name"] fv, lookupPath ["text"] fv) of
+    (Just (String fname), Just (String raw))
+      | "source repository" `T.isInfixOf` T.toLower fname
+          || "repository" == T.toLower (T.strip fname) ->
+            parseOwnerRepoName owner raw
+    _ -> Nothing
+
+parseOwnerRepoName :: Text -> Text -> Maybe Text
+parseOwnerRepoName owner raw =
+  let cleaned  = T.dropWhileEnd (== '/') (T.strip raw)
+      ownerLow = T.toLower owner
+      normalizeRepo rest =
+        let stripped = fromMaybe rest (T.stripSuffix ".git" rest)
+        in if not (T.null stripped) && not ("/" `T.isInfixOf` stripped)
+             then Just stripped
+             else Nothing
+  in case parseStrictHttpsUri cleaned of
+       Right u | uriHostLower u == ("github" <> ".com") ->
+         T.stripPrefix ("/" <> ownerLow <> "/") (T.toLower (uriPathText u)) >>= normalizeRepo
+       _ ->
+         T.stripPrefix (ownerLow <> "/") (T.toLower cleaned) >>= normalizeRepo
+
+lookupPath :: [KM.Key] -> Value -> Maybe Value
+lookupPath [] v = Just v
+lookupPath (k:ks) (Object o) = KM.lookup k o >>= lookupPath ks
+lookupPath _ _ = Nothing
+
+fetchProjectEvidence
+  :: Policy
+  -> UTCTime
+  -> HttpTransport
+  -> Maybe BS.ByteString
+  -> [DiscoveredProject]
+  -> IO (Map.Map Integer ProjectEvidence, [CollectionWarning])
+fetchProjectEvidence pol now transport mToken projects = go projects Map.empty []
+  where
+    sinceIso = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
+                 (addUTCTime (negate (fromIntegral (fcLookbackDays (polFocus pol)) * 86400)) now))
+    hdrs = ghHeaders mToken
+
+    go [] acc warns = pure (acc, reverse warns)
+    go (p:ps) acc warns = do
+      let baseRepoUrl = "https://api.github.com/repos/" <> polOwner pol <> "/" <> dpName p
+      ((commitsN, activeDaysN, isLowerBound), w1) <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
+      (hasDoc,   w2) <- fetchHasReadme (baseRepoUrl <> "/readme")
+      (mRel,     w3) <- fetchStableRelease (baseRepoUrl <> "/releases/latest")
+      let ev = ProjectEvidence commitsN activeDaysN isLowerBound hasDoc mRel
+      go ps (Map.insert (dpId p) ev acc) (w3 <> w2 <> w1 <> warns)
+
+    extractCommitDay val =
+      case lookupPath ["commit", "author", "date"] val of
+        Just (String d) | T.compareLength d 10 /= LT -> Just (T.take 10 d)
+        _ -> case lookupPath ["commit", "committer", "date"] val of
+          Just (String d) | T.compareLength d 10 /= LT -> Just (T.take 10 d)
+          _                                            -> Nothing
+
+    fcCfg = polFocus pol
+    minCompleted = fcMinimumCompleted fcCfg
+    maxUsefulDays =
+      let w = fcActiveDayWeightMp fcCfg
+      in if w <= 0
+           then 0
+           else (fcDailyCapMp fcCfg + w - 1) `div` w
+
+    fetchCommitActivity baseUrl = goPage (1 :: Int) 0 Set.empty
+      where
+        maxCommitPages = 5
+        goPage page countAcc daysAcc
+          | page > maxCommitPages =
+              pure ((countAcc, toInteger (Set.size daysAcc), True), [CollectionWarning baseUrl "commit history reached 5-page cap before Focus score saturated"])
+          | otherwise = do
+              let url = baseUrl <> "&page=" <> T.pack (show page)
+              res <- runHttpRequest transport (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
+              case res of
+                Right resp | hresStatus resp == 200 ->
+                  case decodeStrictJson (2 * 1024 * 1024) (hresBody resp) :: Either String [Value] of
+                    Right arr ->
+                      let nextCount = countAcc + toInteger (length arr)
+                          nextDays  = Set.union daysAcc (Set.fromList (mapMaybe extractCommitDay arr))
+                          exhausted = length arr < 100
+                          saturated = nextCount >= minCompleted && toInteger (Set.size nextDays) >= maxUsefulDays
+                      in if exhausted
+                           then pure ((nextCount, toInteger (Set.size nextDays), False), [])
+                           else if saturated
+                             then pure ((nextCount, toInteger (Set.size nextDays), True), [])
+                             else goPage (page + 1) nextCount nextDays
+                    Left err -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url (T.pack err)])
+                Right resp | hresStatus resp == 409 && page == 1 -> pure ((0, 0, False), [])
+                Right resp -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp)))])
+                Left err   -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url (T.pack err)])
+
+    fetchHasReadme url = do
+      res <- runHttpRequest transport (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
+      case res of
+        Right resp | hresStatus resp == 200 -> pure (not (BS.null (hresBody resp)), [])
+        Right resp | hresStatus resp == 404 -> pure (False, [])
+        Right resp -> pure (False, [CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp)))])
+        Left err   -> pure (False, [CollectionWarning url (T.pack err)])
+
+    fetchStableRelease url = do
+      res <- runHttpRequest transport (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
+      case res of
+        Right resp | hresStatus resp == 200 ->
+          case decodeStrictJson (512 * 1024) (hresBody resp) :: Either String GhRelease of
+            Right rel ->
+              if not (grlDraft rel) && not (grlPrerelease rel)
+                then pure (Just rel, [])
+                else pure (Nothing, [])
+            Left err -> pure (Nothing, [CollectionWarning url (T.pack err)])
+        Right resp | hresStatus resp == 404 -> pure (Nothing, [])
+        Right resp -> pure (Nothing, [CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp)))])
+        Left err   -> pure (Nothing, [CollectionWarning url (T.pack err)])
+
+-- | Auto-discover package/plugin installs from JetBrains Marketplace (via
+-- repository homepage URL) and crates.io (for public Rust repositories).
+fetchPackageAdoption
+  :: Policy
+  -> HttpTransport
+  -> [DiscoveredProject]
+  -> IO (Map.Map Integer PackageAdoption, [CollectionWarning])
+fetchPackageAdoption pol transport projects = go projects Map.empty []
+  where
+    mpCfg = pcMarketplace (polPortfolio pol)
+    crCfg = dcCratesIo (polDiscovery pol)
+
+    go [] acc warns = pure (acc, reverse warns)
+    go (p:ps) acc warns =
+      case ghrHomepage (dpRepo p) >>= extractJetBrainsLocator (mpHost mpCfg) of
+        Just (JbPluginId mid) -> do
+          let url = "https://" <> mpHost mpCfg <> "/api/plugins/" <> T.pack (show mid)
+              req = mkGetRequest url [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
+          res <- runHttpRequest transport req
+          case res of
+            Right resp | hresStatus resp == 200 ->
+              case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
+                Right (MpPlugin dls) ->
+                  go ps (Map.insert (dpId p) (PackageAdoption (max 0 dls) "Marketplace" Nothing) acc) warns
+                Left err ->
+                  go ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
+            Right resp ->
+              go ps acc (CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
+            Left err ->
+              go ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
+
+        Just (JbXmlId xmlId) -> do
+          let term = lastDotSegment xmlId
+              url  = "https://" <> mpHost mpCfg <> "/api/searchPlugins?search=" <> term
+              req  = mkGetRequest url [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
+          res <- runHttpRequest transport req
+          case res of
+            Right resp | hresStatus resp == 200 ->
+              case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
+                Right (MpSearchResponse plugins) ->
+                  case [mseDownloads x | x <- plugins, mseXmlId x == Just xmlId] of
+                    (dls:_) ->
+                      go ps (Map.insert (dpId p) (PackageAdoption (max 0 dls) "Marketplace" Nothing) acc) warns
+                    [] ->
+                      go ps acc warns
+                Left err ->
+                  go ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
+            Right resp ->
+              go ps acc (CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
+            Left err ->
+              go ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
+
+        Nothing
+          | T.toLower (dpLanguage p) == "rust" -> do
+              let url = "https://" <> crHost crCfg <> "/api/v1/crates/" <> T.toLower (dpName p)
+                  req = mkGetRequest url [("Accept", "application/json")] (crMaxBytes crCfg) (10 * 1000 * 1000)
+              res <- runHttpRequest transport req
+              case res of
+                Right resp | hresStatus resp == 200 ->
+                  case decodeStrictJson (crMaxBytes crCfg) (hresBody resp) of
+                    Right (CrateResponse ci) ->
+                      let repoMatches =
+                            case ciRepository ci >>= parseOwnerRepoName (polOwner pol) of
+                              Just rName -> rName == T.toLower (dpName p)
+                              Nothing    -> False
+                      in if repoMatches
+                           then go ps (Map.insert (dpId p) (PackageAdoption (max 0 (ciDownloads ci)) (crHost crCfg) (ciMaxStableVersion ci)) acc) warns
+                           else go ps acc warns
+                    Left err ->
+                      go ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
+                Right resp | hresStatus resp == 404 ->
+                  go ps acc warns
+                Right resp ->
+                  go ps acc (CollectionWarning (crHost crCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
+                Left err ->
+                  go ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
+          | otherwise -> go ps acc warns
+
+lastDotSegment :: Text -> Text
+lastDotSegment txt =
+  case reverse (T.splitOn "." txt) of
+    (x:_) | not (T.null x) -> x
+    _                      -> txt
+
+fetchPublications
+  :: Policy
+  -> HttpTransport
+  -> IO ([PublicationCard], [CollectionWarning])
+fetchPublications pol transport = do
+  let pubCfg = polPublications pol
+  results <- mapM (fetchSource pubCfg) (zip [1..] (pubSources pubCfg))
+  let allCards = concatMap fst results
+      warns    = concatMap snd results
+      indexed  = zip [1..] allCards
+      items    =
+        [ SelectItem idx score sRank (stableKey (pubUrl card))
+        | (idx, (sRank, score, card)) <- indexed
+        ]
+      chosen   = selectTopDistinct (toInteger (pubMaxItems pubCfg)) items
+      byIdx    = Map.fromList [(idx, card) | (idx, (_, _, card)) <- indexed]
+      picked   = [c | si <- chosen, Just c <- [Map.lookup (siId si) byIdx]]
+  pure (picked, warns)
+  where
+    fetchSource pubCfg (sRank, src) = do
+      let url = "https://" <> psHost src <> psPath src
+          req = mkGetRequest url [] (pubMaxFeedBytes pubCfg) (pubMaxOriginSeconds pubCfg * 1000 * 1000)
+      res <- runHttpRequest transport req
+      case res of
+        Left err ->
+          pure ([], [CollectionWarning (psHost src) (T.pack err)])
+        Right resp | hresStatus resp /= 200 ->
+          pure ([], [CollectionWarning (psHost src) ("HTTP " <> T.pack (show (hresStatus resp)))])
+        Right resp ->
+          case parseFeedEntries (pubMaxFeedBytes pubCfg) (pubMaxItemsPerFeed pubCfg) (hresBody resp) of
+            Left err ->
+              pure ([], [CollectionWarning (psHost src) (T.pack err)])
+            Right entries ->
+              let allowedLangs = map T.toLower (psAllowedLanguages src)
+                  filtered = filter (isEligibleFeedEntry (psHost src)) entries
+                  langAllowed = filter (\e -> detectEntryLanguage e `elem` allowedLangs) filtered
+                  deduped = deduplicateBilingualEntries langAllowed
+                  isQuartzFeed = isJust (psSitemapPath src)
+                  ranked  =
+                    sortBy
+                      (comparing (Down . parseFeedTimestamp . fePublishedAt) <> comparing feLink)
+                      deduped
+                  cards =
+                    [ ( sRank
+                      , if isQuartzFeed then 0 else parseFeedTimestamp (fePublishedAt e)
+                      , PublicationCard
+                          { pubSource      = psName src
+                          , pubHost        = psHost src
+                          , pubTitle       = T.take (pubMaxTitleChars pubCfg) (T.strip (feTitle e))
+                          , pubUrl         = feLink e
+                          , pubPublishedAt = fePublishedAt e
+                          , pubLanguage    = detectEntryLanguage e
+                          }
+                      )
+                    | e <- ranked
+                    ]
+              in pure (cards, [])
+
+-- | Deduplicate bilingual blog pairs (e.g. foo-en/ vs foo/ or foo/ vs foo-ko/),
+-- preferring English when both variants exist.
+deduplicateBilingualEntries :: [FeedEntry] -> [FeedEntry]
+deduplicateBilingualEntries entries =
+  Map.elems (L.foldl' insertPreferred Map.empty entries)
+  where
+    insertPreferred acc e =
+      let k = canonicalSlugKey (feLink e)
+      in case Map.lookup k acc of
+           Nothing -> Map.insert k e acc
+           Just prev ->
+             if detectEntryLanguage e == "en" && detectEntryLanguage prev /= "en"
+               then Map.insert k e acc
+               else acc
+
+canonicalSlugKey :: Text -> Text
+canonicalSlugKey url =
+  let trimmed = T.dropWhileEnd (== '/') (T.toLower (T.strip url))
+  in fromMaybe trimmed $
+       case T.stripSuffix "-en" trimmed of
+         Just b  -> Just b
+         Nothing -> T.stripSuffix "-ko" trimmed
+
+detectEntryLanguage :: FeedEntry -> Text
+detectEntryLanguage e =
+  let lowUrl = T.toLower (feLink e)
+  in if "-en/" `T.isSuffixOf` lowUrl || "-en" `T.isSuffixOf` lowUrl
+       then "en"
+       else if "-ko/" `T.isSuffixOf` lowUrl || "-ko" `T.isSuffixOf` lowUrl || T.any isHangul (feTitle e)
+         then "ko"
+         else "en"
+
+isHangul :: Char -> Bool
+isHangul c = c >= '\xAC00' && c <= '\xD7A3'
+
+parseFeedTimestamp :: Text -> Integer
+parseFeedTimestamp raw =
+  let s = T.unpack (T.strip raw)
+      formats =
+        [ "%a, %d %b %Y %H:%M:%S %Z"
+        , "%a, %d %b %Y %H:%M:%S %z"
+        , "%Y-%m-%dT%H:%M:%S%QZ"
+        , "%Y-%m-%dT%H:%M:%S%Q%z"
+        , "%Y-%m-%d"
+        ]
+      parsed = catMaybes [parseTimeM True defaultTimeLocale fmt s :: Maybe UTCTime | fmt <- formats]
+  in case parsed of
+       (ts:_) -> floor (utcTimeToPOSIXSeconds ts)
+       []     -> 0
+
+-- | Collect real upstream public issues & PRs authored by @owner@ outside @owner@'s
+-- own repositories, score each body with 'scoreImpactBody', and select bounded
+-- disjoint outcomes/reports via LiquidHaskell-verified 'selectImpact'.
+fetchImpactItems
+  :: Policy
+  -> UTCTime
+  -> HttpTransport
+  -> Maybe BS.ByteString
+  -> IO ([ImpactCard], Integer, [CollectionWarning])
+fetchImpactItems pol now transport mToken = do
+  let owner = polOwner pol
+      ic    = polImpact pol
+      url   = httpsScheme <> "api.github.com/search/issues?q=author:" <> owner
+                <> "+is:public+-user:" <> owner
+                <> "&sort=updated&order=desc&per_page=20"
+      req   = mkGetRequest url (ghHeaders mToken) (2 * 1024 * 1024) (15 * 1000 * 1000)
+  res <- runHttpRequest transport req
+  case res of
+    Left err ->
+      pure ([], 0, [CollectionWarning "github.com/search/issues" (T.pack err)])
+    Right resp | hresStatus resp /= 200 ->
+      pure ([], 0, [CollectionWarning "github.com/search/issues" ("HTTP " <> T.pack (show (hresStatus resp)))])
+    Right resp ->
+      case decodeStrictJson (2 * 1024 * 1024) (hresBody resp) :: Either String GhSearchResponse of
+        Left err ->
+          pure ([], 0, [CollectionWarning "github.com/search/issues" (T.pack err)])
+        Right searchResp -> do
+          let candidates = mapMaybe (toImpactCandidate ic now) (gsrItems searchResp)
+              proofItems = map fst candidates
+              metaByUrl  = Map.fromList [(icUrlKey item, cardMeta) | (item, cardMeta) <- candidates]
+              sel        = selectImpact (toProofImpactPolicy ic) proofItems
+              toCard lbl item =
+                case Map.lookup (icUrlKey item) metaByUrl of
+                  Just mk -> Just (mk lbl (icScore item))
+                  Nothing -> Nothing
+              cards =
+                mapMaybe (toCard "Outcome") (isOutcomes sel)
+                  <> mapMaybe (toCard "Report") (isReports sel)
+              incWarns =
+                [ CollectionWarning "github.com/search/issues" "GitHub Search API returned incomplete_results=true"
+                | gsrIncompleteResults searchResp
+                ]
+          pure (cards, max 0 (gsrTotalCount searchResp), incWarns)
+
+toImpactCandidate :: ImpactConfig -> UTCTime -> GhSearchItem -> Maybe (ImpactItem, Text -> Integer -> ImpactCard)
+toImpactCandidate ic now item
+  | gsiDraft item == Just True = Nothing
+  | not ((httpsScheme <> "github.com/") `T.isPrefixOf` gsiHtmlUrl item) = Nothing
+  | otherwise =
+      let body       = fromMaybe "" (gsiBody item)
+          isPr       = isJust (gsiPullRequest item)
+          prMerged   = isJust (gsiPullRequest item >>= gpmMergedAt)
+          stateLow   = T.toLower (gsiState item)
+          reason     = if prMerged
+                         then ReasonCompleted
+                         else case (stateLow, fmap T.toLower (gsiStateReason item)) of
+                                ("closed", Just "completed") -> ReasonCompleted
+                                ("closed", _)                -> ReasonNotPlanned
+                                _                            -> ReasonOpen
+          (sc, sigs) = scoreImpactBody ic body
+          recentCutoff = addUTCTime (negate (fromIntegral (impRecentFixDays ic) * 86400)) now
+          fixDate
+            | prMerged = gsiPullRequest item >>= gpmMergedAt
+            | not isPr && reason == ReasonCompleted = gsiClosedAt item
+            | otherwise = Nothing
+          isRecentFix  = maybe False (>= recentCutoff) fixDate
+          -- Require recent verified merged PR or completed high-signal issue for Outcome.
+          kind       = if isRecentFix && (prMerged || (not isPr && reason == ReasonCompleted && sc >= impMinScore ic))
+                         then KindOutcome
+                         else KindReport
+          meetsLen   = T.compareLength (T.strip body) (impMinBodyChars ic) /= LT || prMerged
+          repoSlug   = fromMaybe (gsiRepoUrl item) (T.stripPrefix "https://api.github.com/repos/" (gsiRepoUrl item))
+          rKey       = stableKey (T.toLower repoSlug)
+          uKey       = stableKey (gsiHtmlUrl item)
+          tRank      = floor (utcTimeToPOSIXSeconds (gsiUpdatedAt item))
+          dateTxt    = T.pack (formatTime defaultTimeLocale "%Y-%m-%d" (gsiUpdatedAt item))
+          titleTxt   = T.take (impMaxTitleChars ic) (T.strip (gsiTitle item))
+      in if not meetsLen || T.null titleTxt || (isPr && stateLow == "closed" && not prMerged)
+           then Nothing
+           else
+             let proofItem = ImpactItem kind reason rKey uKey (max 0 sc) tRank
+                 mkCard lbl finalScore = ImpactCard
+                   { impKindLabel = lbl
+                   , impRepo      = repoSlug
+                   , impTitle     = titleTxt
+                   , impUrl       = gsiHtmlUrl item
+                   , impDate      = dateTxt
+                   , impScore     = finalScore
+                   , impSignals   = sigs
+                   }
+             in Just (proofItem, mkCard)
+
+-- | Deterministic non-negative 63-bit key from pure-Haskell SHA-256.
+stableKey :: Text -> Integer
+stableKey txt =
+  let digest = sha256 (TE.encodeUtf8 txt)
+  in BS.foldl' (\acc b -> acc * 256 + toInteger b) 0 (BS.take 7 digest)

@@ -1,0 +1,246 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | Pure deterministic Zero-JS HTML renderer hydrating @templates/index.html@
+-- using single-pass template slot substitution (inserted content is never
+-- re-scanned as template syntax).
+module Ox0.Site.Render
+  ( renderPublicSite
+  , escapeHtml
+  , formatWithCommas
+  ) where
+
+import Control.Monad (unless)
+import Data.ByteString (ByteString)
+import qualified Data.List as L
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import Data.Text.Foreign (lengthWord8)
+import Ox0.Evidence.Types
+import Ox0.Policy (Policy (..), SitePolicy (..))
+import Ox0.Site.Contract (PublicArtifactSet (..))
+
+requiredSlots :: [Text]
+requiredSlots =
+  [ "{{OVERVIEW_METRICS}}"
+  , "{{FOCUS_ITEMS}}"
+  , "{{FEATURED_ITEMS}}"
+  , "{{PUBLICATION_ITEMS}}"
+  , "{{IMPACT_ITEMS}}"
+  ]
+
+renderPublicSite
+  :: Policy
+  -> Text          -- ^ Template HTML (@templates/index.html@)
+  -> ByteString    -- ^ Static stylesheet (@site/styles.css@)
+  -> CuratedSiteData
+  -> Either String PublicArtifactSet
+renderPublicSite pol tmpl cssBytes dat = do
+  mapM_
+    (\slot ->
+      unless (slot `T.isInfixOf` tmpl) $
+        Left ("template missing required slot: " <> T.unpack slot))
+    requiredSlots
+  let replacements =
+        [ ("{{OVERVIEW_METRICS}}",  renderOverviewMetrics (csdOverview dat))
+        , ("{{FOCUS_ITEMS}}",       renderFocusCards (csdFocus dat))
+        , ("{{FEATURED_ITEMS}}",    renderFeaturedCards (csdFeatured dat))
+        , ("{{PUBLICATION_ITEMS}}", renderPublicationRows (csdPublications dat))
+        , ("{{IMPACT_ITEMS}}",      renderImpactRows (csdImpact dat))
+        ]
+      renderedHtml = substituteSlotsOnce replacements tmpl
+      canonical = siteCanonicalUrl (polSite pol)
+      robots =
+        T.unlines
+          [ "User-agent: *"
+          , "Allow: /"
+          , "Sitemap: " <> canonical <> "sitemap.xml"
+          ]
+      sitemap =
+        T.unlines
+          [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+          , "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
+          , "  <url><loc>" <> escapeHtml canonical <> "</loc></url>"
+          , "</urlset>"
+          ]
+  pure PublicArtifactSet
+    { pasIndexHtml  = TE.encodeUtf8 renderedHtml
+    , pasStylesCss  = cssBytes
+    , pasRobotsTxt  = TE.encodeUtf8 robots
+    , pasSitemapXml = TE.encodeUtf8 sitemap
+    }
+
+-- | Single-pass template substitution: scans only the original template text and
+-- never re-scans substituted values for template slot tokens.
+substituteSlotsOnce :: [(Text, Text)] -> Text -> Text
+substituteSlotsOnce slots = go
+  where
+    go txt
+      | T.null txt = ""
+      | otherwise =
+          case earliestMatch slots txt of
+            Nothing -> txt
+            Just (prefix, val, suffix) ->
+              prefix <> val <> go suffix
+
+data SlotMatch = SlotMatch !Int !Text !Text !Text
+
+earliestMatch :: [(Text, Text)] -> Text -> Maybe (Text, Text, Text)
+earliestMatch slots txt =
+  let matches =
+        [ SlotMatch (lengthWord8 pre) pre val suf
+        | (key, val) <- slots
+        , not (T.null key)
+        , let (pre, rest) = T.breakOn key txt
+        , Just suf <- [T.stripPrefix key rest]
+        ]
+  in case matches of
+       [] -> Nothing
+       (m:ms) ->
+         let SlotMatch _ pre val suf =
+               L.foldl'
+                 (\best@(SlotMatch bestLen _ _ _) cur@(SlotMatch curLen _ _ _) ->
+                   if curLen < bestLen then cur else best)
+                 m
+                 ms
+         in Just (pre, val, suf)
+
+formatWithCommas :: Integer -> Text
+formatWithCommas n
+  | n < 0     = "-" <> formatWithCommas (negate n)
+  | otherwise =
+      let digits = reverse (show n)
+          grouped = T.intercalate "," (reverse (map (T.pack . reverse) (chunksOf3 digits)))
+      in grouped
+  where
+    chunksOf3 [] = []
+    chunksOf3 xs = take 3 xs : chunksOf3 (drop 3 xs)
+
+renderOverviewMetrics :: OverviewMetrics -> Text
+renderOverviewMetrics om =
+  T.unlines
+    [ "          <div class=\"metric-cell\">"
+    , "            <dt>Portfolio Projects</dt>"
+    , "            <dd class=\"num\">" <> escapeHtml (formatWithCommas (omActiveProjects om)) <> "</dd>"
+    , "            <dd class=\"metric-note\">" <> escapeHtml (omProjectsNote om) <> "</dd>"
+    , "          </div>"
+    , "          <div class=\"metric-cell\">"
+    , "            <dt>Package &amp; Plugin Installs</dt>"
+    , "            <dd class=\"num\">" <> escapeHtml (formatWithCommas (omTotalInstalls om) <> "+") <> "</dd>"
+    , "            <dd class=\"metric-note\">" <> escapeHtml (omInstallsNote om) <> "</dd>"
+    , "          </div>"
+    , "          <div class=\"metric-cell\">"
+    , "            <dt>Publishing Domains</dt>"
+    , "            <dd class=\"num\">" <> escapeHtml (formatWithCommas (omPublishingDomains om)) <> "</dd>"
+    , "            <dd class=\"metric-note\">" <> escapeHtml (omDomainsNote om) <> "</dd>"
+    , "          </div>"
+    , "          <div class=\"metric-cell\">"
+    , "            <dt>Upstream Contributions</dt>"
+    , "            <dd class=\"num\">" <> escapeHtml (formatWithCommas (omUpstreamCount om) <> "+") <> "</dd>"
+    , "            <dd class=\"metric-note\">" <> escapeHtml (omUpstreamNote om) <> "</dd>"
+    , "          </div>"
+    ]
+
+joinMetaParts :: [Text] -> Text
+joinMetaParts = T.intercalate " <span aria-hidden=\"true\">·</span> " . filter (not . T.null)
+
+renderFocusCards :: [FocusCard] -> Text
+renderFocusCards = T.intercalate "\n" . map renderOne
+  where
+    renderOne c =
+      let metaLine =
+            joinMetaParts
+              ( [escapeHtml (fcardLanguage c) | not (T.null (fcardLanguage c))]
+                <> [escapeHtml cat | Just cat <- [fcardCategory c], not (T.null cat)]
+                <> ["Active Focus"]
+              )
+      in T.unlines
+           [ "            <article class=\"focus-card\">"
+           , "              <p class=\"meta-line\">" <> metaLine <> "</p>"
+           , "              <h3><a href=\"" <> escapeHtml (fcardRepoUrl c) <> "\">"
+               <> escapeHtml (fcardName c) <> " <span aria-hidden=\"true\">↗</span></a></h3>"
+           , "              <p class=\"card-desc\">" <> escapeHtml (fcardDescription c) <> "</p>"
+           , "              <details class=\"evidence-disclosure\">"
+           , "                <summary>Evidence summary</summary>"
+           , "                <p>" <> escapeHtml (fcardHighlight c) <> "</p>"
+           , "              </details>"
+           , "            </article>"
+           ]
+
+renderFeaturedCards :: [FeaturedCard] -> Text
+renderFeaturedCards = T.intercalate "\n" . map renderOne
+  where
+    renderOne c =
+      let relPart = case featReleaseTag c of
+            Just tag | not (T.null tag) ->
+              ["<span class=\"num\">" <> escapeHtml tag <> "</span>"]
+            _ -> []
+          adoptionMarkup =
+            if featDownloads c > 0
+              then
+                let label = case featPackageSource c of
+                      Just src | "crates" `T.isInfixOf` T.toLower src -> escapeHtml src <> " downloads"
+                      Just src | not (T.null src)                     -> escapeHtml src <> " installs"
+                      _                                               -> "package installs"
+                in "<span class=\"num\">" <> escapeHtml (formatWithCommas (featDownloads c) <> "+") <> "</span> " <> label
+              else "<span class=\"num\">" <> escapeHtml (formatWithCommas (featStars c)) <> "</span> GitHub stars"
+          metaLine =
+            joinMetaParts
+              ( [escapeHtml (featLanguage c) | not (T.null (featLanguage c))]
+                <> [escapeHtml cat | Just cat <- [featCategory c], not (T.null cat)]
+                <> relPart
+                <> [adoptionMarkup]
+              )
+      in T.unlines
+           [ "            <article class=\"project-card\">"
+           , "              <p class=\"meta-line\">" <> metaLine <> "</p>"
+           , "              <h3><a href=\"" <> escapeHtml (featRepoUrl c) <> "\">"
+               <> escapeHtml (featName c) <> " <span aria-hidden=\"true\">↗</span></a></h3>"
+           , "              <p class=\"card-desc\">" <> escapeHtml (featDescription c) <> "</p>"
+           , "            </article>"
+           ]
+
+renderPublicationRows :: [PublicationCard] -> Text
+renderPublicationRows = T.intercalate "\n" . map renderOne
+  where
+    renderOne p =
+      T.unlines
+        [ "            <li class=\"index-row\">"
+        , "              <a href=\"" <> escapeHtml (pubUrl p) <> "\">"
+        , "                <span class=\"meta-line\">"
+            <> escapeHtml (pubSource p)
+            <> " <span aria-hidden=\"true\">·</span> "
+            <> escapeHtml (pubHost p)
+            <> "</span>"
+        , "                <strong>" <> escapeHtml (pubTitle p) <> "</strong>"
+        , "              </a>"
+        , "            </li>"
+        ]
+
+renderImpactRows :: [ImpactCard] -> Text
+renderImpactRows = T.intercalate "\n" . map renderOne
+  where
+    renderOne i =
+      T.unlines
+        [ "            <li class=\"index-row\">"
+        , "              <a href=\"" <> escapeHtml (impUrl i) <> "\">"
+        , "                <span class=\"meta-line\">"
+            <> escapeHtml (impKindLabel i)
+            <> " <span aria-hidden=\"true\">·</span> "
+            <> escapeHtml (impRepo i)
+            <> " <span aria-hidden=\"true\">·</span> <span class=\"num\">"
+            <> escapeHtml (impDate i)
+            <> "</span></span>"
+        , "                <strong>" <> escapeHtml (impTitle i) <> "</strong>"
+        , "              </a>"
+        , "            </li>"
+        ]
+
+escapeHtml :: Text -> Text
+escapeHtml =
+  T.concatMap $ \c -> case c of
+    '&'  -> "&amp;"
+    '<'  -> "&lt;"
+    '>'  -> "&gt;"
+    '"'  -> "&quot;"
+    '\'' -> "&#39;"
+    _    -> T.singleton c

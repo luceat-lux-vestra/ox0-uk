@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://ox0.uk/sitemap.xml

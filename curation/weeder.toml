@@ -1,0 +1,14 @@
+# Weeder whole-program dead-code analysis configuration for ox0-curation.
+#
+# - Main.main: executable and test suite entrypoints.
+# - Ox0.Proof.*: Layer 1 LiquidHaskell reflected predicates, measures, and SMT
+#   lemmas referenced only inside {-@ ... @-} refinement annotations (which GHC
+#   HIE files do not record as term-level references).
+# Layer 2 (all other Ox0.* modules) remains 100% strictly checked with no bypass.
+
+roots = [
+  "^Main\\.main$",
+  "^Ox0\\.Proof\\."
+]
+
+type-class-roots = true

@@ -1,0 +1,689 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | Unit & contract verification test suite for ox0-curation (Layer 1 + Layer 2).
+module Main (main) where
+
+import Control.Exception (finally)
+import Control.Monad (unless, when)
+import Data.Aeson (Value (..))
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KM
+import Data.Aeson.Types (parseEither)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as BL
+import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.Maybe (isJust, isNothing)
+import Data.Scientific (scientific)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import Data.Time (addUTCTime, getCurrentTime)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
+import Ox0.Codec.StrictJson (requireExactInteger, requireStrictlyAscending)
+import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries, parseSitemapUrls)
+import Ox0.Crypto.Sha256 (sha256Hex)
+import qualified Data.Map.Strict as Map
+import Ox0.Evidence.Collectors
+  ( EpRepoMeta (..)
+  , extractEpPublicRepoMeta
+  , extractJetBrainsLocator
+  , extractLiveOwnerRepos
+  , formatDomainHosts
+  , isEligibleFeedEntry
+  , isHubFeedUrl
+  , parseOwnerRepoName
+  , rankFocusCandidates
+  )
+import Ox0.Evidence.Types
+  ( CuratedSiteData (..)
+  , FeaturedCard (..)
+  , FocusCard (..)
+  , OverviewMetrics (..)
+  , PublicationCard (..)
+  )
+import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), mergeHeaders)
+import Ox0.Pipeline (Receipt (..), runCurateAndStage)
+import Ox0.Policy
+  ( Policy (..)
+  , RuntimeLimits (..)
+  , decodePolicyBytes
+  , loadPolicy
+  , toProofFeaturedPolicy
+  , toProofImpactPolicy
+  )
+import Ox0.Proof.Featured
+  ( FeaturedResult (..)
+  , ProductMetrics (..)
+  , adoptionBand
+  , selectFeatured
+  )
+import Ox0.Proof.Focus
+  ( Challenge (..)
+  , FocusCandidate (..)
+  , FocusState (..)
+  , advanceFocus
+  , applyDailyCap
+  , beatsWithMargin
+  , decayMilliPoints
+  )
+import Ox0.Proof.Impact
+  ( ImpactItem (..)
+  , ImpactKind (..)
+  , ImpactSelection (..)
+  , StateReason (..)
+  , isDescImpact
+  , selectImpact
+  )
+import Ox0.Proof.Retention
+  ( PublicationDecision (..)
+  , RetentionInput (..)
+  , RunMode (..)
+  , decidePublication
+  , decideRetention
+  )
+import Ox0.Proof.Selection (SelectItem (..), beats, isDesc, selectTopDistinct, uniqueKeys)
+import Ox0.Site.Contract (PublicArtifactSet (..), validatePublicSite)
+import Ox0.Site.Render (formatWithCommas, renderPublicSite)
+import Ox0.Site.Staging (loadPublicArtifacts)
+import Ox0.Text.Matcher
+  ( ImpactSignalKey (..)
+  , detectImpactSignals
+  )
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Exit (exitFailure)
+import System.FilePath ((</>))
+
+assert :: String -> Bool -> IO ()
+assert label ok =
+  unless ok $ do
+    putStrLn ("FAIL: " <> label)
+    exitFailure
+
+withTempDir :: String -> (FilePath -> IO a) -> IO a
+withTempDir prefix action = do
+  tmpRoot <- getTemporaryDirectory
+  nowMicros <- round . (* (1000000 :: Double)) . realToFrac <$> getPOSIXTime :: IO Integer
+  let dir = tmpRoot </> (prefix <> "-" <> show nowMicros)
+  createDirectoryIfMissing True dir
+  action dir `finally` do
+    ex <- doesDirectoryExist dir
+    when ex (removeDirectoryRecursive dir)
+
+main :: IO ()
+main = do
+  putStrLn "Running ox0-curation PwTP & contract test suite..."
+
+  -- 1. Pure-Haskell FIPS 180-4 SHA-256 NIST vectors
+  assert "sha256Hex matches NIST empty-string vector"
+    (sha256Hex "" == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+  assert "sha256Hex matches NIST 'abc' vector"
+    (sha256Hex "abc" == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  assert "sha256Hex matches NIST 2-block vector"
+    (sha256Hex "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+      == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+
+  -- 2. Proof.Selection tests (including strict antisymmetry)
+  let items =
+        [ SelectItem 1 100 10 1001
+        , SelectItem 2 250 20 1002
+        , SelectItem 3 250 20 1003 -- duplicate sourceKey 20
+        , SelectItem 4 180 30 1004
+        ]
+      chosen = selectTopDistinct 2 items
+  assert "beats is strictly irreflexive/antisymmetric" (not (beats (SelectItem 1 10 1 1) (SelectItem 1 10 1 1)))
+  assert "selectTopDistinct bounds count to 2" (length chosen == 2)
+  assert "selectTopDistinct preserves strict descending order" (isDesc chosen)
+  assert "selectTopDistinct enforces unique source/url keys" (uniqueKeys chosen)
+  assert "selectTopDistinct picks highest distinct items" (map siId chosen == [2, 4])
+
+  -- 3. Proof.Focus fixed-point, ranking & hysteresis tests
+  assert "applyDailyCap enforces cap" (applyDailyCap 6000 9500 == 6000)
+  assert "decayMilliPoints halves at half-life" (decayMilliPoints 4000 21 21 == 2000)
+  assert "beatsWithMargin respects 1500 bps (15%)" (beatsWithMargin 1151 1000 1500)
+  assert "beatsWithMargin rejects below 1500 bps" (not (beatsWithMargin 1150 1000 1500))
+
+  let unsortedFocus =
+        [ FocusCandidate 10 241
+        , FocusCandidate 20 268
+        , FocusCandidate 30 5000
+        ]
+      sortedFocus = rankFocusCandidates unsortedFocus
+  assert "rankFocusCandidates places highest score first" (map fcFamily sortedFocus == [30, 20, 10])
+
+  let rankedFocus =
+        [ FocusCandidate 30 5000
+        , FocusCandidate 10 4000
+        , FocusCandidate 20 3000
+        ]
+      stInit = advanceFocus 2 3 1500 False [] Nothing rankedFocus
+  assert "advanceFocus fillSlots preserves descending rank order on cold start"
+    (fsSelected stInit == [30, 10] && isNothing (fsChallenge stInit))
+  let st1 = advanceFocus 2 3 1500 False [10, 20] Nothing rankedFocus
+  assert "advanceFocus opens challenge on day 1 without swapping early"
+    (fsSelected st1 == [10, 20] && fsChallenge st1 == Just (Challenge 30 20 1))
+  let st2 = advanceFocus 2 3 1500 False (fsSelected st1) (fsChallenge st1) rankedFocus
+      st3 = advanceFocus 2 3 1500 False (fsSelected st2) (fsChallenge st2) rankedFocus
+  assert "advanceFocus commits swap on confirm day 3"
+    (30 `elem` fsSelected st3 && 20 `notElem` fsSelected st3 && isNothing (fsChallenge st3))
+
+  -- 4. Proof.Featured tests & Policy closed-key checks
+  assert "adoptionBand caps at maxBand" (adoptionBand 4 99999 [100, 500, 1000, 5000] == 4)
+  ePol <- loadPolicy "../config/curation.json"
+  pol <- case ePol of
+    Left err     -> putStrLn ("FAIL: loadPolicy: " <> err) >> exitFailure
+    Right (_, p) -> pure p
+
+  eMissingPol <- loadPolicy "../config/does-not-exist.json"
+  assert "loadPolicy catches missing file IOException and returns Left"
+    (case eMissingPol of Left _ -> True; Right _ -> False)
+
+  let featPol = toProofFeaturedPolicy (polPortfolio pol)
+      prods =
+        [ ProductMetrics 1 True True True False 25 0
+        , ProductMetrics 2 True True True True  1  5144
+        , ProductMetrics 3 False True True False 500 5000 -- ineligible
+        , ProductMetrics 4 True True False False 10 0     -- no stable release
+        , ProductMetrics 1 True True True False 25 0      -- duplicate tie
+        ]
+      featRes = selectFeatured featPol prods
+      scoreOf pid = [frScore r | r <- featRes, pmId (frProduct r) == pid]
+  assert "selectFeatured excludes ineligible rows" (all (\r -> pmId (frProduct r) /= 3) featRes)
+  assert "selectFeatured deduplicates equal (score, id) ties" (length (scoreOf 1) == 1)
+  assert "selectFeatured orders higher score first" (take 2 (map (pmId . frProduct) featRes) == [2, 1])
+  assert "selectFeatured does not grant stable release points when pmStableRelease is False even with pmMarketplace=True"
+    (case selectFeatured featPol [ProductMetrics 10 True True True True 0 0, ProductMetrics 11 True True False True 0 0] of
+       [r10, r11] -> frScore r10 > frScore r11
+       [r10]      -> pmId (frProduct r10) == 10
+       _          -> False)
+
+  -- 5. Proof.Impact disjointness & not_planned policy tests
+  let impPol = toProofImpactPolicy (polImpact pol)
+      impItems =
+        [ ImpactItem KindOutcome ReasonCompleted 10 100 9 20261201
+        , ImpactItem KindReport  ReasonCompleted 10 101 12 20261202 -- same repo as outcome
+        , ImpactItem KindReport  ReasonNotPlanned 20 102 12 20261203 -- excluded by policy
+        , ImpactItem KindReport  ReasonCompleted 30 103 8 20261204
+        ]
+      impSel = selectImpact impPol impItems
+  assert "selectImpact picks 1 outcome" (length (isOutcomes impSel) == 1)
+  assert "selectImpact excludes overlapping repo & not_planned report"
+    (map icRepoKey (isReports impSel) == [30])
+  assert "selectImpact preserves strict descending order (isDescImpact)"
+    (isDescImpact (isOutcomes impSel) && isDescImpact (isReports impSel))
+
+  -- 6. Proof.Retention fail-closed tests
+  let healthy = RetentionInput False True True 3600 (48 * 3600) True True True
+  assert "decideRetention allows safe retention" (decideRetention healthy)
+  assert "decideRetention fails closed on visibility failure"
+    (not (decideRetention healthy { riVisibilityFailure = True }))
+  assert "decideRetention fails closed on expired age"
+    (not (decideRetention healthy { riAgeSeconds = 48 * 3600 + 1 }))
+  assert "decideRetention fails closed on TOCTOU mismatch"
+    (not (decideRetention healthy { riLiveMatchAfter = False }))
+  assert "decidePublication never deploys in ModeRetained"
+    (not (pdDeploy (decidePublication ModeRetained False)))
+  assert "decidePublication never deploys in ModeDegraded"
+    (not (pdDeploy (decidePublication ModeDegraded False)))
+  assert "decidePublication deploys in ModeSafeShell when live differs"
+    (pdDeploy (decidePublication ModeSafeShell False))
+
+  -- 7. StrictJson: valid-JSON unknown-key rejection, big Integer bounds, positive singletons
+  rawPol <- BS.readFile "../config/curation.json"
+  mutatedPol <- case Aeson.eitherDecodeStrict' rawPol of
+    Right (Object obj) ->
+      pure (BL.toStrict (Aeson.encode (Object (KM.insert (Key.fromText "unknown_drift_key") (Bool True) obj))))
+    _ -> putStrLn "FAIL: config/curation.json did not decode as JSON Object" >> exitFailure
+  assert "mutated policy is syntactically valid JSON"
+    (case Aeson.eitherDecodeStrict' mutatedPol :: Either String Value of Right _ -> True; Left _ -> False)
+  assert "decodePolicyBytes rejects syntactically valid JSON with unknown key"
+    (case decodePolicyBytes mutatedPol of
+       Left err -> "unknown policy key" `T.isInfixOf` T.pack err
+       Right _  -> False)
+
+  let bigVal = Number (scientific 1 25)
+      bigCap = (10 :: Integer) ^ (30 :: Int)
+  assert "requireExactInteger accepts exact Integer larger than machine Int"
+    (parseEither (requireExactInteger 0 bigCap) bigVal == Right ((10 :: Integer) ^ (25 :: Int)))
+  assert "requireStrictlyAscending accepts positive singleton [1]"
+    (parseEither requireStrictlyAscending [1] == Right [1])
+  assert "requireStrictlyAscending rejects nonpositive singleton [0]"
+    (case parseEither requireStrictlyAscending [0] of Left _ -> True; Right _ -> False)
+  assert "requireStrictlyAscending rejects negative singleton [-1]"
+    (case parseEither requireStrictlyAscending [-1] of Left _ -> True; Right _ -> False)
+  assert "requireExactInteger rejects minBound Int64 negative exponent without abs overflow"
+    (case parseEither (requireExactInteger 0 bigCap) (Number (scientific 0 (minBound :: Int))) of Left _ -> True; Right _ -> False)
+
+  let httpsP = "https:" <> "/" <> "/"
+      httpP  = "http:" <> "/" <> "/"
+      oxHost = "ox0" <> ".uk"
+      blogHost = "blog." <> oxHost
+  slashlessPol <- case Aeson.eitherDecodeStrict' rawPol of
+    Right (Object obj) ->
+      case KM.lookup (Key.fromText "site") obj of
+        Just (Object siteObj) ->
+          let badSite = KM.insert (Key.fromText "canonical_url") (String (httpsP <> oxHost)) siteObj
+          in pure (BL.toStrict (Aeson.encode (Object (KM.insert (Key.fromText "site") (Object badSite) obj))))
+        _ -> putStrLn "FAIL: missing site object" >> exitFailure
+    _ -> putStrLn "FAIL: config/curation.json did not decode as JSON Object" >> exitFailure
+  assert "decodePolicyBytes rejects canonical_url without trailing slash"
+    (case decodePolicyBytes slashlessPol of Left _ -> True; Right _ -> False)
+
+  queryCanonPol <- case Aeson.eitherDecodeStrict' rawPol of
+    Right (Object obj) ->
+      case KM.lookup (Key.fromText "site") obj of
+        Just (Object siteObj) ->
+          let badSite = KM.insert (Key.fromText "canonical_url") (String (httpsP <> oxHost <> "/?v=/")) siteObj
+          in pure (BL.toStrict (Aeson.encode (Object (KM.insert (Key.fromText "site") (Object badSite) obj))))
+        _ -> putStrLn "FAIL: missing site object" >> exitFailure
+    _ -> putStrLn "FAIL: config/curation.json did not decode as JSON Object" >> exitFailure
+  assert "decodePolicyBytes rejects canonical_url with query component"
+    (case decodePolicyBytes queryCanonPol of Left _ -> True; Right _ -> False)
+
+  -- 8. Pure-Haskell StrictXml: XXE, malformed/truncated sitemap, misplaced <loc>, Atom rel=alternate
+  let xxeXml = "<?xml version=\"1.0\"?><!DOCTYPE foo [<!ENTITY xxe \"leak\">]><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://ox0.uk/</loc></url></urlset>"
+  assert "parseSitemapUrls rejects DTD/ENTITY XXE"
+    (case parseSitemapUrls 65536 10 xxeXml of Left _ -> True; Right _ -> False)
+
+  let truncatedXml = "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://ox0.uk/"
+  assert "parseSitemapUrls rejects truncated/unclosed XML"
+    (case parseSitemapUrls 65536 10 truncatedXml of Left _ -> True; Right _ -> False)
+
+  let misplacedLocXml = "<?xml version=\"1.0\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><loc>https://ox0.uk/</loc></urlset>"
+  assert "parseSitemapUrls rejects <loc> outside <url>"
+    (case parseSitemapUrls 65536 10 misplacedLocXml of Left _ -> True; Right _ -> False)
+
+  let wrongCaseXml = "<?xml version=\"1.0\"?><URLSET><URL><LOC>ox0.uk/</LOC></URL></URLSET>"
+  assert "parseSitemapUrls enforces XML case sensitivity"
+    (case parseSitemapUrls 65536 10 wrongCaseXml of Left _ -> True; Right _ -> False)
+
+  let nestedLocXml = "<?xml version=\"1.0\"?><urlset xmlns=\"" <> "http:" <> "//www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>" <> "https:" <> "//ox0.uk/<x>junk</x></loc></url></urlset>"
+  assert "parseSitemapUrls rejects child elements inside <loc>"
+    (case parseSitemapUrls 65536 10 nestedLocXml of
+       Left err -> "<loc>" `T.isInfixOf` T.pack err
+       Right _  -> False)
+
+  let htmlErrorPage = "<!DOCTYPE html><html><body><h1>502 Bad Gateway</h1></body></html>"
+  assert "parseFeedEntries rejects HTML error page"
+    (case parseFeedEntries 65536 10 htmlErrorPage of Left _ -> True; Right _ -> False)
+
+  let truncatedRss = "<rss><channel><item><title>Unclosed</title>"
+  assert "parseFeedEntries rejects truncated/unclosed feed XML"
+    (case parseFeedEntries 65536 10 truncatedRss of Left _ -> True; Right _ -> False)
+
+  let rssXml = "<rss><channel><item><title>Structured Concurrency</title><link>https://ek.ox0.uk/concepts/structured-concurrency</link><pubDate>2026-12-14</pubDate></item></channel></rss>"
+  assert "parseFeedEntries parses valid RSS item"
+    (case parseFeedEntries 65536 10 rssXml of Right [_] -> True; _ -> False)
+
+  let atomXml = "<feed><entry><title>Atom Post</title><link rel=\"self\" href=\"https://blog.ox0.uk/posts/1.atom\"/><link rel=\"alternate\" href=\"https://blog.ox0.uk/posts/1/\"/><updated>2026-12-14</updated></entry></feed>"
+  assert "parseFeedEntries selects Atom rel=alternate over earlier rel=self"
+    (case parseFeedEntries 65536 10 atomXml of
+       Right [entry] -> feLink entry == "https://blog.ox0.uk/posts/1/"
+       _             -> False)
+
+  let smapNs = httpP <> "www" <> ".sitemaps.org/schemas/sitemap/0.9"
+      atomNs = httpP <> "www" <> ".w3.org/2005/Atom"
+      unquotedSitemap = TE.encodeUtf8 ("<?xml version=\"1.0\"?><urlset xmlns=" <> smapNs <> "><url><loc>" <> httpsP <> oxHost <> "/</loc></url></urlset>")
+  assert "parseSitemapUrls rejects unquoted xmlns attribute"
+    (case parseSitemapUrls 65536 10 unquotedSitemap of Left _ -> True; Right _ -> False)
+
+  let prefixedUrl = httpsP <> blogHost <> "/posts/prefixed/"
+      prefixedAtomXml = TE.encodeUtf8 ("<a:feed xmlns:a=\"" <> atomNs <> "\"><a:entry><a:title>Prefixed</a:title><a:link rel=\"alternate\" href=\"" <> prefixedUrl <> "\"/><a:updated>2026-12-18</a:updated></a:entry></a:feed>")
+  assert "parseFeedEntries resolves namespace-prefixed Atom feeds"
+    (case parseFeedEntries 65536 10 prefixedAtomXml of
+       Right [entry] -> feTitle entry == "Prefixed" && feLink entry == prefixedUrl
+       _             -> False)
+
+  let realUrl = httpsP <> blogHost <> "/posts/real/"
+      atomWithSourceXml = TE.encodeUtf8 ("<feed xmlns=\"" <> atomNs <> "\"><entry><source><title>Source Hub</title><link href=\"" <> httpsP <> blogHost <> "/\"/><updated>2020-01-01</updated></source><title>Real Article</title><link rel=\"alternate\" href=\"" <> realUrl <> "\"/><updated>2026-12-18</updated></entry></feed>")
+  assert "parseFeedEntries reads Atom metadata strictly from direct entry children"
+    (case parseFeedEntries 65536 10 atomWithSourceXml of
+       Right [entry] -> feTitle entry == "Real Article" && feLink entry == realUrl && fePublishedAt entry == "2026-12-18"
+       _             -> False)
+
+  let bomSitemap = BS.append (BS.pack [0xEF, 0xBB, 0xBF]) (TE.encodeUtf8 ("<?xml version=\"1.0\"?><urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> httpsP <> oxHost <> "/</loc></url></urlset>"))
+  assert "parseSitemapUrls accepts UTF-8 BOM-prefixed sitemap"
+    (parseSitemapUrls 65536 10 bomSitemap == Right [httpsP <> oxHost <> "/"])
+
+  let wrappedLocSitemap = TE.encodeUtf8 ("<?xml version=\"1.0\"?><urlset xmlns=\"" <> smapNs <> "\"><wrapper><loc>" <> httpsP <> oxHost <> "/</loc></wrapper></urlset>")
+  assert "parseSitemapUrls rejects misplaced <loc> inside wrapper element"
+    (case parseSitemapUrls 65536 10 wrappedLocSitemap of Left _ -> True; Right _ -> False)
+
+  let rssWithAtomExt = TE.encodeUtf8 ("<rss xmlns:atom=\"" <> atomNs <> "\"><channel><item><atom:link href=\"" <> httpsP <> blogHost <> "/self.xml\"/><title>Core Title</title><link>" <> realUrl <> "</link><pubDate>2026-12-18</pubDate></item></channel></rss>")
+  assert "parseFeedEntries ignores namespaced atom:link when reading RSS core link"
+    (case parseFeedEntries 65536 10 rssWithAtomExt of
+       Right [entry] -> feTitle entry == "Core Title" && feLink entry == realUrl
+       _             -> False)
+
+  let undeclaredPrefixXml = TE.encodeUtf8 ("<a:feed><a:entry><a:title>Bad</a:title><a:link href=\"" <> realUrl <> "\"/></a:entry></a:feed>")
+  assert "parseFeedEntries rejects undeclared namespace prefix"
+    (case parseFeedEntries 65536 10 undeclaredPrefixXml of Left _ -> True; Right _ -> False)
+
+  let rdfNsU  = httpP <> "www" <> ".w3.org/1999/02/22-rdf-syntax-ns#"
+      rss1NsU = httpP <> "purl" <> ".org/rss/1.0/"
+      dcNsU   = httpP <> "purl" <> ".org/dc/elements/1.1/"
+      rss1Xml = TE.encodeUtf8 ("<rdf:RDF xmlns:rdf=\"" <> rdfNsU <> "\" xmlns=\"" <> rss1NsU <> "\" xmlns:dc=\"" <> dcNsU <> "\"><item><title>RSS1 Title</title><link>" <> realUrl <> "</link><dc:date>2026-12-18</dc:date></item></rdf:RDF>")
+  assert "parseFeedEntries reads RSS 1.0 RDF title, link, and dc:date"
+    (case parseFeedEntries 65536 10 rss1Xml of
+       Right [entry] -> feTitle entry == "RSS1 Title" && feLink entry == realUrl && fePublishedAt entry == "2026-12-18"
+       _             -> False)
+
+  let htmlEntitySitemap = TE.encodeUtf8 ("<?xml version=\"1.0\"?><urlset xmlns=\"" <> smapNs <> "\"><url><loc>https:&sol;&sol;" <> oxHost <> "&sol;</loc></url></urlset>")
+  assert "parseSitemapUrls rejects HTML-only &sol; entity"
+    (case parseSitemapUrls 65536 10 htmlEntitySitemap of Left _ -> True; Right _ -> False)
+
+  let undeclaredAttrSitemap = TE.encodeUtf8 ("<?xml version=\"1.0\"?><urlset xmlns=\"" <> smapNs <> "\" x:flag=\"1\"><url><loc>" <> httpsP <> oxHost <> "/</loc></url></urlset>")
+  assert "parseSitemapUrls rejects undeclared attribute namespace prefix"
+    (case parseSitemapUrls 65536 10 undeclaredAttrSitemap of Left _ -> True; Right _ -> False)
+
+  let emptyNsRss = TE.encodeUtf8 ("<rss xmlns=\"\"><channel><item><title>EmptyNS</title><link>" <> realUrl <> "</link></item></channel></rss>")
+  assert "parseFeedEntries treats xmlns=\"\" as unqualified default namespace"
+    (case parseFeedEntries 65536 10 emptyNsRss of
+       Right [entry] -> feTitle entry == "EmptyNS" && feLink entry == realUrl
+       _             -> False)
+
+  let noChanRss = TE.encodeUtf8 "<rss version=\"2.0\"></rss>"
+  assert "parseFeedEntries rejects RSS without <channel>"
+    (case parseFeedEntries 65536 10 noChanRss of Left _ -> True; Right _ -> False)
+
+  let extItemRss = TE.encodeUtf8 ("<rss xmlns:ext=\"" <> httpP <> oxHost <> "/ext\"><channel><ext:item/><item><title>Real</title><link>" <> realUrl <> "</link></item></channel></rss>")
+  assert "parseFeedEntries filters extension items before maxItems"
+    (case parseFeedEntries 65536 1 extItemRss of
+       Right [entry] -> feTitle entry == "Real" && feLink entry == realUrl
+       _             -> False)
+
+  -- 9. Dynamic locator & defensive hub-feed URL checks + comma formatting
+  assert "extractJetBrainsLocator parses numeric plugin URL"
+    (isJust (extractJetBrainsLocator "plugins.jetbrains.com" "https://plugins.jetbrains.com/plugin/30447-zmybatis"))
+  assert "extractJetBrainsLocator parses xmlId URL"
+    (isJust (extractJetBrainsLocator "plugins.jetbrains.com" "https://plugins.jetbrains.com/plugin/index?xmlId=com.algorist.markflow"))
+  assert "isHubFeedUrl drops Quartz root, /tags/, and /tags/<tag> hubs"
+    (isHubFeedUrl "r2a.ox0.uk" "https://r2a.ox0.uk/"
+      && isHubFeedUrl "r2a.ox0.uk" "https://r2a.ox0.uk"
+      && isHubFeedUrl "r2a.ox0.uk" "https://r2a.ox0.uk/tags/"
+      && isHubFeedUrl "r2a.ox0.uk" "https://r2a.ox0.uk/tags"
+      && isHubFeedUrl "r2a.ox0.uk" "https://r2a.ox0.uk/tags/security")
+  assert "isHubFeedUrl does NOT over-filter folder hubs like /concepts/"
+    (not (isHubFeedUrl "ek.ox0.uk" "https://ek.ox0.uk/concepts/"))
+  assert "isHubFeedUrl keeps actual research note URL"
+    (not (isHubFeedUrl "r2a.ox0.uk" "https://r2a.ox0.uk/detection-without-containment-is-not-a-safety-control"))
+  assert "isEligibleFeedEntry drops /tags/ with Korean title, root /, and empty titles"
+    (not (isEligibleFeedEntry "r2a.ox0.uk" (FeedEntry "태그 목록" "https://r2a.ox0.uk/tags/" ""))
+      && not (isEligibleFeedEntry "r2a.ox0.uk" (FeedEntry "Home" "https://r2a.ox0.uk/" ""))
+      && not (isEligibleFeedEntry "r2a.ox0.uk" (FeedEntry "   " "https://r2a.ox0.uk/real-note" ""))
+      && isEligibleFeedEntry "ek.ox0.uk" (FeedEntry "Concepts" "https://ek.ox0.uk/concepts/" "")
+      && isEligibleFeedEntry "r2a.ox0.uk" (FeedEntry "Detection without containment" "https://r2a.ox0.uk/detection-without-containment-is-not-a-safety-control" ""))
+  assert "extractJetBrainsLocator rejects spoofed host"
+    (isNothing (extractJetBrainsLocator "plugins.jetbrains.com" ("https:" <> "//evil.example/?next=plugins.jetbrains.com/plugin/30447")))
+  let ghHost = "github" <> ".com/"
+  assert "parseOwnerRepoName normalizes .git suffix and rejects foreign owners"
+    (parseOwnerRepoName "luceat-lux-vestra" (httpsP <> ghHost <> "luceat-lux-vestra/oxide-batch.git") == Just "oxide-batch"
+      && parseOwnerRepoName "luceat-lux-vestra" (httpsP <> ghHost <> "luceat-lux-vestra/oxide-batch") == Just "oxide-batch"
+      && isNothing (parseOwnerRepoName "luceat-lux-vestra" (httpsP <> ghHost <> "other-owner/oxide-batch.git")))
+
+  let liveHtmlSample = TE.encodeUtf8 ("<p>See " <> httpsP <> ghHost <> "luceat-lux-vestra/unlinked-mention</p><a href=\"" <> httpsP <> ghHost <> "luceat-lux-vestra/oxide-batch\">OxideBatch</a>")
+  assert "extractLiveOwnerRepos inspects only <a href> and ignores prose mentions"
+    (extractLiveOwnerRepos "luceat-lux-vestra" liveHtmlSample == ["oxide-batch"])
+  assert "formatWithCommas formats thousands cleanly"
+    (formatWithCommas 7245 == "7,245" && formatWithCommas 0 == "0")
+
+  -- 10. Http header deduplication
+  let mergedHdrs = mergeHeaders [("User-Agent", "ox0-curation/2.1"), ("Accept-Encoding", "identity")] [("user-agent", "custom/1.0"), ("Accept", "application/json")]
+  assert "mergeHeaders deduplicates case-insensitive headers" (length mergedHdrs == 3)
+
+  -- 11. Pure-Haskell Linear Matcher & Native Metadata tests
+  assert "formatDomainHosts compacts shared suffix dynamically"
+    (formatDomainHosts ["ek.example.org", "r2a.example.org", "blog.example.org"] == "ek · r2a · blog.example.org"
+      && formatDomainHosts ["a.one.org", "b.two.net"] == "a.one.org · b.two.net")
+  let epJson =
+        "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"nodes\":[{\"content\":{\"repository\":{\"name\":\"oxide-batch\",\"nameWithOwner\":\"luceat-lux-vestra/oxide-batch\",\"isPrivate\":false}},\"fieldValues\":{\"nodes\":[{\"text\":\"OxideBatch\",\"field\":{\"name\":\"Display Name\"}},{\"name\":\"Systems\",\"field\":{\"name\":\"Category\"}}]}}]}}}}}"
+  case Aeson.eitherDecodeStrict' (TE.encodeUtf8 epJson) :: Either String Value of
+    Right epVal ->
+      assert "extractEpPublicRepoMeta reads Display Name and SingleSelect Category"
+        (Map.lookup "oxide-batch" (extractEpPublicRepoMeta "luceat-lux-vestra" epVal)
+          == Just (EpRepoMeta (Just "OxideBatch") (Just "Systems")))
+    Left err -> putStrLn ("FAIL: epJson decode: " <> err) >> exitFailure
+  let sigs = detectImpactSignals "Steps to reproduce: expected 12ms actual 48ms root cause stack trace ```code```"
+  assert "detectImpactSignals finds reproduction + expected/actual + measurement"
+    (SigReproduction `elem` sigs && SigExpectedActual `elem` sigs && SigMeasurement `elem` sigs)
+
+  -- 12. Single-pass template slot substitution (no re-scanning inserted content)
+  tmplRaw <- BS.readFile "../templates/index.html"
+  cssRaw  <- BS.readFile "../site/styles.css"
+  tmplTxt <- case TE.decodeUtf8' tmplRaw of
+    Right t  -> pure t
+    Left err -> putStrLn ("FAIL: template utf8: " <> show err) >> exitFailure
+  let sampleOverview = OverviewMetrics 12 "EP public repos" 7245 "crates.io · JetBrains Marketplace" 3 "ek · r2a · blog.ox0.uk" 105 "Public GitHub PRs & issues"
+      maliciousData = CuratedSiteData
+        { csdGeneratedAt  = "2026-12-17T00:00:00Z"
+        , csdOverview     = sampleOverview
+        , csdFocus        = [FocusCard "OxideBatch" "https://github.com/luceat-lux-vestra/oxide-batch" "Rust" Nothing "Desc" "Ev" 4000]
+        , csdFeatured     = [FeaturedCard "OxideBatch" "https://github.com/luceat-lux-vestra/oxide-batch" "Rust" (Just "Systems") "Desc" (Just "v0.7.0") (Just "crates.io") 10 4 0 5144]
+        , csdPublications = [PublicationCard "Writing" "blog.ox0.uk" "Literal {{FOCUS_ITEMS}} Title" "https://blog.ox0.uk/post/" "2026-12-17" "en"]
+        , csdImpact       = []
+        }
+  case renderPublicSite pol tmplTxt cssRaw maliciousData of
+    Left err -> putStrLn ("FAIL: renderPublicSite: " <> err) >> exitFailure
+    Right rendered ->
+      case TE.decodeUtf8' (pasIndexHtml rendered) of
+        Left _ -> putStrLn "FAIL: rendered utf8" >> exitFailure
+        Right htmlOut -> do
+          assert "renderPublicSite preserves literal {{FOCUS_ITEMS}} inside publication title"
+            ("Literal {{FOCUS_ITEMS}} Title" `T.isInfixOf` htmlOut)
+          assert "renderPublicSite renders focus-card strictly once"
+            (length (T.splitOn "class=\"focus-card\"" htmlOut) == 2)
+          assert "renderPublicSite renders formatted overview installs and crates.io badge"
+            ("7,245+" `T.isInfixOf` htmlOut && "v0.7.0" `T.isInfixOf` htmlOut && "crates.io downloads" `T.isInfixOf` htmlOut)
+
+  -- 13. Public 4-File Site Contract validation + entity/split-tag obfuscation + extra-file rejection
+  eArt <- loadPublicArtifacts "../site"
+  art <- case eArt of
+    Left err -> putStrLn ("FAIL: loadPublicArtifacts ../site: " <> err) >> exitFailure
+    Right a  -> pure a
+  assert "validatePublicSite passes canonical site/ 4-file bundle"
+    (case validatePublicSite pol art of Right () -> True; Left _ -> False)
+
+  let leakedUrlArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<!-- stats%2Eox0%2Euk -->" }
+  assert "validatePublicSite rejects URL-encoded forbidden ops host"
+    (case validatePublicSite pol leakedUrlArt of Left _ -> True; Right _ -> False)
+
+  let leakedEntArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<p>stats&#46;ox0.uk</p>" }
+  assert "validatePublicSite rejects HTML-entity-encoded forbidden ops host"
+    (case validatePublicSite pol leakedEntArt of Left _ -> True; Right _ -> False)
+
+  let splitTagArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<p>stats<span>&#46;</span>ox0.uk</p>" }
+  assert "validatePublicSite rejects forbidden ops host split across inline HTML tags"
+    (case validatePublicSite pol splitTagArt of Left _ -> True; Right _ -> False)
+
+  let scriptArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<script>alert(1)</script>" }
+  assert "validatePublicSite rejects <script> in Zero-JS public output"
+    (case validatePublicSite pol scriptArt of Left _ -> True; Right _ -> False)
+
+  let formArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<form action=\"javascript:alert(1)\"></form>" }
+  assert "validatePublicSite rejects <form> and javascript: action"
+    (case validatePublicSite pol formArt of Left _ -> True; Right _ -> False)
+
+  let anchorJsArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<a href=\"javascript:alert(1)\">x</a>" }
+  assert "validatePublicSite rejects javascript: href on allowed <a> tag"
+    (case validatePublicSite pol anchorJsArt of Left _ -> True; Right _ -> False)
+
+  let xlinkJsArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<svg><a xlink:href=\"javascript:alert(1)\"></a></svg>" }
+  assert "validatePublicSite rejects javascript: xlink:href on allowed <svg><a> tag"
+    (case validatePublicSite pol xlinkJsArt of Left _ -> True; Right _ -> False)
+
+  let cssEscArt = art { pasStylesCss = pasStylesCss art <> TE.encodeUtf8 "/* stats\\2e ox0\\2e uk */" }
+  assert "validatePublicSite rejects CSS-escaped forbidden ops host"
+    (case validatePublicSite pol cssEscArt of Left _ -> True; Right _ -> False)
+
+  let cssContArt = art { pasStylesCss = pasStylesCss art <> TE.encodeUtf8 "/* stats\\\n.ox0.uk */" }
+  assert "validatePublicSite rejects forbidden ops host split by CSS string continuation"
+    (case validatePublicSite pol cssContArt of Left _ -> True; Right _ -> False)
+
+  let xlinkTabJsArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<svg><a xlink:href=\"java&#9;script:alert(1)\"></a></svg>" }
+  assert "validatePublicSite rejects control-char-obfuscated javascript: xlink:href"
+    (case validatePublicSite pol xlinkTabJsArt of Left _ -> True; Right _ -> False)
+
+  let fullwidthHostArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<a href=\"" <> httpsP <> "\xFF53\xFF54\xFF41\xFF54\xFF53." <> oxHost <> "/\">x</a>") }
+  assert "validatePublicSite rejects non-ASCII fullwidth host in URL attribute"
+    (case validatePublicSite pol fullwidthHostArt of Left _ -> True; Right _ -> False)
+
+  let cssCrlfArt = art { pasStylesCss = pasStylesCss art <> TE.encodeUtf8 "/* stats\\2e\r\nox0.uk */" }
+  assert "validatePublicSite consumes CRLF together after CSS hex escape"
+    (case validatePublicSite pol cssCrlfArt of Left _ -> True; Right _ -> False)
+
+  let cssPctArt = art { pasStylesCss = pasStylesCss art <> TE.encodeUtf8 "/* stats\\25 2eox0.uk */" }
+  assert "validatePublicSite decodes percent sequences produced by CSS escapes"
+    (case validatePublicSite pol cssPctArt of Left _ -> True; Right _ -> False)
+
+  let upperHttpsArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<a href=\"HTTPS:" <> "/" <> "/" <> oxHost <> "/\">ok</a>") }
+  assert "validatePublicSite accepts uppercase HTTPS scheme on <a>"
+    (case validatePublicSite pol upperHttpsArt of Right () -> True; Left _ -> False)
+
+  let pctHostArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<a href=\"" <> httpsP <> "%ef%bd%93tats." <> oxHost <> "/\">x</a>") }
+  assert "validatePublicSite rejects percent-encoded non-ASCII host"
+    (case validatePublicSite pol pctHostArt of Left _ -> True; Right _ -> False)
+
+  let tabSlashHostArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<a href=\"https:\t\\\\\xFF53." <> oxHost <> "/\">x</a>") }
+  assert "validatePublicSite rejects control-char/backslash-obfuscated non-ASCII host"
+    (case validatePublicSite pol tabSlashHostArt of Left _ -> True; Right _ -> False)
+
+  let entTabHostArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<a href=\"" <> httpsP <> "stats.ox0.&#9;uk/\">x</a>") }
+  assert "validatePublicSite rejects entity-encoded tab inside forbidden ops host"
+    (case validatePublicSite pol entTabHostArt of Left _ -> True; Right _ -> False)
+
+  let extraSlashHostArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<a href=\"" <> httpsP <> "/\xFF53." <> oxHost <> "/\">x</a>") }
+  assert "validatePublicSite rejects non-ASCII host behind extra leading slash"
+    (case validatePublicSite pol extraSlashHostArt of Left _ -> True; Right _ -> False)
+
+  let cssUrlNonAsciiArt = art { pasStylesCss = pasStylesCss art <> TE.encodeUtf8 ("body { background: url(\"" <> httpsP <> "\xFF53tats." <> oxHost <> "/bg.png\"); }") }
+  assert "validatePublicSite rejects non-ASCII host inside CSS url()"
+    (case validatePublicSite pol cssUrlNonAsciiArt of Left _ -> True; Right _ -> False)
+
+  let cssCommentImportArt = art { pasStylesCss = pasStylesCss art <> TE.encodeUtf8 ("/* url( */ @import \"" <> httpsP <> "\xFF53tats." <> oxHost <> "/t.css\";") }
+  assert "validatePublicSite rejects non-ASCII host in CSS @import after comment"
+    (case validatePublicSite pol cssCommentImportArt of Left _ -> True; Right _ -> False)
+
+  assert "detectImpactSignals recognizes sentence-ending measurements"
+    (SigMeasurement `elem` detectImpactSignals "It took 24ms." && SigMeasurement `elem` detectImpactSignals "Used 412 MiB.")
+
+  let jbHost = "plugins.jet" <> "brains" <> ".com"
+  assert "extractJetBrainsLocator ignores non-exact xmlId query parameter"
+    (fmap show (extractJetBrainsLocator jbHost (httpsP <> jbHost <> "/plugin/42-tool?notxmlId=wrong")) == Just "JbPluginId 42")
+
+  let tightPol = pol { polRuntime = (polRuntime pol) { rtMaxLiveFileBytes = 4096 } }
+  assert "validatePublicSite rejects artifact exceeding max_live_file_bytes"
+    (case validatePublicSite tightPol art of Left _ -> True; Right _ -> False)
+
+  let cssNonHexArt = art { pasStylesCss = pasStylesCss art <> TE.encodeUtf8 "/* \\. padding-longer-than-6-chars stats.ox0.uk */" }
+  assert "validatePublicSite does not truncate after non-hex CSS backslash escape"
+    (case validatePublicSite pol cssNonHexArt of Left _ -> True; Right _ -> False)
+
+  let pingAttrArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<a href=\"" <> httpsP <> oxHost <> "/\" ping=\"" <> httpsP <> "evil.example/track\">x</a>") }
+  assert "validatePublicSite rejects ping attribute on <a>"
+    (case validatePublicSite pol pingAttrArt of Left _ -> True; Right _ -> False)
+
+  let piBypassXml = TE.encodeUtf8 ("<?p <!-- ?><!DOCTYPE rss [<!ENTITY x \"y\">]><!-- --><rss><channel><item><title>A</title><link>" <> httpsP <> blogHost <> "/a</link></item></channel></rss>")
+  assert "parseFeedEntries rejects DOCTYPE hidden behind PI comment opener"
+    (case parseFeedEntries 65536 10 piBypassXml of Left _ -> True; Right _ -> False)
+
+  let nulXml = BS.pack [0x3c, 0x00, 0x72, 0x00, 0x73, 0x00, 0x73, 0x00, 0x3e, 0x00]
+  assert "parseFeedEntries rejects NUL-byte UTF-16LE XML payload"
+    (case parseFeedEntries 65536 10 nulXml of Left _ -> True; Right _ -> False)
+
+  eExtra <- withTempDir "ox0-test-extra" $ \extraDir -> do
+    BS.writeFile (extraDir </> "index.html")  (pasIndexHtml art)
+    BS.writeFile (extraDir </> "styles.css")  (pasStylesCss art)
+    BS.writeFile (extraDir </> "robots.txt")  (pasRobotsTxt art)
+    BS.writeFile (extraDir </> "sitemap.xml") (pasSitemapXml art)
+    BS.writeFile (extraDir </> "extra.txt")   "should fail"
+    loadPublicArtifacts extraDir
+  assert "loadPublicArtifacts rejects directory with extra files"
+    (case eExtra of Left _ -> True; Right _ -> False)
+
+  -- 14. Transient outage over healthy live site MUST retain (rcMode == "retained", rcDeploy == False)
+  now <- getCurrentTime
+  let recentHttpDate = TE.encodeUtf8 (T.pack (formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT" (addUTCTime (-3600) now)))
+      healthyLiveTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          "https://ox0.uk/" ->
+            pure (Right (HttpResponse 200 [("last-modified", recentHttpDate)] (pasIndexHtml art)))
+          "https://ox0.uk/styles.css" ->
+            pure (Right (HttpResponse 200 [] (pasStylesCss art)))
+          "https://ox0.uk/robots.txt" ->
+            pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
+          "https://ox0.uk/sitemap.xml" ->
+            pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          _ ->
+            pure (Left "simulated transient upstream outage")
+  eRec <- withTempDir "ox0-test-retain" $ \tmpDir ->
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") Nothing healthyLiveTransport Nothing Nothing
+  case eRec of
+    Left err -> putStrLn ("FAIL: runCurateAndStage retain test: " <> err) >> exitFailure
+    Right rec -> do
+      assert "transient upstream outage records warnings" (not (null (rcWarnings rec)))
+      assert "transient upstream outage over healthy live site RETAINS instead of overwriting"
+        (rcMode rec == "retained" && not (rcDeploy rec))
+
+  -- 15. Cold Bootstrap (live site returns 404) allows initial deployment instead of deadlocking
+  let coldBootTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | "https://ox0.uk/" `T.isPrefixOf` u ->
+            pure (Right (HttpResponse 404 [] "Site not found"))
+          _ ->
+            pure (Left "simulated offline bootstrap")
+  eBoot <- withTempDir "ox0-test-boot" $ \tmpDir ->
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") Nothing coldBootTransport Nothing Nothing
+  case eBoot of
+    Left err -> putStrLn ("FAIL: runCurateAndStage cold bootstrap test: " <> err) >> exitFailure
+    Right rec ->
+      assert "cold bootstrap (live 404) enters safe_shell and deploys"
+        (rcMode rec == "safe_shell" && rcDeploy rec)
+
+  -- 16. Stale live site (> 48h) during upstream outage without visibility failure enters ModeDegraded and does NOT deploy
+  let oxBase = "https:" <> "//ox0.uk/"
+      staleHttpDate = TE.encodeUtf8 (T.pack (formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT" (addUTCTime (-(60 * 3600)) now)))
+      staleLiveTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | u == oxBase ->
+            pure (Right (HttpResponse 200 [("last-modified", staleHttpDate)] (pasIndexHtml art)))
+          u | u == oxBase <> "styles.css" ->
+            pure (Right (HttpResponse 200 [] (pasStylesCss art)))
+          u | u == oxBase <> "robots.txt" ->
+            pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
+          u | u == oxBase <> "sitemap.xml" ->
+            pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          _ ->
+            pure (Left "simulated prolonged upstream outage")
+  eStale <- withTempDir "ox0-test-stale" $ \tmpDir ->
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") Nothing staleLiveTransport Nothing Nothing
+  case eStale of
+    Left err -> putStrLn ("FAIL: runCurateAndStage stale degraded test: " <> err) >> exitFailure
+    Right rec ->
+      assert "expired retention without visibility failure enters degraded and does NOT deploy"
+        (rcMode rec == "degraded" && not (rcDeploy rec))
+
+  -- 17. Live site transitions from Absent to Healthy during degraded run MUST NOT enter ModeSafeShell
+  seenFirstLive <- newIORef False
+  let appearLiveTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | u == oxBase -> do
+            seen <- readIORef seenFirstLive
+            if not seen
+              then writeIORef seenFirstLive True >> pure (Right (HttpResponse 404 [] "Not found"))
+              else pure (Right (HttpResponse 200 [("last-modified", recentHttpDate)] (pasIndexHtml art)))
+          u | u == oxBase <> "styles.css" ->
+            pure (Right (HttpResponse 200 [] (pasStylesCss art)))
+          u | u == oxBase <> "robots.txt" ->
+            pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
+          u | u == oxBase <> "sitemap.xml" ->
+            pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          _ ->
+            pure (Left "simulated upstream outage")
+  eAppear <- withTempDir "ox0-test-appear" $ \tmpDir ->
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") Nothing appearLiveTransport Nothing Nothing
+  case eAppear of
+    Left err -> putStrLn ("FAIL: runCurateAndStage appear test: " <> err) >> exitFailure
+    Right rec ->
+      assert "live site appearing healthy on revalidation enters degraded instead of safe_shell"
+        (rcMode rec == "degraded" && not (rcDeploy rec))
+
+  putStrLn "PASS: all ox0-curation PwTP & contract tests passed."

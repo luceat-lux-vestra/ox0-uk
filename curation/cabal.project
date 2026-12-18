@@ -1,0 +1,9 @@
+packages: .
+
+-- Toolchain version is resolved automatically from Stackage latest LTS (CHANNEL)
+-- via .github/scripts/resolve-stackage-lts.sh -> cabal.project.freeze.
+-- LiquidHaskell plugin verification (+verify-proofs) is ON by default; no split proof/prod drift.
+tests: True
+
+package ox0-curation
+  flags: +verify-proofs

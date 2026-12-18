@@ -1,0 +1,102 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | Strict RFC 3986 HTTPS URI parsing and inspection built on @network-uri@
+-- and @http-types@.
+--
+-- Single source of truth for URL validation across policy decoding, HTTP
+-- transport, evidence collectors, and the static site contract validator.
+module Ox0.Net.Uri
+  ( URI
+  , parseStrictHttpsUri
+  , validateCanonicalUrl
+  , uriHostLower
+  , uriPathText
+  , uriQueryParam
+  ) where
+
+import Data.Char (digitToInt, isAscii, isHexDigit)
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import Network.HTTP.Types.URI (parseSimpleQuery)
+import Network.URI (URI (..), URIAuth (..), parseURI)
+
+-- | Parse an @https://@ URI strictly per RFC 3986, rejecting:
+--   * leading/trailing whitespace, ASCII control characters, and backslashes
+--   * non-@https:@ schemes (case-insensitive)
+--   * missing or empty authority / host (e.g. @https:///@)
+--   * embedded userinfo (@user:pass\@@)
+--   * non-ASCII characters or percent-encoded non-ASCII bytes in the host
+parseStrictHttpsUri :: Text -> Either String URI
+parseStrictHttpsUri raw
+  | T.null raw = Left "empty URL"
+  | T.any (\c -> c <= '\x20' || c == '\x7f' || c == '\\') raw =
+      Left ("URL contains whitespace, control character, or backslash: " <> T.unpack raw)
+  | otherwise =
+      case parseURI (T.unpack raw) of
+        Nothing ->
+          Left ("invalid RFC 3986 URI: " <> T.unpack raw)
+        Just u -> do
+          let scheme = T.toLower (T.pack (uriScheme u))
+          if scheme /= "https:"
+            then Left ("expected https:// URL, got: " <> T.unpack raw)
+            else case uriAuthority u of
+              Nothing ->
+                Left ("missing authority in HTTPS URL: " <> T.unpack raw)
+              Just auth
+                | not (null (uriUserInfo auth)) ->
+                    Left ("userinfo not allowed in HTTPS URL: " <> T.unpack raw)
+                | null (uriRegName auth) ->
+                    Left ("empty host in HTTPS URL: " <> T.unpack raw)
+                | not (all isAscii (uriRegName auth))
+                    || hasPercentNonAscii (T.pack (uriRegName auth)) ->
+                    Left ("non-ASCII host in HTTPS URL: " <> T.unpack raw)
+                | otherwise ->
+                    Right u
+
+-- | Validate a canonical site base URL: strict HTTPS URI with no query or
+-- fragment and a trailing slash on the path (e.g. @https://ox0.uk/@).
+validateCanonicalUrl :: Text -> Either String Text
+validateCanonicalUrl raw = do
+  u <- parseStrictHttpsUri raw
+  if not (null (uriQuery u))
+    then Left ("canonical_url must not contain a query string: " <> T.unpack raw)
+    else if not (null (uriFragment u))
+      then Left ("canonical_url must not contain a fragment: " <> T.unpack raw)
+      else if not ("/" `T.isSuffixOf` T.pack (uriPath u))
+        then Left ("canonical_url must end with '/': " <> T.unpack raw)
+        else Right raw
+
+-- | Lowercased host name of a validated URI (empty if authority is absent).
+uriHostLower :: URI -> Text
+uriHostLower u =
+  case uriAuthority u of
+    Nothing   -> T.empty
+    Just auth -> T.toLower (T.pack (uriRegName auth))
+
+-- | Path component of a URI as 'Text'.
+uriPathText :: URI -> Text
+uriPathText = T.pack . uriPath
+
+-- | Look up an exact query parameter value using @http-types@ 'parseSimpleQuery'.
+uriQueryParam :: Text -> URI -> Maybe Text
+uriQueryParam key u =
+  case uriQuery u of
+    ('?' : q) ->
+      let pairs = parseSimpleQuery (TE.encodeUtf8 (T.pack q))
+          keyBs = TE.encodeUtf8 key
+      in case lookup keyBs pairs of
+           Just valBs ->
+             case TE.decodeUtf8' valBs of
+               Right val | not (T.null val) -> Just val
+               _                            -> Nothing
+           Nothing -> Nothing
+    _ -> Nothing
+
+hasPercentNonAscii :: Text -> Bool
+hasPercentNonAscii = go . T.unpack
+  where
+    go [] = False
+    go ('%':a:b:rest)
+      | isHexDigit a && isHexDigit b =
+          digitToInt a >= 8 || go rest
+    go (_:rest) = go rest
