@@ -13,7 +13,7 @@ module Ox0.Site.Staging
   , writeAtomic
   ) where
 
-import Control.Exception (IOException, onException, try)
+import Control.Exception (IOException, bracketOnError, onException, try)
 import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -28,10 +28,12 @@ import System.Directory
   , doesPathExist
   , listDirectory
   , pathIsSymbolicLink
+  , removeFile
   , removePathForcibly
   , renameFile
   )
-import System.FilePath ((</>), dropTrailingPathSeparator)
+import System.FilePath ((</>), dropTrailingPathSeparator, takeDirectory, takeFileName)
+import System.IO (hClose, openBinaryTempFileWithDefaultPermissions)
 import System.Posix.Files (FileStatus, getSymbolicLinkStatus, isRegularFile, isSymbolicLink)
 
 publicFileNames :: [FilePath]
@@ -78,10 +80,17 @@ stagePublicArtifacts stageDir art = do
       pure (computeManifest art)
 
 writeAtomic :: FilePath -> ByteString -> IO ()
-writeAtomic target bytes = do
-  let tmp = target <> ".tmp"
-  BS.writeFile tmp bytes
-  renameFile tmp target
+writeAtomic target bytes =
+  bracketOnError
+    (openBinaryTempFileWithDefaultPermissions (takeDirectory target) (takeFileName target <> ".tmp"))
+    (\(tmp, handle) -> do
+      _ <- try (hClose handle) :: IO (Either IOException ())
+      _ <- try (removeFile tmp) :: IO (Either IOException ())
+      pure ())
+    (\(tmp, handle) -> do
+      BS.hPut handle bytes
+      hClose handle
+      renameFile tmp target)
 
 -- | Load strictly the 4 canonical regular (non-symlink) public files from a directory.
 -- Rejects missing files, unexpected extra files/subdirectories, and symbolic links.

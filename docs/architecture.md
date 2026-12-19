@@ -41,7 +41,7 @@ resolved Stackage LTS toolchain. Depends strictly on `base` and `containers`:
    dual-key uniqueness (`sourceKey`, `urlKey`).
 2. **`Ox0.Proof.Focus`**: Fixed-point aggregate Focus score cap, integer half-life
    decay, basis-point switch margin, and hysteresis challenge state machine
-   where illegal challenge states are unrepresentable. The legacy setting
+   where illegal challenge states are unrepresentable. The required policy setting
    daily_cap_mp caps the aggregate project score for the lookback before one
    decay based on last push age; it does not cap and decay each day independently.
 3. **`Ox0.Proof.Featured`**: Bounded adoption bands, minimum score threshold

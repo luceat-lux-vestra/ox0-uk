@@ -61,7 +61,7 @@ jobs:
             exit 0
           fi
           changed_files="$(git diff --no-renames --name-only "${BASE_SHA}...HEAD")"
-          if grep -Eq '^(curation/|config/|site/|templates/|\.github/workflows/(ci|pages)\.yml$|\.github/scripts/resolve-stackage-lts\.sh$)' \
+          if grep -Eq '^(curation/|config/|site/|templates/|\.github/workflows/(ci|pages)\.yml$|\.github/scripts/(resolve-stackage-lts|record-build-inputs)\.sh$)' \
             <<<"$changed_files"; then
             echo "run_haskell=true" >> "$GITHUB_OUTPUT"
           else

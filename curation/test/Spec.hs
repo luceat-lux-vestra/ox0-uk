@@ -2,7 +2,7 @@
 -- | Unit & contract verification test suite for ox0-curation (Layer 1 + Layer 2).
 module Main (main) where
 
-import Control.Exception (finally)
+import Control.Exception (IOException, finally, try)
 import Control.Monad (unless, when)
 import Data.Aeson (Value (..))
 import qualified Data.Aeson as Aeson
@@ -11,7 +11,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust, isNothing)
 import Data.Scientific (scientific)
 import qualified Data.Text as T
@@ -92,12 +92,12 @@ import Ox0.Proof.Retention
 import Ox0.Proof.Selection (SelectItem (..), beats, isDesc, selectTopDistinct, uniqueKeys)
 import Ox0.Site.Contract (PublicArtifactSet (..), validatePublicSite)
 import Ox0.Site.Render (formatWithCommas, renderPublicSite, renderSafeShell)
-import Ox0.Site.Staging (loadPublicArtifacts)
+import Ox0.Site.Staging (loadPublicArtifacts, writeAtomic)
 import Ox0.Text.Matcher
   ( ImpactSignalKey (..)
   , detectImpactSignals
   )
-import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink, doesDirectoryExist, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink, doesDirectoryExist, doesFileExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
 
@@ -798,6 +798,22 @@ main = do
   assert "runCurateAndStage rejects symlink-aliased state file path inside staging directory"
     (case eAliasState of Left _ -> True; Right _ -> False)
 
+  withTempDir "ox0-test-atomic-siblings" $ \tmpDir -> do
+    let committed = tmpDir </> "focus.json.tmp"
+        proposed = tmpDir </> "focus.json"
+        blocked = tmpDir </> "directory"
+    BS.writeFile committed "last verified state"
+    writeAtomic proposed "proposal"
+    actualCommitted <- BS.readFile committed
+    actualProposed <- BS.readFile proposed
+    assert "saving new state leaves an existing legitimately named sibling untouched"
+      (actualCommitted == "last verified state" && actualProposed == "proposal")
+    createDirectoryIfMissing False blocked
+    failed <- try (writeAtomic blocked "no publication") :: IO (Either IOException ())
+    afterFailure <- listDirectory tmpDir
+    assert "failed replacement removes only its temporary file"
+      (case failed of Left _ -> length afterFailure == 3; Right _ -> False)
+
   -- 29. Regression: Collectors handle forbidden description, empty EP, Marketplace ID dedup, XML-ID fallback warning, and incomplete listing live-link loss
   let nowIso = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" now)
       reposJson = TE.encodeUtf8 $ T.concat
@@ -956,6 +972,31 @@ main = do
   assert "malformed commit records and empty Marketplace payloads emit warnings and zero installs"
     (omTotalInstalls (csdOverview (ebSiteData bBadCommits)) == 0
       && any (\w -> "malformed commit" `T.isInfixOf` cwReason w) (ebWarnings bBadCommits))
+
+  let commitPayload = BL.toStrict . Aeson.encode . map (\ts ->
+        Aeson.object ["commit" Aeson..= Aeson.object ["author" Aeson..= Aeson.object ["date" Aeson..= ts]]])
+      mixedTimes = [now, addUTCTime (-86400) now, addUTCTime (-(86400 * 180)) now, addUTCTime 60 now]
+      withSyntheticCommits times = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | "/commits?" `T.isInfixOf` u && "&page=1" `T.isSuffixOf` u ->
+            pure (Right (HttpResponse 200 [] (commitPayload times)))
+          u | "/commits?" `T.isInfixOf` u ->
+            pure (Left "unexpected further page after guaranteed Focus saturation")
+          _ -> runHttpRequest mockCollectorTransport req
+      collectSynthetic times =
+        let env = RuntimeEnv (withSyntheticCommits times) (pure now) (const (pure ()))
+        in collectCuratedDataWithEnv pol env (addUTCTime 60 now) Nothing Nothing Nothing Nothing
+      focusEvidence bundle = map fcardHighlight (csdFocus (ebSiteData bundle))
+  (mixedCommits, _) <- collectSynthetic mixedTimes
+  assert "Focus excludes old and future commit timestamps from published counts"
+    (not (null (focusEvidence mixedCommits))
+      && all (T.isInfixOf "2 commits in the last") (focusEvidence mixedCommits))
+  let saturatedTimes = concatMap (\day -> replicate 10 (addUTCTime (negate (fromIntegral day) * 86400) now)) [0 .. 9 :: Int]
+  (saturatedCommits, _) <- collectSynthetic saturatedTimes
+  assert "completed-work base plus ten active days saturates Focus while count stays a lower bound"
+    (not (null (focusEvidence saturatedCommits))
+      && all (T.isInfixOf "100+ commits in the last") (focusEvidence saturatedCommits)
+      && not (any (T.isInfixOf "unexpected further page" . cwReason) (ebWarnings saturatedCommits)))
 
   let badCursorEpResp = TE.encodeUtf8 "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"pageInfo\":{\"hasNextPage\":true,\"endCursor\":null},\"nodes\":[{\"content\":{\"repository\":{\"name\":\"alpha-tool\",\"nameWithOwner\":\"luceat-lux-vestra/alpha-tool\",\"isPrivate\":false}},\"fieldValues\":{\"nodes\":[]}}]}}}}}"
       badCursorTransport = HttpTransport $ \req ->
@@ -1175,7 +1216,7 @@ main = do
   fakeClockRef <- newIORef now
   crateCallsRef <- newIORef (0 :: Int)
   sleepCallsRef <- newIORef (0 :: Int)
-  let advanceFake sec = modifyIORef' fakeClockRef (addUTCTime (realToFrac (sec :: Double)))
+  let advanceFake sec = atomicModifyIORef' fakeClockRef (\t -> (addUTCTime (realToFrac (sec :: Double)) t, ()))
       fiveRustReposJson = TE.encodeUtf8 $ T.concat
         [ "["
         , T.intercalate ","
@@ -1294,6 +1335,12 @@ main = do
       && (case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> "<area href=\"#missing\">" }) of Left _ -> True; Right _ -> False))
   assert "validatePublicSite rejects prefers-reduced-motion inside CSS string literal without @media"
     (case validatePublicSite pol (art { pasStylesCss = "body::before { content: \"prefers-reduced-motion\"; }" }) of Left _ -> True; Right _ -> False)
+  assert "styles.css requires the actual reduce value and exact feature name"
+    (all (\css -> case validatePublicSite pol (art { pasStylesCss = css }) of Left _ -> True; Right _ -> False)
+      [ "@media (prefers-reduced-motion: no-preference) { html { animation: none } }"
+      , "@media (prefers-reduced-motionx: reduce) { html { animation: none } }"
+      , "@media (prefers-reduced-motion) { html { animation: none } }"
+      ])
   let queryLangTransport = HttpTransport $ \req ->
         case hreqUrl req of
           u | "blog.ox0.uk" `T.isInfixOf` u ->

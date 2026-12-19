@@ -37,7 +37,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Data.Time (Day, UTCTime (..), addDays, addUTCTime, diffDays, diffUTCTime)
+import Data.Time (Day, UTCTime (..), addUTCTime, diffDays, diffUTCTime)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime, parseTimeM)
 import qualified Data.Vector as V
@@ -862,7 +862,7 @@ describeFocusEvidence fc proj ev mPkg repoMap now =
           Nothing -> "commit activity unavailable"
           Just n ->
             let countTxt =
-                  if peCommitsLowerBound ev || n >= 500
+                  if peCommitsLowerBound ev
                     then T.pack (show n) <> "+"
                     else T.pack (show n)
             in countTxt <> " commits in the last " <> T.pack (show (fcLookbackDays fc)) <> " days"
@@ -1156,9 +1156,8 @@ fetchProjectEvidence pol now ctx mToken projects = do
       notices = concat [ns | RepoEvResult _ _ _ ns <- results]
   pure (evMap, warns, notices)
   where
-    lookbackStartDay = addDays (negate (fcLookbackDays (polFocus pol))) (utctDay now)
-    sinceIso = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
-                 (addUTCTime (negate (fromIntegral (fcLookbackDays (polFocus pol)) * 86400)) now))
+    lookbackStart = addUTCTime (negate (fromIntegral (fcLookbackDays (polFocus pol)) * 86400)) now
+    sinceIso = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" lookbackStart)
     hdrs = ghHeaders mToken
 
     fetchOne p = do
@@ -1175,26 +1174,24 @@ fetchProjectEvidence pol now ctx mToken projects = do
           let ev = ProjectEvidence mCommitsN activeDaysN isLowerBound hasDoc mRel
           pure (RepoEvResult (dpId p) ev (w1 <> w2 <> w3) n1)
 
-    extractCommitDay val =
-      case lookupPath ["commit", "author", "date"] val >>= validIsoDay of
-        Just dayPair -> Just dayPair
-        Nothing      -> lookupPath ["commit", "committer", "date"] val >>= validIsoDay
+    extractCommitTime val =
+      case lookupPath ["commit", "author", "date"] val >>= validCommitTime of
+        Just ts -> Just ts
+        Nothing -> lookupPath ["commit", "committer", "date"] val >>= validCommitTime
 
-    validIsoDay (String d)
-      | T.compareLength d 10 /= LT =
-          let dayTxt = T.take 10 d
-          in case parseTimeM True defaultTimeLocale "%Y-%m-%d" (T.unpack dayTxt) :: Maybe Day of
-               Just parsedDay -> Just (parsedDay, dayTxt)
-               Nothing        -> Nothing
-    validIsoDay _ = Nothing
+    validCommitTime (String d) =
+      parseTimeM True defaultTimeLocale "%Y-%m-%dT%H:%M:%S%QZ" (T.unpack d) :: Maybe UTCTime
+    validCommitTime _ = Nothing
 
     fcCfg = polFocus pol
     minCompleted = fcMinimumCompleted fcCfg
+    baseWorkPoints = Map.findWithDefault 2000 EventMerged (fcWeightsMp fcCfg)
     maxUsefulDays =
       let w = fcActiveDayWeightMp fcCfg
+          unfilled = max 0 (fcDailyCapMp fcCfg - baseWorkPoints)
       in if w <= 0
            then 0
-           else (fcDailyCapMp fcCfg + w - 1) `div` w
+           else (unfilled + w - 1) `div` w
 
     fetchCommitActivity baseUrl = goPage (1 :: Int) False 0 Set.empty []
       where
@@ -1215,12 +1212,12 @@ fetchProjectEvidence pol now ctx mToken projects = do
                 Right resp | hresStatus resp == 200 ->
                   case decodeStrictJson (2 * 1024 * 1024) (hresBody resp) :: Either String [Value] of
                     Right arr ->
-                      let validPairs   = mapMaybe extractCommitDay arr
-                          malformed    = length validPairs /= length arr
-                          inWindowDays = [txt | (d, txt) <- validPairs, d >= lookbackStartDay]
-                          nextCount    = countAcc + toInteger (length validPairs)
-                          nextDays     = Set.union daysAcc (Set.fromList inWindowDays)
-                          nextHasAny   = hasAny || not (null validPairs)
+                      let validTimes   = mapMaybe extractCommitTime arr
+                          malformed    = length validTimes /= length arr
+                          inWindow     = filter (\ts -> ts >= lookbackStart && ts <= now) validTimes
+                          nextCount    = countAcc + toInteger (length inWindow)
+                          nextDays     = Set.union daysAcc (Set.fromList (map utctDay inWindow))
+                          nextHasAny   = hasAny || not (null validTimes)
                           nextWarns    =
                             if malformed
                               then CollectionWarning url "malformed commit record(s) missing valid commit date" : warnsAcc

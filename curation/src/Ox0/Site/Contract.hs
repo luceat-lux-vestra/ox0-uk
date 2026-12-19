@@ -119,10 +119,11 @@ validateCssStrict raw = do
   when ("url(" `T.isInfixOf` decoded || "url(" `T.isInfixOf` compact) $
     Left (ContractError "CSS url(...) is forbidden in static styles.css")
   unless (hasReducedMotionMediaQuery unquotedDecoded) $
-    Left (ContractError "styles.css must declare a prefers-reduced-motion media query")
+    Left (ContractError "styles.css must declare @media (prefers-reduced-motion: reduce)")
 
--- | Check for a real @\@media ... prefers-reduced-motion ... {@ block outside
--- CSS comments and quoted strings.
+-- | Require the site's dedicated reduced-motion media rule outside comments
+-- and strings. The public stylesheet uses a single positive feature test,
+-- not a compound query whose qualifiers could disable it on some devices.
 hasReducedMotionMediaQuery :: Text -> Bool
 hasReducedMotionMediaQuery = go
   where
@@ -130,10 +131,19 @@ hasReducedMotionMediaQuery = go
       let (_, rest) = T.breakOn "@media" t
           afterAt = T.drop 6 rest
           (prelude, afterBrace) = T.breakOn "{" afterAt
-          cleanPrelude = T.filter (\c -> c > '\x20' && c /= '\x7f') prelude
-          matches = not (";" `T.isInfixOf` prelude)
-                    && "(prefers-reduced-motion" `T.isInfixOf` cleanPrelude
-      in not (T.null rest) && not (T.null afterBrace) && (matches || go afterAt)
+      in not (T.null rest) && not (T.null afterBrace)
+         && (matchesReducedMotion (stripCssSpace prelude) || go afterAt)
+
+    stripCssSpace = T.dropAround (\c -> c `elem` [' ', '\t', '\r', '\n', '\f'])
+
+    matchesReducedMotion prelude =
+      case T.stripPrefix "(" prelude >>= T.stripSuffix ")" of
+        Just feature ->
+          let (name, value) = T.breakOn ":" feature
+          in stripCssSpace name == "prefers-reduced-motion"
+             && not (T.null value)
+             && stripCssSpace (T.drop 1 value) == "reduce"
+        Nothing -> False
 
 -- | Linear-time O(n) CSS comment stripper that preserves quoted strings
 -- (@"..."@ and @'...'@ with backslash escapes) so literal @/*@ inside a string
