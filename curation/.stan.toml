@@ -1,0 +1,32 @@
+# Stan static analysis configuration for ox0-curation.
+#
+# All partial-function (STAN-0001..0018), ByteString.Char8 UTF-8 safety
+# (STAN-0203), O(n^2) nub (STAN-0209), Text.length (STAN-0208), and big-tuple
+# (STAN-0302) checks remain strictly enabled.
+#
+# Only noisy base-list / stylistic checks that conflict with bounded finite
+# lists or explicit pattern matches are excluded below.
+
+# Finite-list 'reverse' on bounded curation lists / SHA-256 chunks
+[[check]]
+type = "Exclude"
+id = "STAN-0101"
+scope = "all"
+
+# Finite-list 'length' on bounded curation lists and test assertions
+[[check]]
+type = "Exclude"
+id = "STAN-0103"
+scope = "all"
+
+# Bounded small-list 'sum' in proof/scoring logic
+[[check]]
+type = "Exclude"
+id = "STAN-0105"
+scope = "all"
+
+# Intentional wildcard '_' branches in exhaustive parsers/validators
+[[check]]
+type = "Exclude"
+id = "STAN-0213"
+scope = "all"

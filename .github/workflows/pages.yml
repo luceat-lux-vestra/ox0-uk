@@ -1,0 +1,356 @@
+name: Proof, Curate & Deploy Pages
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '27 */6 * * *'
+  repository_dispatch:
+    types:
+      - blog-publication
+      - knowledge-publication
+      - research-publication
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ox0-pages-main
+  cancel-in-progress: false
+
+jobs:
+  prove-and-test:
+    name: LiquidHaskell Proofs, Build & Contract Tests
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      binary_artifact: ${{ steps.bind.outputs.binary_artifact }}
+      producer_revision: ${{ steps.bind.outputs.producer_revision }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve latest Stackage LTS with LiquidHaskell
+        id: lts
+        run: bash .github/scripts/resolve-stackage-lts.sh
+
+      - name: Restore GHCup toolchain cache
+        id: ghcup-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ghcup/ghc
+          key: ghcup-v2-${{ runner.os }}-${{ steps.lts.outputs.ghc_version }}
+
+      - name: Set up GHC (${{ steps.lts.outputs.snapshot }}) and Cabal
+        uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
+        with:
+          ghc-version: ${{ steps.lts.outputs.ghc_version }}
+          cabal-version: latest
+          cabal-update: false
+
+      - name: Save GHCup toolchain cache
+        if: steps.ghcup-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ghcup/ghc
+          key: ghcup-v2-${{ runner.os }}-${{ steps.lts.outputs.ghc_version }}
+
+      - name: Install Z3 SMT solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y z3
+          z3 --version
+
+      - name: Restore Cabal store and Hackage index cache
+        id: cabal-store-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cabal/store
+            ~/.cabal/packages
+          key: cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}
+          restore-keys: |
+            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-
+            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-
+            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_major }}-
+            cabal-store-v3-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-
+            cabal-store-v4-${{ runner.os }}-
+
+      - name: Cache local Cabal build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: curation/dist-newstyle
+          key: cabal-dist-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project', 'curation/cabal.project.freeze', 'curation/src-proof/**', 'curation/src/**') }}
+          restore-keys: |
+            cabal-dist-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-
+            cabal-dist-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-
+
+      - name: Prepare package index for fresh proof builds
+        working-directory: curation
+        env:
+          CABAL_STORE_CACHE_HIT: ${{ steps.cabal-store-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [[ "$CABAL_STORE_CACHE_HIT" != "true" || ! -f "$HOME/.cabal/packages/hackage.haskell.org/01-index.tar" ]]; then
+            cabal update
+          fi
+
+      - name: Verify LiquidHaskell baseline and reject broken proof
+        run: bash curation/test/negative-proof.sh
+
+      - name: Build, test, and validate policy & static site contract
+        id: bind
+        env:
+          STK_SNAPSHOT: ${{ steps.lts.outputs.snapshot }}
+          STK_FALLBACK: ${{ steps.lts.outputs.used_fallback }}
+        run: |
+          set -euo pipefail
+          ( cd curation
+            cabal build all --ghc-options="-Werror" -j
+            cabal test all --ghc-options="-Werror" --test-show-details=direct
+          )
+          exe="$(cd curation && cabal list-bin exe:ox0-curation)"
+          "$exe" check-policy config/curation.json
+          "$exe" validate-site config/curation.json site
+          mkdir -p "$RUNNER_TEMP/ox0-binary"
+          cp "$exe" "$RUNNER_TEMP/ox0-binary/ox0-curation"
+          cp curation/cabal.project.freeze "$RUNNER_TEMP/ox0-binary/cabal.project.freeze"
+          bash .github/scripts/record-build-inputs.sh | tee "$RUNNER_TEMP/ox0-binary/build-inputs.txt" >> "$GITHUB_STEP_SUMMARY"
+          rev="${GITHUB_SHA}:${GITHUB_RUN_ATTEMPT}"
+          art="ox0-binary-${GITHUB_RUN_ATTEMPT}"
+          ( cd "$RUNNER_TEMP/ox0-binary"
+            printf '%s\n' "$rev" > revision
+            sha256sum ox0-curation revision cabal.project.freeze build-inputs.txt > SHA256SUMS
+          )
+          printf 'binary_artifact=%s\n' "$art" >> "$GITHUB_OUTPUT"
+          printf 'producer_revision=%s\n' "$rev" >> "$GITHUB_OUTPUT"
+
+      - name: Save Cabal store and Hackage index cache
+        if: always() && steps.lts.outputs.snapshot != '' && steps.lts.outputs.ghc_version != '' && steps.cabal-store-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cabal/store
+            ~/.cabal/packages
+          key: cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}
+
+      - name: Upload producer-bound binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.bind.outputs.binary_artifact }}
+          path: ${{ runner.temp }}/ox0-binary
+          if-no-files-found: error
+          retention-days: 1
+
+  curate-and-stage:
+    name: Curate Public Evidence & Stage 4 Files
+    needs: prove-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      should_deploy: ${{ steps.curate.outputs.should_deploy }}
+      staged_artifact: ${{ steps.curate.outputs.staged_artifact }}
+      pages_artifact: ${{ steps.curate.outputs.pages_artifact }}
+      proposed_state_artifact: ${{ steps.curate.outputs.proposed_state_artifact }}
+      has_proposed_state: ${{ steps.curate.outputs.has_proposed_state }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download verified binary (producer attempt identity)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.prove-and-test.outputs.binary_artifact }}
+          path: ${{ runner.temp }}/ox0-binary
+
+      - name: Verify SHA-256 and producer revision binding
+        env:
+          EXPECTED_REV: ${{ needs.prove-and-test.outputs.producer_revision }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ox0-binary"
+          sha256sum -c SHA256SUMS
+          actual="$(cat revision)"
+          test "$actual" = "$EXPECTED_REV"
+          chmod +x ox0-curation
+
+      - name: Restore last committed Focus hysteresis state
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ox0-state
+          key: ox0-focus-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ox0-focus-state-
+
+      - name: Curate, enforce retention decision, and stage 4-file Pages artifact
+        id: curate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EP_READ_TOKEN: ${{ secrets.EP_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          exe="$RUNNER_TEMP/ox0-binary/ox0-curation"
+          stage="$RUNNER_TEMP/ox0-public"
+          if [[ -z "${EP_READ_TOKEN//[[:space:]]/}" ]]; then
+            echo "::error::EP_READ_TOKEN is required for production curation."
+            exit 1
+          fi
+          state_file="$RUNNER_TEMP/ox0-state/focus-state.json"
+          proposed_file="$RUNNER_TEMP/ox0-proposed/focus-state.json"
+          receipt="$("$exe" curate config/curation.json templates/index.html site/styles.css "$stage" --state "$state_file" --proposed-state "$proposed_file")"
+          printf '%s\n' "$receipt"
+          "$exe" validate-site config/curation.json "$stage"
+          should_deploy="$(printf '%s\n' "$receipt" | jq -r '.deploy')"
+          mode="$(printf '%s\n' "$receipt" | jq -r '.mode')"
+          state_committed="$(printf '%s\n' "$receipt" | jq -r '.state_committed')"
+          has_proposed="false"
+          if [[ -f "$proposed_file" ]]; then
+            has_proposed="true"
+          fi
+          if [[ "$mode:$should_deploy:$state_committed:$has_proposed" == "fresh:true:false:true" ||
+                "$mode:$should_deploy:$state_committed:$has_proposed" == "fresh:false:true:false" ]]; then
+            :
+          elif [[ "$mode" == "fresh" || "$state_committed" != "false" || "$has_proposed" != "false" ]]; then
+            echo "::error::Curation receipt and proposed Focus state disagree."
+            exit 1
+          fi
+          printf 'Curation decision: mode=%s deploy=%s state_committed=%s has_proposed=%s\n' "$mode" "$should_deploy" "$state_committed" "$has_proposed"
+          {
+            printf 'should_deploy=%s\n' "$should_deploy"
+            printf 'state_committed=%s\n' "$state_committed"
+            printf 'has_proposed_state=%s\n' "$has_proposed"
+            printf 'staged_artifact=ox0-staged-%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'pages_artifact=ox0-pages-%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'proposed_state_artifact=ox0-proposed-state-%s\n' "$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Save committed Focus state on exact-match no-op fresh run
+        if: steps.curate.outputs.state_committed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ox0-state
+          key: ox0-focus-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload GitHub Pages artifact
+        if: steps.curate.outputs.should_deploy == 'true'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          name: ${{ steps.curate.outputs.pages_artifact }}
+          path: ${{ runner.temp }}/ox0-public
+
+      - name: Upload staged reference for post-deploy verification
+        if: steps.curate.outputs.should_deploy == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.curate.outputs.staged_artifact }}
+          path: ${{ runner.temp }}/ox0-public
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload proposed Focus state for post-verification commit
+        if: steps.curate.outputs.should_deploy == 'true' && steps.curate.outputs.has_proposed_state == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.curate.outputs.proposed_state_artifact }}
+          path: ${{ runner.temp }}/ox0-proposed
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: Deploy to GitHub Pages & Verify Live
+    if: needs.curate-and-stage.outputs.should_deploy == 'true'
+    needs: [prove-and-test, curate-and-stage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout policy for live verification
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify GitHub Pages serves the policy's canonical domain
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          canonical="$(jq -er '.site.canonical_url' config/curation.json)"
+          host="${canonical#*://}"
+          host="${host%/}"
+          if ! actual="$(gh api "repos/$GH_REPO/pages" --jq '.cname // ""')"; then
+            echo "::error::Could not verify the GitHub Pages custom domain through the repository Pages API."
+            exit 1
+          fi
+          if [[ "${actual,,}" != "${host,,}" ]]; then
+            echo "::error::Set the GitHub Pages custom domain to the canonical domain from config/curation.json before publishing."
+            exit 1
+          fi
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ needs.curate-and-stage.outputs.pages_artifact }}
+
+      - name: Download verified binary (producer attempt identity)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.prove-and-test.outputs.binary_artifact }}
+          path: ${{ runner.temp }}/verify/binary
+
+      - name: Download staged reference (producer attempt identity)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.curate-and-stage.outputs.staged_artifact }}
+          path: ${{ runner.temp }}/verify/staged
+
+      - name: Download proposed Focus state (if fresh run)
+        if: needs.curate-and-stage.outputs.has_proposed_state == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.curate-and-stage.outputs.proposed_state_artifact }}
+          path: ${{ runner.temp }}/verify/proposed
+
+      - name: Verify live 4-file public contract and promote Focus state
+        env:
+          EXPECTED_REV: ${{ needs.prove-and-test.outputs.producer_revision }}
+          HAS_PROPOSED_STATE: ${{ needs.curate-and-stage.outputs.has_proposed_state }}
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/verify/binary"
+          staged_dir="$RUNNER_TEMP/verify/staged"
+          ( cd "$bin_dir"
+            sha256sum -c SHA256SUMS
+            test "$(cat revision)" = "$EXPECTED_REV"
+          )
+          chmod +x "$bin_dir/ox0-curation"
+          if [[ "$HAS_PROPOSED_STATE" == "true" ]]; then
+            "$bin_dir/ox0-curation" verify-live config/curation.json "$staged_dir" \
+              --proposed-state "$RUNNER_TEMP/verify/proposed/focus-state.json" \
+              --commit-state "$RUNNER_TEMP/ox0-state/focus-state.json"
+          else
+            "$bin_dir/ox0-curation" verify-live config/curation.json "$staged_dir"
+          fi
+
+      - name: Save committed Focus state after live read-back confirmation
+        if: needs.curate-and-stage.outputs.has_proposed_state == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ox0-state
+          key: ox0-focus-state-${{ github.run_id }}-${{ github.run_attempt }}

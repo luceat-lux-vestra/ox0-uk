@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Workflow security verification (EG #52 + EG #59):
+#   1. Ensures pinned actionlint v1.7.12 (SHA-256 verified) is available.
+#   2. Lints all .github/workflows/*.yml files.
+#   3. Executes a negative-control fixture to prove actionlint rejects invalid workflows.
+#   4. Enforces immutable external Actions SHAs against the release tags recorded beside them.
+set -euo pipefail
+
+ACTIONLINT_VERSION="1.7.12"
+ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+ACTIONLINT_TARBALL="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+ACTIONLINT_URL="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${ACTIONLINT_TARBALL}"
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd -P)"
+WORKFLOW_DIR="$REPO_ROOT/.github/workflows"
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+if [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "x86_64" ]]; then
+  echo "Downloading pinned actionlint v${ACTIONLINT_VERSION}..."
+  curl -fsSL --retry 3 --retry-delay 2 --max-time 60 "$ACTIONLINT_URL" -o "$TMP_DIR/$ACTIONLINT_TARBALL"
+  printf '%s  %s\n' "$ACTIONLINT_SHA256" "$TMP_DIR/$ACTIONLINT_TARBALL" | sha256sum -c -
+  tar -xzf "$TMP_DIR/$ACTIONLINT_TARBALL" -C "$TMP_DIR" actionlint
+  ACTIONLINT_BIN="$TMP_DIR/actionlint"
+  chmod +x "$ACTIONLINT_BIN"
+elif command -v actionlint >/dev/null 2>&1; then
+  ACTIONLINT_BIN="$(command -v actionlint)"
+  INSTALLED_VER="$("$ACTIONLINT_BIN" -version | head -n 1 | tr -d '[:space:]')"
+  if [[ "$INSTALLED_VER" != "$ACTIONLINT_VERSION" ]]; then
+    echo "FAIL: Preinstalled actionlint version ($INSTALLED_VER) does not match pinned v${ACTIONLINT_VERSION}" >&2
+    exit 1
+  fi
+else
+  echo "FAIL: actionlint v${ACTIONLINT_VERSION} is required when not running on Linux x86_64." >&2
+  exit 1
+fi
+
+echo "Using actionlint: $("$ACTIONLINT_BIN" -version | head -n 1)"
+
+echo "Step 1/3: Linting .github/workflows/*.yml..."
+shopt -s nullglob
+WORKFLOWS=("$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml)
+if [[ "${#WORKFLOWS[@]}" -eq 0 ]]; then
+  echo "ERROR: No workflow files found in $WORKFLOW_DIR" >&2
+  exit 1
+fi
+"$ACTIONLINT_BIN" "${WORKFLOWS[@]}"
+echo "PASS: All workflows passed actionlint."
+
+echo "Step 2/3: Running actionlint negative-control fixture..."
+NEG_WF="$TMP_DIR/negative-control.yml"
+cat > "$NEG_WF" <<'EOF'
+name: Negative Control
+on: push
+jobs:
+  broken:
+    runs-on: ubuntu-nonexistent-runner
+    steps:
+      - run: echo "should fail runner-label check"
+EOF
+
+NEG_STATUS=0
+NEG_OUT="$("$ACTIONLINT_BIN" "$NEG_WF" 2>&1)" || NEG_STATUS=$?
+
+if [[ "$NEG_STATUS" -eq 0 ]]; then
+  echo "FAIL: actionlint accepted the broken negative-control workflow!" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$NEG_OUT" | grep -qi 'runner-label'; then
+  echo "FAIL: actionlint failed for an unexpected reason on negative-control fixture:" >&2
+  printf '%s\n' "$NEG_OUT" >&2
+  exit 1
+fi
+echo "PASS: Negative control rejected as expected (runner-label)."
+
+echo "Step 3/3: Verifying external Action pins against their upstream release tags..."
+PIN_FIXTURE="$TMP_DIR/pin-parser-control.yml"
+cat > "$PIN_FIXTURE" <<'EOF'
+name: Release tag parser control
+on: push
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    steps:
+      - "uses": example/action@0123456789abcdef0123456789abcdef01234567 # v1.2.3
+      - run: echo "uses here is only step script text"
+EOF
+parsed="$(ruby "$SCRIPT_DIR/read-action-pins.rb" "$PIN_FIXTURE")"
+[[ "$parsed" == "$(printf '%s\t7\texample/action\tv1.2.3\t0123456789abcdef0123456789abcdef01234567' "$PIN_FIXTURE")" ]]
+sed 's/ # v1.2.3$//' "$PIN_FIXTURE" > "$PIN_FIXTURE.missing"
+if ruby "$SCRIPT_DIR/read-action-pins.rb" "$PIN_FIXTURE.missing" > "$PIN_FIXTURE.log" 2>&1; then
+  echo "FAIL: a quoted external pin without a release annotation was accepted" >&2
+  exit 1
+fi
+grep -Fq 'missing exact release tag annotation' "$PIN_FIXTURE.log"
+
+PINS_FILE="$TMP_DIR/action-pins.tsv"
+ruby "$SCRIPT_DIR/read-action-pins.rb" "${WORKFLOWS[@]}" > "$PINS_FILE"
+python3 - "$PINS_FILE" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
+import re, subprocess, sys, time
+
+with open(sys.argv[1], "r", encoding="utf-8") as pins_file:
+    pins = [tuple(line.rstrip("\n").split("\t")) for line in pins_file]
+
+def resolve_tag(pair):
+    repo, tag = pair
+    ref = f"refs/tags/{tag}"
+    peeled = ref + "^{}"
+    for attempt in range(3):
+        try:
+            got = subprocess.run(
+                ["git", "-c", "credential.helper=", "ls-remote", "--exit-code",
+                 f"https://github.com/{repo}.git", ref, peeled],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            if got.returncode == 2:
+                return pair, (None, "upstream tag not found")
+            if got.returncode == 0:
+                values = {}
+                for line in got.stdout.splitlines():
+                    fields = line.split()
+                    if len(fields) == 2 and fields[1] in {ref, peeled} and re.fullmatch(r"[0-9a-f]{40}", fields[0]):
+                        values[fields[1]] = fields[0]
+                return pair, (values.get(peeled, values.get(ref)), "no valid upstream tag response")
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        if attempt < 2:
+            time.sleep(attempt + 1)
+    return pair, (None, "upstream git lookup failed after three attempts")
+
+with ThreadPoolExecutor(max_workers=4) as pool:
+    resolved = dict(pool.map(resolve_tag, sorted({(repo, tag) for _, _, repo, tag, _ in pins})))
+
+failed = False
+for wf, lineno, repo, tag, sha in pins:
+    actual, reason = resolved[(repo, tag)]
+    if sha.lower() != actual:
+        print(f"FAIL: {wf}:{lineno}: {repo}@{tag} pinned {sha}; {f'upstream is {actual}' if actual else reason}", file=sys.stderr)
+        failed = True
+if failed:
+    sys.exit(1)
+print(f"PASS: {len(pins)} external pins match {len(resolved)} upstream releases.")
+PY

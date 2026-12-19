@@ -1,0 +1,125 @@
+# ox0.uk — Public Engineering Surface & PwTP Architecture
+
+## 1. Public Engineering Surface (`EG #25`)
+
+`ox0.uk` is a **Personal Engineering Home** — not a raw link dump and not a
+duplicate CMS. It curates and connects four dedicated engineering surfaces
+while leaving data ownership in each source system:
+
+| Surface | Canonical URL | Ownership & Role |
+| :--- | :--- | :--- |
+| **Personal Home** | `https://ox0.uk/` | Curated overview, active focus, featured projects, selected publications, upstream impact, and author profile (`ox0-uk`). |
+| **Projects** | `https://github.com/luceat-lux-vestra` | Source repositories, releases, and package adoption (`crates.io`, JetBrains Marketplace). Enrolled via Engineering Portfolio Project #2. |
+| **Knowledge** | `https://ek.ox0.uk/` | Structured engineering notes (`engineering-knowledge`, Quartz). |
+| **Research** | `https://r2a.ox0.uk/` | Selectively published public research notes (Quartz); `ox0-uk` consumes only the public `r2a.ox0.uk` feed. |
+| **Writing** | `https://blog.ox0.uk/` | Long-form articles (`ox0-blog` / Ghost). |
+
+### Security & Privacy Boundaries
+
+- Strictly **4 static public files**: `index.html`, `styles.css`, `robots.txt`,
+  `sitemap.xml`.
+- **Zero runtime JavaScript**: `<script>`, `<iframe>`, `<object>`, `<embed>`,
+  and inline `on*` handlers are rejected fail-closed.
+- **Zero private or internal exposure**: Private repositories are dropped in
+  memory during discovery and never logged, persisted, or rendered. Internal
+  homeserver/operations hosts
+  (`forbidden_hosts`) are rejected across raw text, percent-encoding, HTML
+  entities, and tag-split text.
+- **IndieWeb & Structured Data without `<script>`**: Author identity uses pure
+  HTML Microformats2 (`h-card`), `rel="me"`, and Schema.org Microdata
+  (`itemscope`/`itemtype="https://schema.org/Person"`).
+
+## 2. Three-Layer Pure Haskell + LiquidHaskell (PwTP) Design
+
+### Layer 1 — LiquidHaskell Proof Core (`curation/src-proof/Ox0/Proof/`)
+
+Compiled with `-fplugin=LiquidHaskell --reflection --ple` against Z3 SMT on the
+resolved Stackage LTS toolchain. Depends strictly on `base` and `containers`:
+
+1. **`Ox0.Proof.Selection`**: Bounded Top-N distinct selection proving
+   cardinality (`len v <= n`), subset soundness, strict descending order, and
+   dual-key uniqueness (`sourceKey`, `urlKey`).
+2. **`Ox0.Proof.Focus`**: Fixed-point aggregate Focus score cap, integer half-life
+   decay, basis-point switch margin, and hysteresis challenge state machine
+   where illegal challenge states are unrepresentable. The legacy setting
+   daily_cap_mp caps the aggregate project score for the lookback before one
+   decay based on last push age; it does not cap and decay each day independently.
+3. **`Ox0.Proof.Featured`**: Bounded adoption bands, minimum score threshold
+   soundness, eligibility gating, slot bounds, and strict descending sort order.
+4. **`Ox0.Proof.Impact`**: Bounded outcomes and reports with proved repository
+   and URL disjointness (`outcomes ∩ reports = ∅`) and `not_planned` exclusion.
+5. **`Ox0.Proof.Retention`**: Pure fail-closed retention and publication
+   decision core proving visibility-failure override, expiration guard, and
+   TOCTOU revalidation safety.
+
+### Layer 2 — Haskell Curation Shell (`curation/src/Ox0/`)
+
+No direct project FFI bindings or native regex/XML parser dependencies.
+Transitive dependencies can use bundled native code.
+
+- `Ox0.Crypto.Sha256`: FIPS 180-4 SHA-256 backed by the established `crypton` and
+  `memory` packages; crypton builds bundled native code.
+- `Ox0.Codec.StrictJson`: Closed-key strict JSON parser (`config/curation.json`)
+  with duplicate-key, nesting-depth, and raw-exponent overflow rejection plus
+  exact arbitrary-precision integer bounds.
+- `Ox0.Codec.StrictXml`: Zero-DTD / zero-ENTITY bounded XML, RSS, Atom, and
+  Sitemap parser backed by `xml-conduit`.
+- `Ox0.Net.Http`: Bounded HTTPS-only `http-client-tls` client supporting GET
+  and JSON POST (GraphQL), `redirectCount = 0`, end-to-end async-safe timeouts,
+  chunked byte cap, and case-insensitive header deduplication.
+- `Ox0.Evidence.Collectors`:
+  - **Dynamic EP #2 Discovery**: Queries GitHub Project #2 via GraphQL when
+    `EP_READ_TOKEN` (Classic PAT, `read:project` + public read) is configured,
+    dropping private repos immediately in memory. Falls back cleanly to public
+    `/users/{owner}/repos?type=owner` pagination ONLY when `EP_READ_TOKEN` is
+    unset (PR runs or local development), excluding archived, forked, backup
+    (`*-bak`), and meta repositories.
+  - **Automatic Package Adoption Discovery**: Queries `crates.io` (respecting
+    the 1 req/s crawler policy under the shared collection deadline) for public
+    Rust repositories and JetBrains Marketplace (`plugins.jetbrains.com`) from
+    repository metadata (`homepage` numeric ID or `xmlId`).
+  - **Shared End-to-End Budget & Bounded Parallelism**: Uses `async` + `QSem`
+    for bounded concurrent GitHub/feed reads under a single shared collection
+    deadline that reserves time for live revalidation and staging; budget
+    exhaustion returns typed `CollectionBudgetExhausted` evidence and never
+    publishes `ModeFresh`.
+  - **Transient Outage Isolation & Direct Visibility Confirmation**: Network
+    errors, HTTP 5xx, and 429 rate limits mark `sourcesDegraded = True` while
+    keeping `visFailure = False`, so `decideRetention` protects a healthy live
+    `ox0.uk` deployment instead of overwriting it. Verified visibility loss is
+    raised either when an authoritative HTTP 200 owner listing proves a
+    previously active Focus repository disappeared/turned private, OR when
+    direct confirmation (`GET /repos/{owner}/{repo}`) for a repository linked by
+    live HTML but absent from discovery returns HTTP 404 or HTTP 200 with
+    `private = true`. Confirmation cap/budget exhaustion marks visibility
+    uncertain (blocking retention without asserting a repository turned
+    private). Confirmed visibility loss short-circuits enrichment and routes to
+    a dedicated static SafeShell with approved links only.
+  - **Defensive Feed & Impact Filtering**: Applies a minimal consumer defense
+    on downstream RSS feeds — dropping strictly exact root (`/`), `/tags/`
+    listing paths, and empty titles without over-filtering other folder hubs
+    (such as `/concepts/`). Upstream Quartz repositories own frontmatter
+    `title`/`date` and `CreatedModifiedDate` metadata; `Ox0.Proof.Selection`
+    enforces per-source `sourceKey` distinctness so each configured publication
+    source retains its own slot while ordering uniformly by feed timestamp.
+    Deduplicates bilingual `blog.ox0.uk` pairs favoring English, and requires
+    merged PRs or completed high-signal fixes for `KindOutcome`.
+- `Ox0.Site.Render` & `Ox0.Site.Contract` & `Ox0.Site.Staging`: Single-pass
+  slot substitution (`{{OVERVIEW_METRICS}}`, `{{FOCUS_ITEMS}}`,
+  `{{FEATURED_ITEMS}}`, `{{PUBLICATION_ITEMS}}`, `{{IMPACT_ITEMS}}`), dedicated
+  policy-only SafeShell rendering (`renderSafeShell`), strict 4-file contract
+  validation, and SHA-256 staging manifest.
+
+### Layer 3 — Ephemeral State & Bootstrap Semantics
+
+- **Two-Phase Focus Hysteresis State (`--state` / `--proposed-state`)**: Stored
+  in GitHub Actions cache (`actions/cache/restore` + `actions/cache/save`).
+  Fresh runs write candidate state to `--proposed-state` without mutating the
+  last committed `--state`, promoting the proposal only after all four live
+  files pass exact byte read-back in `verify-live` (or immediately when a fresh
+  run is already an exact live match no-op). Failed uploads, deployments, or
+  live read-backs leave the last committed state intact.
+- **Cold Bootstrap**: When `https://ox0.uk/` has no prior healthy deployment
+  (e.g. HTTP 404 on initial launch), retention evaluates `False` and a clean
+  fresh run deploys directly (or deploys the dedicated SafeShell if upstream
+  evidence is unavailable).
