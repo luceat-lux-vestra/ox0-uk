@@ -1139,7 +1139,7 @@ main = do
             case eNoop of
               Left err -> putStrLn ("FAIL: Task 2 exact-match no-op: " <> err) >> exitFailure
               Right recN ->
-                assert ("exact-match fresh no-op skips deploy and commits state directly: " <> show (rcMode recN, rcDeploy recN, rcExactMatch recN, rcWarnings recN))
+                assert ("exact-match fresh no-op skips deploy and commits state directly: " <> show ((rcMode recN, rcDeploy recN, rcExactMatch recN), rcWarnings recN))
                   (rcMode recN == "fresh" && not (rcDeploy recN) && rcExactMatch recN && rcStateCommitted recN)
 
   -- 36. Regression (Task 3): Fake-clock end-to-end collection budget across slow multi-repo collection
@@ -1182,6 +1182,28 @@ main = do
   sCalls <- readIORef sleepCallsRef
   assert "fake-clock shared budget halts slow multi-repo collection with CollectionBudgetExhausted"
     (ebCollectionStatus bBudget == CollectionBudgetExhausted && cCalls < 5 && sCalls < 4)
+
+  -- With one live repository missing from discovery, exhaust the budget
+  -- inside that final confirmation (there is no next iteration to detect it).
+  writeIORef fakeClockRef now
+  confirmationTimeoutRef <- newIORef Nothing
+  let finalConfirmationTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "[]"))
+          u | u == httpsP <> "api.github.com/repos/luceat-lux-vestra/vanished-repo" -> do
+            let timeoutUs = hreqTimeoutMicro req
+            writeIORef confirmationTimeoutRef (Just timeoutUs)
+            advanceFake (fromIntegral timeoutUs / 1000000.0)
+            pure (Left "simulated visibility request timeout")
+          _ -> pure (Left "unneeded request after confirmation exhausted the budget")
+      finalConfirmationEnv = fakeEnv { reTransport = finalConfirmationTransport }
+  (bFinalConfirmation, _) <- collectCuratedDataWithEnv pol finalConfirmationEnv tightDeadline Nothing Nothing Nothing (Just liveHtmlWithVanished)
+  confirmationTimeout <- readIORef confirmationTimeoutRef
+  assert "final live visibility timeout at the shared deadline is uncertain, not a confirmed loss"
+    (confirmationTimeout == Just 6000000
+      && ebCollectionStatus bFinalConfirmation == CollectionBudgetExhausted
+      && ebVisibilityUncertain bFinalConfirmation
+      && not (ebVisibilityFailure bFinalConfirmation))
 
   writeIORef fakeClockRef now
   enrichCalledRef <- newIORef False
@@ -1230,7 +1252,7 @@ main = do
       && (case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> "<noframes>x</noframes>" }) of Left _ -> True; Right _ -> False)
       && (case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> "<title><script>alert(1)</script></title>" }) of Left _ -> True; Right _ -> False))
   assert "validatePublicSite rejects multi-token rel='next stylesheet' and broken <area href='#missing'>"
-    ((case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<link rel=\"next stylesheet\" href=\"https://example.com/extra.css\">") }) of Left _ -> True; Right _ -> False)
+    ((case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<link rel=\"next stylesheet\" href=\"https://example.com/extra.css\">" }) of Left _ -> True; Right _ -> False)
       && (case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> "<area href=\"#missing\">" }) of Left _ -> True; Right _ -> False))
   assert "validatePublicSite rejects prefers-reduced-motion inside CSS string literal without @media"
     (case validatePublicSite pol (art { pasStylesCss = "body::before { content: \"prefers-reduced-motion\"; }" }) of Left _ -> True; Right _ -> False)

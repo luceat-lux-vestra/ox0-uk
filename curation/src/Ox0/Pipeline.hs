@@ -8,11 +8,11 @@ module Ox0.Pipeline
   , runValidateSiteDir
   , runCurateAndStage
   , runCurateAndStageWithState
-  , runVerifyLive
   , runVerifyLiveAndCommit
   ) where
 
 import Control.Exception (IOException, try)
+import Control.Monad (void, when)
 import Data.Aeson (ToJSON (..), encode, object, (.=))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
@@ -97,6 +97,14 @@ instance ToJSON Receipt where
     , "notices"           .= rcNotices r
     , "manifest"          .= rcManifest r
     ]
+
+-- | Validated candidate and publication intent, before staging.
+data StageDecision = StageDecision
+  { sdMode :: !RunMode
+  , sdExactMatch :: !Bool
+  , sdArtifacts :: !PublicArtifactSet
+  , sdWarnings :: ![CollectionWarning]
+  }
 
 data LiveSiteStatus
   = LiveHealthy !PublicArtifactSet !(Maybe UTCTime)
@@ -311,7 +319,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
                   Left (ContractError msg) -> Left ("safe shell failed contract check: " <> T.unpack msg)
                   Right ()                 -> Right shellArt
 
-              evaluateFallbackPath :: [CollectionWarning] -> IO (Either String (RunMode, Bool, PublicArtifactSet, [CollectionWarning]))
+              evaluateFallbackPath :: [CollectionWarning] -> IO (Either String StageDecision)
               evaluateFallbackPath extraWarns = do
                 -- TOCTOU revalidation: re-fetch live site and confirm bytes match before retaining.
                 liveAfter <- fetchLiveSite pol env
@@ -348,23 +356,23 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
                   ModeSafeShell ->
                     case buildAndValidateSafeShell of
                       Left err       -> pure (Left err)
-                      Right shellArt -> pure (Right (ModeSafeShell, liveArtMatches liveAfter shellArt, shellArt, extraWarns))
+                      Right shellArt -> pure (Right (StageDecision ModeSafeShell (liveArtMatches liveAfter shellArt) shellArt extraWarns))
                   _ ->
                     case buildAndValidateNormal of
-                      Right normalArt -> pure (Right (mode, liveArtMatches liveAfter normalArt, normalArt, extraWarns))
+                      Right normalArt -> pure (Right (StageDecision mode (liveArtMatches liveAfter normalArt) normalArt extraWarns))
                       Left normErr ->
                         case buildAndValidateSafeShell of
                           Left err -> pure (Left err)
                           Right shellArt ->
                             let w = CollectionWarning "render/contract" (T.pack normErr)
-                            in pure (Right (mode, liveArtMatches liveAfter shellArt, shellArt, extraWarns <> [w]))
+                            in pure (Right (StageDecision mode (liveArtMatches liveAfter shellArt) shellArt (extraWarns <> [w])))
 
           eDecision <-
             if not sourcesDegraded && not visFailure && not visUncertain
               then
                 case buildAndValidateNormal of
                   Right normalArt ->
-                    pure (Right (ModeFresh, liveArtMatches liveBefore normalArt, normalArt, []))
+                    pure (Right (StageDecision ModeFresh (liveArtMatches liveBefore normalArt) normalArt []))
                   Left normErr ->
                     evaluateFallbackPath [CollectionWarning "render/contract" (T.pack normErr)]
               else
@@ -372,9 +380,12 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
 
           case eDecision of
             Left err -> pure (Left err)
-            Right (mode, exactMatch, art, extraWarns) -> do
-              let dec = decidePublication mode exactMatch
-                  allWarns = ebWarnings bundle <> extraWarns
+            Right decision -> do
+              let mode = sdMode decision
+                  exactMatch = sdExactMatch decision
+                  art = sdArtifacts decision
+                  dec = decidePublication mode exactMatch
+                  allWarns = ebWarnings bundle <> sdWarnings decision
               eMan <- stagePublicArtifacts stageDir art
               case eMan of
                 Left err -> pure (Left err)
@@ -472,11 +483,7 @@ removeStaleFile :: Maybe FilePath -> IO ()
 removeStaleFile Nothing = pure ()
 removeStaleFile (Just fp) = do
   ex <- doesFileExist fp
-  if ex
-    then do
-      _ <- try (removeFile fp) :: IO (Either IOException ())
-      pure ()
-    else pure ()
+  when ex $ void (try (removeFile fp) :: IO (Either IOException ()))
 
 fetchLiveSite
   :: Policy
@@ -575,11 +582,6 @@ computeLiveAgeSeconds now mPrev liveAfter liveBefore maxAgeSec =
        (Nothing, Just b) -> b
        -- Fail closed if no observation timestamp can be established.
        (Nothing, Nothing) -> maxAgeSec + 1
-
--- | Backwards-compatible live 4-file verification wrapper.
-runVerifyLive :: FilePath -> FilePath -> HttpTransport -> IO (Either String ())
-runVerifyLive policyPath stagedDir transport =
-  runVerifyLiveAndCommit policyPath stagedDir Nothing Nothing (defaultRuntimeEnv transport)
 
 -- | Verify all 4 live files served at @canonical_url@ match the staged artifact
 -- bytes (retrying across bounded intervals for CDN propagation), and ONLY AFTER

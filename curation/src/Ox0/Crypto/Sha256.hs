@@ -1,4 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
 -- | FIPS 180-4 SHA-256 hashing backed by the audited @crypton@ and @memory@ libraries.
 module Ox0.Crypto.Sha256
   ( sha256

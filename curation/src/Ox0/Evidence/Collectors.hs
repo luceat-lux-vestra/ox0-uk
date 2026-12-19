@@ -20,6 +20,7 @@ module Ox0.Evidence.Collectors
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (bracket_)
+import Control.Monad (when)
 import Data.Aeson (FromJSON (..), Value (..), encode, object, withObject, (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
@@ -421,7 +422,7 @@ budgetedDelay ctx delayMicros = do
 mapConcurrentlyBounded :: Int -> (a -> IO b) -> [a] -> IO [b]
 mapConcurrentlyBounded maxConc f xs = do
   sem <- newQSem (max 1 maxConc)
-  mapConcurrently (\x -> bracket_ (waitQSem sem) (signalQSem sem) (f x)) xs
+  mapConcurrently (bracket_ (waitQSem sem) (signalQSem sem) . f) xs
 
 collectCuratedData
   :: Policy
@@ -980,11 +981,14 @@ confirmMissingLiveRepos pol ctx mToken names =
                 Left err               -> go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
             Right resp ->
               go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns) uncertain
-            Left err ->
-              -- Transport errors degrade this observation, but do not imply
-              -- that an unchanged recent live site lost repository visibility.
-              -- Budget exhaustion still marks the unchecked remainder uncertain.
-              go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
+            Left err -> do
+              -- A transient failure within budget is degradation, not lost
+              -- visibility. A request that spends the remaining budget leaves
+              -- visibility uncertain even when no further checks are queued.
+              afterUs <- remainingMicros ctx
+              let exhausted = afterUs <= 0
+              when exhausted (writeIORef (bcHit ctx) True)
+              go ns lost rec (CollectionWarning url (T.pack err) : warns) (uncertain || exhausted)
 
 -- | Query GitHub Project v2 (EP #2) via GraphQL when @EP_READ_TOKEN@ is
 -- provided, reading both public repository enrollment and optional native

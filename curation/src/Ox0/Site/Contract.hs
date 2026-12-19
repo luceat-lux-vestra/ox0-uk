@@ -128,19 +128,12 @@ hasReducedMotionMediaQuery = go
   where
     go t =
       let (_, rest) = T.breakOn "@media" t
-      in if T.null rest
-           then False
-           else
-             let afterAt = T.drop 6 rest
-                 (prelude, afterBrace) = T.breakOn "{" afterAt
-             in if T.null afterBrace
-                  then False
-                  else
-                    let cleanPrelude = T.filter (\c -> c > '\x20' && c /= '\x7f') prelude
-                    in if not (";" `T.isInfixOf` prelude)
-                            && "(prefers-reduced-motion" `T.isInfixOf` cleanPrelude
-                         then True
-                         else go afterAt
+          afterAt = T.drop 6 rest
+          (prelude, afterBrace) = T.breakOn "{" afterAt
+          cleanPrelude = T.filter (\c -> c > '\x20' && c /= '\x7f') prelude
+          matches = not (";" `T.isInfixOf` prelude)
+                    && "(prefers-reduced-motion" `T.isInfixOf` cleanPrelude
+      in not (T.null rest) && not (T.null afterBrace) && (matches || go afterAt)
 
 -- | Linear-time O(n) CSS comment stripper that preserves quoted strings
 -- (@"..."@ and @'...'@ with backslash escapes) so literal @/*@ inside a string
@@ -290,7 +283,7 @@ validateHtml sp htmlTxt = do
       let tag = T.toLower rawName
       in if stInTitle st && tag /= "title"
            then Left (ContractError ("unexpected closing tag inside <title>: </" <> tag <> ">"))
-           else pure st { stInTitle = if tag == "title" then False else stInTitle st }
+           else pure st { stInTitle = tag /= "title" && stInTitle st }
     stepTag (TagText txt) st = do
       when (stInTitle st && ("<" `T.isInfixOf` txt || ">" `T.isInfixOf` txt)) $
         Left (ContractError "raw angle brackets are forbidden inside <title>")
