@@ -11,7 +11,9 @@ Every managed dependency or toolchain in `ox0-uk` is explicitly classified:
 | :--- | :--- | :--- | :--- |
 | GitHub Actions (`uses:`) | `DEPENDABOT` | Native `.github/dependabot.yml` (`github-actions`, weekly, grouped minor/patch, `cooldown: 7d`) | Every Action pinned to immutable 40-char commit SHA + version comment. Security updates bypass cooldown automatically. |
 | CI Runner OS | `CHANNEL` | `ubuntu-latest` | Standard GitHub-hosted Linux runner. |
-| GHC + LiquidHaskell + Haskell Packages | `CHANNEL` | Stackage latest LTS resolved via `.github/scripts/resolve-stackage-lts.sh` | Automatically tracks the latest Stackage LTS snapshot that includes `liquidhaskell` on every `ci.yml` and `pages.yml` run, reusing cached GHCup toolchain, Cabal store/Hackage index, and `curation/dist-newstyle` build artifacts keyed by the resolved LTS snapshot and `curation/` hashes. If a brand-new LTS major temporarily lacks `liquidhaskell`, fails safely back to the last verified LTS snapshot (`lts-24.72`, GHC `9.10.3`, `liquidhaskell-0.9.10.1.2`). |
+| GHC + LiquidHaskell + Haskell Packages | `CHANNEL` | Stackage latest LTS resolved via `.github/scripts/resolve-stackage-lts.sh` | Automatically tracks the latest Stackage LTS snapshot that includes `liquidhaskell` in `ci.yml` when its path gate enables the Haskell build, and on every `pages.yml` run. Reuses tiered caches keyed by resolved GHC version, GHC major series, LTS snapshot, and `curation/` hashes so minor LTS bumps reuse compiled GHC store and static-tool caches. If a brand-new LTS major temporarily lacks `liquidhaskell`, fails safely back to the last verified LTS snapshot (`lts-24.73`, GHC `9.10.3`). |
+| Cabal (`cabal-install`) | `CHANNEL` | `haskell-actions/setup` (`cabal-version: latest`) | Tracks the latest stable `cabal-install` release matching the resolved GHC toolchain. |
+| `actionlint` | `PINNED` | `.github/scripts/check-actions-security.sh` (`ACTIONLINT_VERSION` + SHA-256 digest) | Downloaded and SHA-256 verified on Linux `x86_64` CI runners (and version-checked locally); operators bump version and checksum explicitly via PR. |
 | Z3 SMT Solver | `CHANNEL` | Ubuntu `apt-get install -y z3` on `ubuntu-latest` | Used exclusively at proof/build time by LiquidHaskell. |
 
 No Renovate configuration or bespoke auto-update bots are permitted.
@@ -58,9 +60,12 @@ Verification covers six independent dimensions:
 4. **Security**: Zero-JS / zero-`<script>` / zero-forbidden-ops-host checks
    (including percent-encoding, HTML entity, and split-tag obfuscation),
    zero-C-FFI `.cabal`, zero-XXE XML parser, and `zizmor`/`actionlint`.
-5. **Visual & Accessibility**: Clean editorial light theme, WCAG AA contrast,
-   `prefers-reduced-motion`, single `<h1>`/`<main>`, unique IDs, `h-card` +
-   `rel="me"` + Schema.org Microdata.
+5. **Visual & Accessibility**:
+   - *Automated (`validatePublicSite`)*: `prefers-reduced-motion` media query in
+     `styles.css`, `<html lang="...">`, single `<h1>`/`<main>`, unique IDs,
+     valid internal fragment targets, and required canonical/navigation links.
+   - *Design & manual review*: clean editorial light theme, WCAG AA contrast,
+     and semantic `h-card` / `rel="me"` / Schema.org Microdata.
 6. **Publication & Regression**: Strict 4-file staging manifest, retention
    safety on upstream outage, Cold Bootstrap support, and live byte read-back.
 

@@ -7,7 +7,7 @@
 #   bash .github/scripts/resolve-stackage-lts.sh [--output <freeze-file>]
 set -euo pipefail
 
-FALLBACK_SNAPSHOT="lts-24.72"
+FALLBACK_SNAPSHOT="lts-24.73"
 LTS_URL="https://www.stackage.org/lts/cabal.config"
 FALLBACK_URL="https://www.stackage.org/${FALLBACK_SNAPSHOT}/cabal.config"
 
@@ -66,17 +66,19 @@ if [[ -z "$SNAPSHOT" || -z "$GHC_VERSION" ]]; then
   echo "ERROR: Could not parse snapshot ('${SNAPSHOT}') or GHC version ('${GHC_VERSION}') from Stackage cabal.config." >&2
   exit 1
 fi
+GHC_MAJOR="$(printf '%s' "$GHC_VERSION" | sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/')"
 
 mkdir -p "$(dirname -- "$FREEZE_FILE")"
 # Strip `with-compiler:` from cabal.project.freeze (haskell-actions/setup installs the
 # resolved GHC version directly, and Cabal 3 freeze files carry constraints only).
 grep -Ev '^with-compiler:' "$TMP_CFG" > "$FREEZE_FILE"
 
-echo "Resolved Stackage LTS: snapshot=${SNAPSHOT} ghc=${GHC_VERSION} fallback=${USED_FALLBACK}"
+echo "Resolved Stackage LTS: snapshot=${SNAPSHOT} ghc=${GHC_VERSION} ghc_major=${GHC_MAJOR} fallback=${USED_FALLBACK}"
 echo "Wrote Cabal freeze constraints to ${FREEZE_FILE}"
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'snapshot=%s\n' "$SNAPSHOT" >> "$GITHUB_OUTPUT"
   printf 'ghc_version=%s\n' "$GHC_VERSION" >> "$GITHUB_OUTPUT"
+  printf 'ghc_major=%s\n' "$GHC_MAJOR" >> "$GITHUB_OUTPUT"
   printf 'used_fallback=%s\n' "$USED_FALLBACK" >> "$GITHUB_OUTPUT"
 fi

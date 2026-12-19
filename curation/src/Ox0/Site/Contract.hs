@@ -26,7 +26,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Numeric (readDec, readHex)
+import Numeric (readHex)
 import Ox0.Codec.StrictXml (parseSitemapUrls)
 import Ox0.Net.Uri (parseStrictHttpsUri)
 import Ox0.Policy (Policy (..), PublicationsConfig (..), RuntimeLimits (..), SitePolicy (..))
@@ -98,7 +98,8 @@ forbidOpsHosts sp ctx raw = do
   unless (null leaked) $
     Left (ContractError ("operations host leaked in " <> ctx <> ": " <> T.intercalate ", " leaked))
 
--- | Strictly forbid CSS @\@import@ and CSS @url(...)@ in @styles.css@.
+-- | Strictly forbid CSS @\@import@ and CSS @url(...)@ in @styles.css@, and
+-- verify that a @prefers-reduced-motion@ accessibility rule is present.
 -- The static site uses zero external fonts, images, or stylesheet imports.
 validateCssStrict :: Text -> Either ContractError ()
 validateCssStrict raw = do
@@ -109,6 +110,8 @@ validateCssStrict raw = do
     Left (ContractError "CSS @import is forbidden in static styles.css")
   when ("url(" `T.isInfixOf` decoded || "url(" `T.isInfixOf` compact) $
     Left (ContractError "CSS url(...) is forbidden in static styles.css")
+  unless ("prefers-reduced-motion" `T.isInfixOf` decoded) $
+    Left (ContractError "styles.css must declare a prefers-reduced-motion media query")
 
 -- | Linear-time O(n) CSS comment stripper that preserves quoted strings
 -- (@"..."@ and @'...'@ with backslash escapes) so literal @/*@ inside a string
@@ -233,7 +236,20 @@ validateHtml sp htmlTxt = do
     stepTag _ st = pure st
 
 urlAttrs :: [Text]
-urlAttrs = ["href", "xlink:href", "action", "formaction", "src", "poster", "cite"]
+urlAttrs =
+  [ "href"
+  , "xlink:href"
+  , "action"
+  , "formaction"
+  , "src"
+  , "poster"
+  , "cite"
+  , "background"
+  , "lowsrc"
+  , "dynsrc"
+  , "longdesc"
+  , "manifest"
+  ]
 
 validateAttr :: SitePolicy -> Text -> [(Text, Text)] -> Text -> Text -> Either ContractError ()
 validateAttr sp tag attrs k v = do
@@ -308,35 +324,52 @@ decodeHtmlEntities :: Text -> Text
 decodeHtmlEntities = T.pack . go . T.unpack
   where
     go [] = []
+    go ('&':'#':rest) =
+      case parseNumericEntity rest of
+        Just (ch, after) -> ch : go after
+        Nothing          -> '&' : '#' : go rest
     go ('&':rest) =
-      case scanEntity 12 [] rest of
+      case scanNamedEntity 12 [] rest of
         Just (ent, after) | not (null ent) ->
-          case decodeEntity ent of
+          case decodeNamedEntity ent of
             Just ch -> ch : go after
             Nothing -> '&' : go rest
         _ -> '&' : go rest
     go (c:rest) = c : go rest
 
-    scanEntity :: Int -> String -> String -> Maybe (String, String)
-    scanEntity _ acc (';':after) = Just (reverse acc, after)
-    scanEntity 0 _   _           = Nothing
-    scanEntity _ _   []          = Nothing
-    scanEntity n acc (c:cs)      = scanEntity (n - 1) (c : acc) cs
+    parseNumericEntity :: String -> Maybe (Char, String)
+    parseNumericEntity ('x':cs) = parseDigits 16 isHexDigit cs
+    parseNumericEntity ('X':cs) = parseDigits 16 isHexDigit cs
+    parseNumericEntity cs       = parseDigits 10 isDigit cs
 
-    decodeEntity :: String -> Maybe Char
-    decodeEntity ('#':'x':hex) | not (null hex) && all isHexDigit hex =
-      case readHex hex of
-        [(n, "")] -> validUnicode n
-        _         -> Nothing
-    decodeEntity ('#':'X':hex) | not (null hex) && all isHexDigit hex =
-      case readHex hex of
-        [(n, "")] -> validUnicode n
-        _         -> Nothing
-    decodeEntity ('#':dec) | not (null dec) && all isDigit dec =
-      case readDec dec of
-        [(n, "")] -> validUnicode n
-        _         -> Nothing
-    decodeEntity named =
+    parseDigits :: Int -> (Char -> Bool) -> String -> Maybe (Char, String)
+    parseDigits base isD input =
+      let (digs, afterDigits) = span isD input
+          after = case afterDigits of
+                    (';':r) -> r
+                    r       -> r
+      in if null digs
+           then Nothing
+           else case accBounded base 0 digs of
+                  Just n  -> fmap (, after) (validUnicode n)
+                  Nothing -> Nothing
+
+    accBounded :: Int -> Int -> String -> Maybe Int
+    accBounded _ acc [] = Just acc
+    accBounded base acc (d:ds) =
+      let next = acc * base + digitToInt d
+      in if next > 0x10FFFF
+           then Nothing
+           else accBounded base next ds
+
+    scanNamedEntity :: Int -> String -> String -> Maybe (String, String)
+    scanNamedEntity _ acc (';':after) = Just (reverse acc, after)
+    scanNamedEntity 0 _   _           = Nothing
+    scanNamedEntity _ _   []          = Nothing
+    scanNamedEntity n acc (c:cs)      = scanNamedEntity (n - 1) (c : acc) cs
+
+    decodeNamedEntity :: String -> Maybe Char
+    decodeNamedEntity named =
       case T.toLower (T.pack named) of
         "period" -> Just '.'
         "sol"    -> Just '/'

@@ -41,7 +41,8 @@ import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries)
 import Ox0.Crypto.Sha256 (sha256)
 import Ox0.Evidence.Types
 import Ox0.Net.Http
-  ( HttpResponse (..)
+  ( HttpRequest (..)
+  , HttpResponse (..)
   , HttpTransport (..)
   , mkGetRequest
   , mkPostJsonRequest
@@ -51,6 +52,7 @@ import Ox0.Net.Uri
   , uriHostLower
   , uriPathText
   , uriQueryParam
+  , uriQueryText
   , urlEncodeSegment
   )
 import Ox0.Policy
@@ -109,7 +111,7 @@ instance FromJSON GhRepo where
       <*> o .:? "pushed_at"
       <*> (fromMaybe False <$> o .:? "archived")
       <*> (fromMaybe False <$> o .:? "fork")
-      <*> (fromMaybe False <$> o .:? "private")
+      <*> o .: "private"
 
 data GhRelease = GhRelease
   { grlTagName     :: !Text
@@ -185,12 +187,17 @@ instance FromJSON MpPlugin where
   parseJSON = withObject "MpPlugin" $ \o ->
     MpPlugin
       <$> o .:? "id"
-      <*> (o .:? "downloads" .!= 0)
+      <*> o .: "downloads"
+
+data EpDiscoveryScope
+  = EpUnconfigured
+  | EpScoped !(Map.Map Text EpRepoMeta)
+  deriving (Eq, Show)
 
 data MpSearchEntry = MpSearchEntry
   { mseId        :: !(Maybe Integer)
   , mseXmlId     :: !(Maybe Text)
-  , mseDownloads :: !Integer
+  , mseDownloads :: !(Maybe Integer)
   } deriving (Eq, Show)
 
 instance FromJSON MpSearchEntry where
@@ -198,7 +205,7 @@ instance FromJSON MpSearchEntry where
     MpSearchEntry
       <$> o .:? "id"
       <*> o .:? "xmlId"
-      <*> (fromMaybe 0 <$> o .:? "downloads")
+      <*> o .:? "downloads"
 
 newtype MpSearchResponse = MpSearchResponse
   { msrPlugins :: [MpSearchEntry]
@@ -206,7 +213,7 @@ newtype MpSearchResponse = MpSearchResponse
 
 instance FromJSON MpSearchResponse where
   parseJSON = withObject "MpSearchResponse" $ \o ->
-    MpSearchResponse <$> (o .:? "plugins" .!= [])
+    MpSearchResponse <$> o .: "plugins"
 
 data CrateInner = CrateInner
   { ciDownloads        :: !Integer
@@ -362,7 +369,7 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
   now <- getCurrentTime
   let today = utctDay now
   (rawRepoMap, ghListingOk, ghWarns) <- fetchGitHubRepos pol transport mGhToken
-  (mEpMetaMap, epWarns)              <- fetchEpProjectMetadata pol transport mEpToken
+  (epScope, epWarns)                 <- fetchEpProjectMetadata pol transport mEpToken
 
   let (sameDay, prevSel, prevChal) = restoreFocusState pol today mPrevState
       -- Verified visibility failure: prefer repositories actually linked on the
@@ -376,19 +383,27 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
         if isJust mLiveHtml
           then [n | n <- liveRepoNames, Set.notMember n rawPublicNames]
           else []
-  (confirmedLiveLoss, recoveredRepos, visWarns) <- confirmMissingLiveRepos pol transport mGhToken (take 20 missingLiveNames)
+  LiveConfirmResult confirmedLiveLoss recoveredRepos visUncertain visWarns <-
+    confirmMissingLiveRepos pol transport mGhToken missingLiveNames
   let repoMap   = Map.union rawRepoMap (Map.fromList [(T.toLower (ghrName r), r) | r <- recoveredRepos])
-      projects  = buildDiscoveredProjects pol repoMap mEpMetaMap
+      projects  = buildDiscoveredProjects pol repoMap epScope
       publicIds = Set.fromList [ghrId r | r <- Map.elems repoMap, not (ghrPrivate r)]
       visFailure =
         if isJust mLiveHtml
           then confirmedLiveLoss
           else ghListingOk && any (`Set.notMember` publicIds) prevSel
+      -- When visibility loss is confirmed, bound the remaining enrichment
+      -- requests to a 60-second deadline so safe-shell staging always finishes
+      -- well within the workflow job budget.
+      collectionTransport =
+        if visFailure
+          then withDeadlineTransport (addUTCTime 60 now) transport
+          else transport
 
-  (evMap, evWarns, evNotices)     <- fetchProjectEvidence pol now transport mGhToken projects
-  (pkgMap, pkgWarns)              <- fetchPackageAdoption pol transport projects
-  (pubs, pubWarns)                <- fetchPublications pol transport
-  (impactCards, upCount, impWarns) <- fetchImpactItems pol now transport mGhToken
+  (evMap, evWarns, evNotices)      <- fetchProjectEvidence pol now collectionTransport mGhToken projects
+  (pkgMap, pkgWarns)               <- fetchPackageAdoption pol collectionTransport projects
+  (pubs, pubWarns)                 <- fetchPublications pol collectionTransport
+  (impactCards, upCount, impWarns) <- fetchImpactItems pol now collectionTransport mGhToken
 
   let fc       = polFocus pol
       baseWt   = Map.findWithDefault 2000 EventMerged (fcWeightsMp fc)
@@ -490,7 +505,9 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
       domainCount   = toInteger (length (pubSources (polPublications pol)))
       domainHosts   = formatDomainHosts (map psHost (pubSources (polPublications pol)))
       langSummary   = summarizeTopLanguages 4 projects
-      scopeLabel    = if isJust mEpMetaMap then "EP public repos" else "Public owned repos"
+      scopeLabel    = case epScope of
+        EpScoped _     -> "EP public repos"
+        EpUnconfigured -> "Public owned repos"
       projectsNote  = if T.null langSummary then scopeLabel else scopeLabel <> " · " <> langSummary
       pkgSources    = nubOrd (sort [paSourceName pa | pa <- Map.elems pkgMap, paDownloads pa > 0])
       installsNote  =
@@ -523,13 +540,24 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
         , pfsSelected            = fsSelected focusState
         , pfsChallenge           = fmap toPersistedChallenge (fsChallenge focusState)
         , pfsLastFreshUtc        =
-            if null allWarnings && not visFailure
+            if null allWarnings && not visFailure && not visUncertain
               then Just now
               else mPrevState >>= pfsLastFreshUtc
         , pfsLastFreshHtmlSha256 = mPrevState >>= pfsLastFreshHtmlSha256
         }
 
-  pure (EvidenceBundle siteData allWarnings evNotices visFailure, nextPersisted)
+  pure (EvidenceBundle siteData allWarnings evNotices visFailure visUncertain, nextPersisted)
+
+withDeadlineTransport :: UTCTime -> HttpTransport -> HttpTransport
+withDeadlineTransport deadline base = HttpTransport $ \req -> do
+  nowTs <- getCurrentTime
+  let remMicros = floor (diffUTCTime deadline nowTs * 1000000) :: Integer
+  if remMicros <= 0
+    then pure (Left "collection time budget reserved for safe-shell staging")
+    else
+      let capped    = min (toInteger (hreqTimeoutMicro req)) remMicros
+          cappedInt = fromInteger (max 1 (min capped (toInteger (maxBound :: Int))))
+      in runHttpRequest base (req { hreqTimeoutMicro = cappedInt })
 
 -- | Build the dynamically discovered project catalog strictly from public,
 -- non-archived, non-forked GitHub repositories, scoped by EP #2 enrollment
@@ -539,9 +567,9 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
 buildDiscoveredProjects
   :: Policy
   -> Map.Map Text GhRepo
-  -> Maybe (Map.Map Text EpRepoMeta)
+  -> EpDiscoveryScope
   -> [DiscoveredProject]
-buildDiscoveredProjects pol repoMap mEpMeta =
+buildDiscoveredProjects pol repoMap epScope =
   let dc        = polDiscovery pol
       exclSet   = Set.fromList (dcExcludeRepos dc)
       exclSufs  = dcExcludeSuffixes dc
@@ -552,9 +580,9 @@ buildDiscoveredProjects pol repoMap mEpMeta =
         Set.member nameLow exclSet || any (`T.isSuffixOf` nameLow) exclSufs
 
       inScope nameLow =
-        case mEpMeta of
-          Just epMap -> Map.member nameLow epMap
-          Nothing    -> True
+        case epScope of
+          EpScoped epMap -> Map.member nameLow epMap
+          EpUnconfigured -> True
 
       candidates =
         [ r
@@ -574,7 +602,9 @@ buildDiscoveredProjects pol repoMap mEpMeta =
 
       toDiscovered r =
         let nameLow  = T.toLower (ghrName r)
-            mMeta    = mEpMeta >>= Map.lookup nameLow
+            mMeta    = case epScope of
+                         EpScoped epMap -> Map.lookup nameLow epMap
+                         EpUnconfigured -> Nothing
             suppKey  = nameLow <> suppSuf
             supports = case Map.lookup suppKey repoMap of
                          Just sr | not (ghrPrivate sr) && not (ghrArchived sr) -> [ghrName sr]
@@ -813,49 +843,67 @@ fetchGitHubRepos pol transport mToken = go (1 :: Int) Map.empty
                        then pure (merged, True, [])
                        else go (page + 1) merged
 
+maxLiveRepoConfirmations :: Int
+maxLiveRepoConfirmations = 20
+
 -- | Confirm whether repositories linked on the live site that were absent from
 -- the paginated listing genuinely disappeared or turned private, guarding
--- against cross-page pagination drift. Inconclusive lookups emit a warning
--- without claiming verified visibility loss.
+-- against cross-page pagination drift. Distinguishes confirmed visibility loss
+-- (404 / @private: true@), transient request errors (warnings), and confirmation
+-- budget exhaustion (unchecked remainder -> visibility uncertain, blocking
+-- retention without asserting a repository turned private).
+data LiveConfirmResult = LiveConfirmResult !Bool ![GhRepo] !Bool ![CollectionWarning]
+
 confirmMissingLiveRepos
   :: Policy
   -> HttpTransport
   -> Maybe BS.ByteString
   -> [Text]
-  -> IO (Bool, [GhRepo], [CollectionWarning])
-confirmMissingLiveRepos _ _ _ [] = pure (False, [], [])
-confirmMissingLiveRepos pol transport mToken names = go names False [] []
+  -> IO LiveConfirmResult
+confirmMissingLiveRepos _ _ _ [] = pure (LiveConfirmResult False [] False [])
+confirmMissingLiveRepos pol transport mToken names =
+  let (toCheck, overflow) = splitAt maxLiveRepoConfirmations names
+      budgetExhausted     = not (null overflow)
+      budgetWarn          =
+        [ CollectionWarning
+            "github.com/repos"
+            ("live visibility confirmation cap (" <> T.pack (show maxLiveRepoConfirmations)
+              <> ") reached; " <> T.pack (show (length overflow)) <> " live link(s) unchecked")
+        | budgetExhausted
+        ]
+  in go toCheck False [] budgetWarn budgetExhausted
   where
     hdrs = ghHeaders mToken
-    go [] lost rec warns = pure (lost, reverse rec, reverse warns)
-    go (n:ns) lost rec warns = do
+    go [] lost rec warns uncertain = pure (LiveConfirmResult lost (reverse rec) uncertain (reverse warns))
+    go (n:ns) lost rec warns uncertain = do
       let url = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> n
       res <- runHttpRequest transport (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
       case res of
         Right resp | hresStatus resp == 404 ->
-          go ns True rec warns
+          go ns True rec warns uncertain
         Right resp | hresStatus resp == 200 ->
           case decodeStrictJson (512 * 1024) (hresBody resp) :: Either String GhRepo of
-            Right r | ghrPrivate r -> go ns True rec warns
-            Right r                -> go ns lost (r : rec) warns
-            Left err               -> go ns lost rec (CollectionWarning url (T.pack err) : warns)
+            Right r | ghrPrivate r -> go ns True rec warns uncertain
+            Right r                -> go ns lost (r : rec) warns uncertain
+            Left err               -> go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
         Right resp ->
-          go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
+          go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns) uncertain
         Left err ->
-          go ns lost rec (CollectionWarning url (T.pack err) : warns)
+          go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
 
 -- | Query GitHub Project v2 (EP #2) via GraphQL when @EP_READ_TOKEN@ is
 -- provided, reading both public repository enrollment and optional native
 -- Project v2 metadata fields (@Display Name@ / @Category@). Strictly drops
--- private repositories in memory and falls back cleanly when @EP_READ_TOKEN@
--- is unset (PR/local runs).
+-- private repositories in memory, falls back to public owner repos ONLY when
+-- @EP_READ_TOKEN@ is unset ('EpUnconfigured'), and keeps failed/incomplete
+-- configured lookups strictly scoped to confirmed enrollments ('EpScoped').
 fetchEpProjectMetadata
   :: Policy
   -> HttpTransport
   -> Maybe BS.ByteString
-  -> IO (Maybe (Map.Map Text EpRepoMeta), [CollectionWarning])
-fetchEpProjectMetadata _ _ Nothing = pure (Nothing, [])
-fetchEpProjectMetadata _ _ (Just tok) | BS.null tok = pure (Nothing, [])
+  -> IO (EpDiscoveryScope, [CollectionWarning])
+fetchEpProjectMetadata _ _ Nothing = pure (EpUnconfigured, [])
+fetchEpProjectMetadata _ _ (Just tok) | BS.null tok = pure (EpUnconfigured, [])
 fetchEpProjectMetadata pol transport (Just tok) = go (1 :: Int) Nothing Map.empty
   where
     owner    = polOwner pol
@@ -868,7 +916,7 @@ fetchEpProjectMetadata pol transport (Just tok) = go (1 :: Int) Nothing Map.empt
 
     go page mCursor acc
       | page > maxPages =
-          pure (if Map.null acc then Nothing else Just acc, [CollectionWarning "github.com/graphql/ep" "EP project pagination reached 5-page cap"])
+          pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" "EP project pagination reached 5-page cap"])
       | otherwise = do
           let vars = case mCursor of
                 Just c  -> object ["owner" .= owner, "num" .= pnum, "cursor" .= c]
@@ -878,32 +926,36 @@ fetchEpProjectMetadata pol transport (Just tok) = go (1 :: Int) Nothing Map.empt
           res <- runHttpRequest transport req
           case res of
             Left err ->
-              pure (Nothing, [CollectionWarning "github.com/graphql/ep" (T.pack err)])
+              pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" (T.pack err)])
             Right resp | hresStatus resp /= 200 ->
-              pure (Nothing, [CollectionWarning "github.com/graphql/ep" ("HTTP " <> T.pack (show (hresStatus resp)))])
+              pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" ("HTTP " <> T.pack (show (hresStatus resp)))])
             Right resp ->
               case decodeStrictJson (1024 * 1024) (hresBody resp) :: Either String Value of
                 Left err ->
-                  pure (Nothing, [CollectionWarning "github.com/graphql/ep" (T.pack err)])
+                  pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" (T.pack err)])
                 Right val ->
                   if hasGraphQlErrors val
-                    then pure (Nothing, [CollectionWarning "github.com/graphql/ep" "GraphQL response contained errors"])
+                    then pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" "GraphQL response contained errors"])
                     else
                       case lookupPath ["data", "user", "projectV2", "items", "nodes"] val of
                         Just (Array _) ->
                           let pageMeta = extractEpPublicRepoMeta owner val
                               merged   = Map.unionWith mergeEpMeta acc pageMeta
-                              hasNext  = lookupPath ["data", "user", "projectV2", "items", "pageInfo", "hasNextPage"] val == Just (Bool True)
-                              nextCur  = case lookupPath ["data", "user", "projectV2", "items", "pageInfo", "endCursor"] val of
-                                           Just (String c) | not (T.null c) -> Just c
-                                           _                                -> Nothing
-                          in if hasNext && isJust nextCur
-                               then go (page + 1) nextCur merged
-                               else if Map.null merged
-                                 then pure (Just Map.empty, [CollectionWarning "github.com/graphql/ep" "no public repositories resolved from EP project"])
-                                 else pure (Just merged, [])
+                          in case lookupPath ["data", "user", "projectV2", "items", "pageInfo", "hasNextPage"] val of
+                               Just (Bool True) ->
+                                 case lookupPath ["data", "user", "projectV2", "items", "pageInfo", "endCursor"] val of
+                                   Just (String c) | not (T.null c) ->
+                                     go (page + 1) (Just c) merged
+                                   _ ->
+                                     pure (EpScoped merged, [CollectionWarning "github.com/graphql/ep" "EP pagination reported hasNextPage=true without a valid endCursor"])
+                               Just (Bool False) ->
+                                 if Map.null merged
+                                   then pure (EpScoped Map.empty, [CollectionWarning "github.com/graphql/ep" "no public repositories resolved from EP project"])
+                                   else pure (EpScoped merged, [])
+                               _ ->
+                                 pure (EpScoped merged, [CollectionWarning "github.com/graphql/ep" "EP pagination metadata missing Boolean hasNextPage"])
                         _ ->
-                          pure (Nothing, [CollectionWarning "github.com/graphql/ep" "GraphQL response missing projectV2 items"])
+                          pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" "GraphQL response missing projectV2 items"])
 
 hasGraphQlErrors :: Value -> Bool
 hasGraphQlErrors (Object o) =
@@ -1012,11 +1064,17 @@ fetchProjectEvidence pol now transport mToken projects = go projects Map.empty [
       go ps (Map.insert (dpId p) ev acc) (w3 <> w2 <> w1 <> warns) (n1 <> notices)
 
     extractCommitDay val =
-      case lookupPath ["commit", "author", "date"] val of
-        Just (String d) | T.compareLength d 10 /= LT -> Just (T.take 10 d)
-        _ -> case lookupPath ["commit", "committer", "date"] val of
-          Just (String d) | T.compareLength d 10 /= LT -> Just (T.take 10 d)
-          _                                            -> Nothing
+      case lookupPath ["commit", "author", "date"] val >>= validIsoDay of
+        Just dayTxt -> Just dayTxt
+        Nothing     -> lookupPath ["commit", "committer", "date"] val >>= validIsoDay
+
+    validIsoDay (String d)
+      | T.compareLength d 10 /= LT =
+          let dayTxt = T.take 10 d
+          in case parseTimeM True defaultTimeLocale "%Y-%m-%d" (T.unpack dayTxt) :: Maybe Day of
+               Just _  -> Just dayTxt
+               Nothing -> Nothing
+    validIsoDay _ = Nothing
 
     fcCfg = polFocus pol
     minCompleted = fcMinimumCompleted fcCfg
@@ -1026,12 +1084,12 @@ fetchProjectEvidence pol now transport mToken projects = go projects Map.empty [
            then 0
            else (fcDailyCapMp fcCfg + w - 1) `div` w
 
-    fetchCommitActivity baseUrl = goPage (1 :: Int) 0 Set.empty
+    fetchCommitActivity baseUrl = goPage (1 :: Int) 0 Set.empty []
       where
         maxCommitPages = 5
-        goPage page countAcc daysAcc
+        goPage page countAcc daysAcc warnsAcc
           | page > maxCommitPages =
-              pure ((countAcc, toInteger (Set.size daysAcc), True), [], [CollectionWarning baseUrl "commit history reached 5-page cap before Focus score saturated"])
+              pure ((countAcc, toInteger (Set.size daysAcc), True), reverse warnsAcc, [CollectionWarning baseUrl "commit history reached 5-page cap before Focus score saturated"])
           | otherwise = do
               let url = baseUrl <> "&page=" <> T.pack (show page)
               res <- runHttpRequest transport (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
@@ -1039,19 +1097,25 @@ fetchProjectEvidence pol now transport mToken projects = go projects Map.empty [
                 Right resp | hresStatus resp == 200 ->
                   case decodeStrictJson (2 * 1024 * 1024) (hresBody resp) :: Either String [Value] of
                     Right arr ->
-                      let nextCount = countAcc + toInteger (length arr)
-                          nextDays  = Set.union daysAcc (Set.fromList (mapMaybe extractCommitDay arr))
+                      let validDays = mapMaybe extractCommitDay arr
+                          malformed = length validDays /= length arr
+                          nextCount = countAcc + toInteger (length validDays)
+                          nextDays  = Set.union daysAcc (Set.fromList validDays)
+                          nextWarns =
+                            if malformed
+                              then CollectionWarning url "malformed commit record(s) missing valid commit date" : warnsAcc
+                              else warnsAcc
                           exhausted = length arr < 100
                           saturated = nextCount >= minCompleted && toInteger (Set.size nextDays) >= maxUsefulDays
                       in if exhausted
-                           then pure ((nextCount, toInteger (Set.size nextDays), False), [], [])
+                           then pure ((nextCount, toInteger (Set.size nextDays), False), reverse nextWarns, [])
                            else if saturated
-                             then pure ((nextCount, toInteger (Set.size nextDays), True), [], [])
-                             else goPage (page + 1) nextCount nextDays
-                    Left err -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url (T.pack err)], [])
-                Right resp | hresStatus resp == 409 && page == 1 -> pure ((0, 0, False), [], [])
-                Right resp -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp)))], [])
-                Left err   -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url (T.pack err)], [])
+                             then pure ((nextCount, toInteger (Set.size nextDays), True), reverse nextWarns, [])
+                             else goPage (page + 1) nextCount nextDays nextWarns
+                    Left err -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), reverse (CollectionWarning url (T.pack err) : warnsAcc), [])
+                Right resp | hresStatus resp == 409 && page == 1 -> pure ((0, 0, False), reverse warnsAcc, [])
+                Right resp -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc), [])
+                Left err   -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), reverse (CollectionWarning url (T.pack err) : warnsAcc), [])
 
     fetchHasReadme url = do
       res <- runHttpRequest transport (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
@@ -1101,12 +1165,14 @@ fetchPackageAdoption pol transport projects = go False projects Map.empty []
         Right resp | hresStatus resp == 200 ->
           case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
             Right (MpSearchResponse plugins) ->
-              case [ (mkJbKey (mseId x) ("jb:xml:" <> T.toLower xmlId), max 0 (mseDownloads x))
-                   | x <- plugins
-                   , mseXmlId x == Just xmlId
-                   ] of
-                (found:_) -> pure (Just found, [])
-                []        -> pure (Nothing, [])
+              case [x | x <- plugins, mseXmlId x == Just xmlId] of
+                (found:_) ->
+                  case mseDownloads found of
+                    Just dls ->
+                      pure (Just (mkJbKey (mseId found) ("jb:xml:" <> T.toLower xmlId), max 0 dls), [])
+                    Nothing ->
+                      pure (Nothing, [CollectionWarning (mpHost mpCfg) "Marketplace search match missing downloads field"])
+                [] -> pure (Nothing, [])
             Left err ->
               pure (Nothing, [CollectionWarning (mpHost mpCfg) (T.pack err)])
         Right resp ->
@@ -1195,6 +1261,13 @@ lastDotSegment txt =
     (x:_) | not (T.null x) -> x
     _                      -> txt
 
+data RankedPubCandidate = RankedPubCandidate
+  { rpcSourceRank :: !Integer
+  , rpcScore      :: !Integer
+  , rpcBilingual  :: !Bool
+  , rpcCard       :: !PublicationCard
+  }
+
 fetchPublications
   :: Policy
   -> HttpTransport
@@ -1206,11 +1279,11 @@ fetchPublications pol transport = do
       warns    = concatMap snd results
       indexed  = zip [1..] allCards
       items    =
-        [ SelectItem idx score sRank (stableKey (pubUrl card))
-        | (idx, (sRank, score, card)) <- indexed
+        [ SelectItem idx (rpcScore rc) (rpcSourceRank rc) (stableKey (canonicalSlugKey (rpcBilingual rc) (pubUrl (rpcCard rc))))
+        | (idx, rc) <- indexed
         ]
       chosen   = selectTopDistinct (toInteger (pubMaxItems pubCfg)) items
-      byIdx    = Map.fromList [(idx, card) | (idx, (_, _, card)) <- indexed]
+      byIdx    = Map.fromList [(idx, rpcCard rc) | (idx, rc) <- indexed]
       picked   = [c | si <- chosen, Just c <- [Map.lookup (siId si) byIdx]]
   pure (picked, warns)
   where
@@ -1231,50 +1304,70 @@ fetchPublications pol transport = do
               let sp = polSite pol
                   allowedLangs = map T.toLower (psAllowedLanguages src)
                   filtered = filter (\e -> isEligibleFeedEntry (psHost src) e && not (containsForbiddenHost sp (feTitle e)) && not (containsForbiddenHost sp (feLink e))) entries
+                  isBilingual = T.toLower (psName src) == "writing" || "blog." `T.isPrefixOf` T.toLower (psHost src)
                   langAllowed = filter (\e -> detectEntryLanguage e `elem` allowedLangs) filtered
-                  deduped = deduplicateBilingualEntries langAllowed
+                  deduped = deduplicateBilingualEntries isBilingual langAllowed
                   ranked  =
                     sortBy
                       (comparing (Down . parseFeedTimestamp . fePublishedAt) <> comparing feLink)
                       deduped
                   cards =
-                    [ ( sRank
-                      , parseFeedTimestamp (fePublishedAt e) * 10000 + max 0 (10000 - rankPos)
-                      , PublicationCard
-                          { pubSource      = psName src
-                          , pubHost        = psHost src
-                          , pubTitle       = T.take (pubMaxTitleChars pubCfg) (T.strip (feTitle e))
-                          , pubUrl         = feLink e
-                          , pubPublishedAt = fePublishedAt e
-                          , pubLanguage    = detectEntryLanguage e
-                          }
-                      )
+                    [ RankedPubCandidate
+                        { rpcSourceRank = sRank
+                        , rpcScore      = parseFeedTimestamp (fePublishedAt e) * 10000 + max 0 (10000 - rankPos)
+                        , rpcBilingual  = isBilingual
+                        , rpcCard       =
+                            PublicationCard
+                              { pubSource      = psName src
+                              , pubHost        = psHost src
+                              , pubTitle       = T.take (pubMaxTitleChars pubCfg) (T.strip (feTitle e))
+                              , pubUrl         = feLink e
+                              , pubPublishedAt = fePublishedAt e
+                              , pubLanguage    = detectEntryLanguage e
+                              }
+                        }
                     | (rankPos, e) <- zip [0..] ranked
                     ]
               in pure (cards, [])
 
--- | Deduplicate bilingual blog pairs (e.g. foo-en/ vs foo/ or foo/ vs foo-ko/),
--- preferring English when both variants exist.
-deduplicateBilingualEntries :: [FeedEntry] -> [FeedEntry]
-deduplicateBilingualEntries entries =
+-- | Deduplicate publication entries while preserving URL path case; collapses
+-- @-en@ / @-ko@ bilingual pairs (preferring English) strictly for the bilingual
+-- blog source.
+deduplicateBilingualEntries :: Bool -> [FeedEntry] -> [FeedEntry]
+deduplicateBilingualEntries isBilingual entries =
   Map.elems (L.foldl' insertPreferred Map.empty entries)
   where
     insertPreferred acc e =
-      let k = canonicalSlugKey (feLink e)
+      let k = canonicalSlugKey isBilingual (feLink e)
       in case Map.lookup k acc of
            Nothing -> Map.insert k e acc
            Just prev ->
-             if detectEntryLanguage e == "en" && detectEntryLanguage prev /= "en"
+             if isBilingual && detectEntryLanguage e == "en" && detectEntryLanguage prev /= "en"
                then Map.insert k e acc
                else acc
 
-canonicalSlugKey :: Text -> Text
-canonicalSlugKey url =
-  let trimmed = T.dropWhileEnd (== '/') (T.toLower (T.strip url))
-  in fromMaybe trimmed $
-       case T.stripSuffix "-en" trimmed of
-         Just b  -> Just b
-         Nothing -> T.stripSuffix "-ko" trimmed
+canonicalSlugKey :: Bool -> Text -> Text
+canonicalSlugKey isBilingual url =
+  case parseStrictHttpsUri (T.strip url) of
+    Right u ->
+      let hostLow  = uriHostLower u
+          pathRaw  = T.dropWhileEnd (== '/') (uriPathText u)
+          qRaw     = uriQueryText u
+          normPath =
+            if isBilingual && T.null qRaw
+              then stripLangSuffix pathRaw
+              else pathRaw
+      in hostLow <> normPath <> qRaw
+    Left _ ->
+      let trimmed = T.dropWhileEnd (== '/') (T.strip url)
+      in if isBilingual then stripLangSuffix trimmed else trimmed
+
+stripLangSuffix :: Text -> Text
+stripLangSuffix t =
+  let low = T.toLower t
+  in if "-en" `T.isSuffixOf` low || "-ko" `T.isSuffixOf` low
+       then T.dropEnd 3 t
+       else t
 
 detectEntryLanguage :: FeedEntry -> Text
 detectEntryLanguage e =
@@ -1360,9 +1453,9 @@ toImpactCandidate sp ic now item
           reason     = if prMerged
                          then ReasonCompleted
                          else case (stateLow, reasonLow) of
-                                ("closed", Just "not_planned") -> ReasonNotPlanned
-                                ("closed", _)                  -> ReasonCompleted
-                                _                              -> ReasonOpen
+                                ("closed", Just "completed") -> ReasonCompleted
+                                ("closed", _)                -> ReasonNotPlanned
+                                _                            -> ReasonOpen
           explicitCompletedIssue = not isPr && stateLow == "closed" && reasonLow == Just "completed"
           (sc, sigs) = scoreImpactBody ic body
           recentCutoff = addUTCTime (negate (fromIntegral (impRecentFixDays ic) * 86400)) now
@@ -1375,7 +1468,7 @@ toImpactCandidate sp ic now item
           kind       = if isRecentFix && (prMerged || (explicitCompletedIssue && sc >= impMinScore ic))
                          then KindOutcome
                          else KindReport
-          meetsLen   = T.compareLength (T.strip body) (impMinBodyChars ic) /= LT || prMerged
+          meetsLen   = T.compareLength (T.strip body) (impMinBodyChars ic) /= LT || (kind == KindOutcome && prMerged)
           repoSlug   = fromMaybe (gsiRepoUrl item) (T.stripPrefix "https://api.github.com/repos/" (gsiRepoUrl item))
           rKey       = stableKey (T.toLower repoSlug)
           uKey       = stableKey (gsiHtmlUrl item)

@@ -8,13 +8,15 @@ module Ox0.Net.Uri
   ( URI
   , parseStrictHttpsUri
   , validateCanonicalUrl
+  , validateHostOnly
   , uriHostLower
   , uriPathText
+  , uriQueryText
   , uriQueryParam
   , urlEncodeSegment
   ) where
 
-import Data.Char (digitToInt, isAscii, isHexDigit)
+import Data.Char (digitToInt, isAlphaNum, isAscii, isHexDigit)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -67,6 +69,21 @@ validateCanonicalUrl raw = do
         then Left ("canonical_url must end with '/': " <> T.unpack raw)
         else Right raw
 
+-- | Validate a bare ASCII DNS hostname without scheme, port, userinfo, path,
+-- query, or fragment (e.g. @ek.ox0.uk@, @crates.io@).
+validateHostOnly :: Text -> Either String Text
+validateHostOnly raw =
+  let h = T.toLower (T.strip raw)
+      validChar c = isAscii c && (isAlphaNum c || c == '-' || c == '.')
+      labels = T.splitOn "." h
+      validLabel l =
+        not (T.null l)
+          && not ("-" `T.isPrefixOf` l)
+          && not ("-" `T.isSuffixOf` l)
+  in if T.null h || T.any (not . validChar) h || not (all validLabel labels)
+       then Left ("invalid bare hostname: " <> T.unpack raw)
+       else Right h
+
 -- | Lowercased host name of a validated URI (empty if authority is absent).
 uriHostLower :: URI -> Text
 uriHostLower u =
@@ -77,6 +94,10 @@ uriHostLower u =
 -- | Path component of a URI as 'Text'.
 uriPathText :: URI -> Text
 uriPathText = T.pack . uriPath
+
+-- | Query component of a URI (including leading @?@ when non-empty) as 'Text'.
+uriQueryText :: URI -> Text
+uriQueryText = T.pack . uriQuery
 
 -- | Look up an exact query parameter value using @http-types@ 'parseSimpleQuery'.
 uriQueryParam :: Text -> URI -> Maybe Text

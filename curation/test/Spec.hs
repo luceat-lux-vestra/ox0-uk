@@ -19,7 +19,7 @@ import qualified Data.Text.Encoding as TE
 import Data.Time (UTCTime (..), addUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
-import Ox0.Codec.StrictJson (requireExactInteger, requireStrictlyAscending)
+import Ox0.Codec.StrictJson (decodeStrictJson, requireExactInteger, requireStrictlyAscending)
 import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries, parseSitemapUrls)
 import Ox0.Crypto.Sha256 (sha256Hex)
 import qualified Data.Map.Strict as Map
@@ -36,7 +36,8 @@ import Ox0.Evidence.Collectors
   , rankFocusCandidates
   )
 import Ox0.Evidence.Types
-  ( CuratedSiteData (..)
+  ( CollectionWarning (..)
+  , CuratedSiteData (..)
   , EvidenceBundle (..)
   , FeaturedCard (..)
   , FocusCard (..)
@@ -874,5 +875,118 @@ main = do
     runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" stageDir (Just stateLink) healthyLiveTransport Nothing Nothing
   assert "runCurateAndStage rejects dangling symlink state path pointing into future staging directory"
     (case eDanglingState of Left _ -> True; Right _ -> False)
+
+  -- 32. Regression: Strict JSON duplicate keys, XML cardinality, CSS reduced-motion, host-only policy,
+  --     EP fail-closed scope & pagination metadata, commit validation, Marketplace schema, visibility cap,
+  --     publication case/bilingual dedup, and older merged PR body minimum.
+  assert "decodeStrictJson rejects duplicate object keys"
+    (case decodeStrictJson 1024 "{\"a\":1,\"a\":2}" :: Either String Value of Left _ -> True; Right _ -> False)
+  assert "parseFeedEntries rejects RSS with multiple <channel> elements"
+    (case parseFeedEntries 4096 10 "<rss><channel></channel><channel></channel></rss>" of Left _ -> True; Right _ -> False)
+  assert "parseSitemapUrls rejects <url> missing <loc>"
+    (case parseSitemapUrls 4096 10 (TE.encodeUtf8 ("<urlset xmlns=\"" <> smapNs <> "\"><url></url></urlset>")) of Left _ -> True; Right _ -> False)
+  assert "validatePublicSite rejects styles.css without prefers-reduced-motion"
+    (case validatePublicSite pol (art { pasStylesCss = "body { color: #111; }" }) of Left _ -> True; Right _ -> False)
+  rawPolBytes <- BS.readFile "../config/curation.json"
+  let badHostPolBytes = TE.encodeUtf8 (T.replace "\"ek.ox0.uk\"" "\"ek.ox0.uk:443\"" (TE.decodeUtf8 rawPolBytes))
+  assert "decodePolicyBytes rejects publication host with port"
+    (case decodePolicyBytes badHostPolBytes of Left _ -> True; Right _ -> False)
+
+  let oldMergedIso = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" (addUTCTime (negate (220 * 86400)) now))
+      apiReposPrefix = httpsP <> "api.github." <> "com/repos/"
+      hardeningTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] reposJson))
+          u | "/graphql" `T.isInfixOf` u -> pure (Right (HttpResponse 503 [] "down"))
+          u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "[{}, {}]"))
+          u | "/readme" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "README"))
+          u | "/releases/latest" `T.isInfixOf` u -> pure (Right (HttpResponse 404 [] "not found"))
+          u | "/api/plugins/1347" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{}"))
+          u | "/api/plugins/intellij/" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{}"))
+          u | "/api/searchPlugins" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{}"))
+          u | "/search/issues" `T.isInfixOf` u ->
+            pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
+              [ "{\"total_count\":1,\"incomplete_results\":false,\"items\":[{"
+              , "\"title\":\"Old short merged PR\",\"html_url\":\"", httpsP, ghHost, "other/repo/pull/1\","
+              , "\"repository_url\":\"", apiReposPrefix, "other/repo\","
+              , "\"state\":\"closed\",\"state_reason\":null,"
+              , "\"pull_request\":{\"merged_at\":\"", oldMergedIso, "\"},"
+              , "\"body\":\"Reproduction. Expected. Actual. Root cause.\","
+              , "\"created_at\":\"", oldMergedIso, "\",\"updated_at\":\"", oldMergedIso, "\",\"closed_at\":\"", oldMergedIso, "\",\"draft\":false}]}"
+              ])))
+          u | "ek.ox0.uk" `T.isInfixOf` u ->
+            pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
+              [ "<rss><channel>"
+              , "<item><title>Lower API</title><link>", httpsP, "ek.ox0.uk/api</link><pubDate>Sat, 19 Dec 2026 02:00:00 GMT</pubDate></item>"
+              , "<item><title>Upper API</title><link>", httpsP, "ek.ox0.uk/API</link><pubDate>Sat, 19 Dec 2026 01:00:00 GMT</pubDate></item>"
+              , "</channel></rss>"
+              ])))
+          u | "r2a.ox0.uk" `T.isInfixOf` u ->
+            pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
+              [ "<rss><channel>"
+              , "<item><title>Upper API Research</title><link>", httpsP, "r2a.ox0.uk/API</link><pubDate>Sat, 19 Dec 2026 02:30:00 GMT</pubDate></item>"
+              , "</channel></rss>"
+              ])))
+          u | "blog.ox0.uk" `T.isInfixOf` u ->
+            pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
+              [ "<rss><channel>"
+              , "<item><title>Korean Post</title><link>", httpsP, "blog.ox0.uk/post-ko/</link><pubDate>Sat, 19 Dec 2026 03:00:00 GMT</pubDate></item>"
+              , "<item><title>English Post</title><link>", httpsP, "blog.ox0.uk/post-en/</link><pubDate>Sat, 19 Dec 2026 04:00:00 GMT</pubDate></item>"
+              , "</channel></rss>"
+              ])))
+          _ -> pure (Right (HttpResponse 200 [] "<rss><channel></channel></rss>"))
+
+  (bEpFail, _) <- collectCuratedData pol hardeningTransport Nothing (Just "fake-ep-token") Nothing Nothing
+  assert "failed EP GraphQL with configured token emits 0 projects instead of owner-repo fallback"
+    (omActiveProjects (csdOverview (ebSiteData bEpFail)) == 0 && not (null (ebWarnings bEpFail)))
+  assert "older merged PR with short body is excluded from Impact Reports"
+    (null (csdImpact (ebSiteData bEpFail)))
+  assert "publication dedup preserves path case across sources and prefers English pair on blog.ox0.uk"
+    (let urls = map pubUrl (csdPublications (ebSiteData bEpFail))
+     in (httpsP <> "ek.ox0.uk/api") `elem` urls
+          && (httpsP <> "r2a.ox0.uk/API") `elem` urls
+          && (httpsP <> "blog.ox0.uk/post-en/") `elem` urls
+          && ((httpsP <> "blog.ox0.uk/post-ko/") `notElem` urls))
+
+  (bBadCommits, _) <- collectCuratedData pol hardeningTransport Nothing Nothing Nothing Nothing
+  assert "malformed commit records and empty Marketplace payloads emit warnings and zero installs"
+    (omTotalInstalls (csdOverview (ebSiteData bBadCommits)) == 0
+      && any (\w -> "malformed commit" `T.isInfixOf` cwReason w) (ebWarnings bBadCommits))
+
+  let badCursorEpResp = TE.encodeUtf8 "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"pageInfo\":{\"hasNextPage\":true,\"endCursor\":null},\"nodes\":[{\"content\":{\"repository\":{\"name\":\"alpha-tool\",\"nameWithOwner\":\"luceat-lux-vestra/alpha-tool\",\"isPrivate\":false}},\"fieldValues\":{\"nodes\":[]}}]}}}}}"
+      badCursorTransport = HttpTransport $ \req ->
+        if "/graphql" `T.isInfixOf` hreqUrl req
+          then pure (Right (HttpResponse 200 [] badCursorEpResp))
+          else runHttpRequest mockCollectorTransport req
+  (bBadCursor, _) <- collectCuratedData pol badCursorTransport Nothing (Just "fake-ep-token") Nothing Nothing
+  assert "EP pagination with hasNextPage=true and null endCursor emits warning"
+    (any (\w -> "endCursor" `T.isInfixOf` cwReason w) (ebWarnings bBadCursor))
+
+  -- 33. Regression: Live visibility confirmation cap (>20 missing live repos) blocks retention without claiming confirmed loss
+  let manyLinksHtml = TE.encodeUtf8 $ T.concat
+        [ "<a href=\"" <> httpsP <> ghHost <> "luceat-lux-vestra/missing-" <> T.pack (show i) <> "\">m</a>"
+        | i <- [1 .. 22 :: Int]
+        ]
+      capTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | u == oxBase -> pure (Right (HttpResponse 200 [("last-modified", recentHttpDate)] (pasIndexHtml art <> manyLinksHtml)))
+          u | u == oxBase <> "styles.css" -> pure (Right (HttpResponse 200 [] (pasStylesCss art)))
+          u | u == oxBase <> "robots.txt" -> pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
+          u | u == oxBase <> "sitemap.xml" -> pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | "/repos/luceat-lux-vestra/missing-" `T.isInfixOf` u ->
+            let rName = T.takeWhile (/= '?') (snd (T.breakOnEnd "/repos/luceat-lux-vestra/" u))
+            in pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
+              [ "{\"id\":999,\"name\":\"", rName, "\",\"html_url\":\"", httpsP, ghHost, "luceat-lux-vestra/", rName, "\","
+              , "\"description\":\"ok\",\"language\":\"Rust\",\"homepage\":null,\"topics\":[],\"stargazers_count\":1,"
+              , "\"pushed_at\":\"", nowIso, "\",\"archived\":false,\"fork\":false,\"private\":false}"
+              ])))
+          _ -> runHttpRequest mockCollectorTransport req
+  eCapRun <- withTempDir "ox0-test-vis-cap" $ \tmpDir ->
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") Nothing capTransport Nothing Nothing
+  case eCapRun of
+    Left err -> putStrLn ("FAIL: vis-cap test: " <> err) >> exitFailure
+    Right rec ->
+      assert "confirmation cap overflow blocks retention (degraded, not retained or safe_shell)"
+        (rcMode rec == "degraded" && not (rcDeploy rec))
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."

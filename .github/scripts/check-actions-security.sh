@@ -79,16 +79,20 @@ echo "Step 3/3: Verifying strict 40-char commit-SHA pinning on all external uses
 UNPINNED=0
 for wf in "${WORKFLOWS[@]}"; do
   while IFS=: read -r lineno line; do
-    ref="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*//' | sed -E 's/[[:space:]]*#.*$//' | tr -d "\"' ")"
+    # Match both block-style `uses: ref` and inline/flow-style `uses: ref` (e.g. `- { uses: owner/action@sha }`)
+    ref="$(printf '%s' "$line" | sed -E 's/^.*uses:[[:space:]]*//' | sed -E 's/[[:space:]]*\}.*$//' | sed -E 's/[[:space:]]*#.*$//' | tr -d "\"' ")"
     # Allow local relative actions (./...) and docker:// digest references if ever used
     if [[ "$ref" == ./* ]]; then
+      continue
+    fi
+    if printf '%s' "$ref" | grep -Eq '^docker://.+@sha256:[0-9a-f]{64}$'; then
       continue
     fi
     if ! printf '%s' "$ref" | grep -Eq '^[^@]+@[0-9a-f]{40}$'; then
       echo "FAIL: Unpinned action reference in ${wf}:${lineno}: ${ref}" >&2
       UNPINNED=1
     fi
-  done < <(grep -nE '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*' "$wf" || true)
+  done < <(grep -nE '(^|[[:space:]\{,])uses[[:space:]]*:' "$wf" || true)
 done
 
 if [[ "$UNPINNED" -ne 0 ]]; then

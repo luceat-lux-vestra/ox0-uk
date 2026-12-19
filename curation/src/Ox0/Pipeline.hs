@@ -207,7 +207,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath tr
                       liveBeforeHealthy = isLiveHealthy liveBefore
 
                   (mode, exactMatch) <-
-                    if not sourcesDegraded && not (ebVisibilityFailure bundle)
+                    if not sourcesDegraded && not (ebVisibilityFailure bundle) && not (ebVisibilityUncertain bundle)
                       then pure (ModeFresh, liveArtMatches liveBefore art)
                       else do
                         -- TOCTOU revalidation: re-fetch live site and confirm bytes match before retaining.
@@ -223,7 +223,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath tr
                             withinDeadline =
                               elapsedSec >= 0 && elapsedSec <= rtRetainDeadlineSec (polRuntime pol)
                             retIn = RetentionInput
-                              { riVisibilityFailure = ebVisibilityFailure bundle
+                              { riVisibilityFailure = ebVisibilityFailure bundle || ebVisibilityUncertain bundle
                               , riSourcesDegraded   = sourcesDegraded
                               , riWithinDeadline    = withinDeadline
                               , riAgeSeconds        = ageSec

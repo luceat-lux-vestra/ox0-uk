@@ -6,9 +6,9 @@
 --   * Redirects disabled at protocol level (@redirectCount = 0@).
 --   * Total deadline enforced across BOTH response headers AND body streaming.
 --   * Async exceptions (timeouts/cancellation) are never swallowed.
---   * Streaming chunked read aborts immediately at @maxBytes + 1@.
+--   * Streaming chunked read aborts on the first chunk exceeding @maxBytes@.
 --   * Rejects @Refresh@, @Content-Range@, and non-identity @Content-Encoding@ headers.
---   * Deduplicates default request headers against caller-supplied headers.
+--   * Deduplicates default and caller-supplied request headers case-insensitively.
 module Ox0.Net.Http
   ( HttpRequest (..)
   , HttpResponse (..)
@@ -26,6 +26,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.CaseInsensitive as CI
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -71,14 +72,15 @@ mkGetRequest url hdrs maxBytes timeoutMicro =
 
 mkPostJsonRequest :: Text -> [(ByteString, ByteString)] -> ByteString -> Int -> Int -> HttpRequest
 mkPostJsonRequest url hdrs body maxBytes timeoutMicro =
-  HttpRequest
-    { hreqMethod       = "POST"
-    , hreqUrl          = url
-    , hreqHeaders      = ("Content-Type", "application/json") : hdrs
-    , hreqBody         = Just body
-    , hreqMaxBytes     = maxBytes
-    , hreqTimeoutMicro = timeoutMicro
-    }
+  let filtered = filter (\(k, _) -> CI.mk k /= CI.mk "Content-Type") hdrs
+  in HttpRequest
+       { hreqMethod       = "POST"
+       , hreqUrl          = url
+       , hreqHeaders      = ("Content-Type", "application/json") : filtered
+       , hreqBody         = Just body
+       , hreqMaxBytes     = maxBytes
+       , hreqTimeoutMicro = timeoutMicro
+       }
 
 data HttpResponse = HttpResponse
   { hresStatus  :: !Int
@@ -94,17 +96,27 @@ liveHttpsTransport :: IO HttpTransport
 liveHttpsTransport = HttpTransport . performRequest <$> newTlsManager
 
 -- | Merge default headers with caller-supplied headers without emitting duplicates.
--- Caller headers take precedence on case-insensitive name collisions.
+-- Deduplicates case-insensitively within both lists; caller headers take precedence
+-- over defaults, and the first occurrence within each list wins.
 mergeHeaders :: [(ByteString, ByteString)] -> [(ByteString, ByteString)] -> [Header]
 mergeHeaders defaults caller =
-  let callerCI = [(CI.mk k, v) | (k, v) <- caller]
-      callerKeys = map fst callerCI
-      filteredDefaults =
-        [ (CI.mk k, v)
-        | (k, v) <- defaults
-        , CI.mk k `notElem` callerKeys
+  let callerDedup = dedupCI caller
+      callerKeys  = Set.fromList (map fst callerDedup)
+      defaultDedup =
+        [ hdr
+        | hdr@(k, _) <- dedupCI defaults
+        , Set.notMember k callerKeys
         ]
-  in filteredDefaults <> callerCI
+  in defaultDedup <> callerDedup
+  where
+    dedupCI = go Set.empty
+      where
+        go _ [] = []
+        go seen ((k, v):rest) =
+          let ck = CI.mk k
+          in if Set.member ck seen
+               then go seen rest
+               else (ck, v) : go (Set.insert ck seen) rest
 
 performRequest :: Manager -> HttpRequest -> IO (Either String HttpResponse)
 performRequest mgr hreq =

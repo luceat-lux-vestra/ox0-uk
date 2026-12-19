@@ -12,7 +12,7 @@ module Ox0.Site.Staging
   , computeManifest
   ) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, onException, try)
 import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -30,7 +30,7 @@ import System.Directory
   , removePathForcibly
   , renameFile
   )
-import System.FilePath ((</>))
+import System.FilePath ((</>), dropTrailingPathSeparator)
 import System.Posix.Files (FileStatus, getSymbolicLinkStatus, isRegularFile, isSymbolicLink)
 
 publicFileNames :: [FilePath]
@@ -57,11 +57,13 @@ stagePublicArtifacts stageDir art = do
         Left ex ->
           pure (Left ("failed to create staging directory " <> stageDir <> ": " <> show ex))
         Right () -> do
-          eStage <- try stageWork :: IO (Either IOException (Map.Map FilePath Text))
+          let cleanup = do
+                _ <- try (removePathForcibly stageDir) :: IO (Either IOException ())
+                pure ()
+          eStage <- try (stageWork `onException` cleanup) :: IO (Either IOException (Map.Map FilePath Text))
           case eStage of
             Right manifest -> pure (Right manifest)
-            Left ex -> do
-              _ <- try (removePathForcibly stageDir) :: IO (Either IOException ())
+            Left ex ->
               pure (Left ("staging failed in " <> stageDir <> ": " <> show ex))
   where
     stageWork = do
@@ -83,7 +85,8 @@ writeAtomic target bytes = do
 -- | Load strictly the 4 canonical regular (non-symlink) public files from a directory.
 -- Rejects missing files, unexpected extra files/subdirectories, and symbolic links.
 loadPublicArtifacts :: FilePath -> IO (Either String PublicArtifactSet)
-loadPublicArtifacts dir = do
+loadPublicArtifacts rawDir = do
+  let dir = dropTrailingPathSeparator rawDir
   isDir <- doesDirectoryExist dir
   if not isDir
     then pure (Left ("site directory does not exist: " <> dir))

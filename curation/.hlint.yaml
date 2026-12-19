@@ -15,7 +15,7 @@
     - { name: Prelude.!!, within: [], message: "Avoid partial '(!!)'; use safe indexing." }
     - { name: Data.Maybe.fromJust, within: [], message: "Avoid partial 'fromJust'; pattern match on Maybe." }
     - { name: Prelude.undefined, within: [], message: "Forbid 'undefined' in codebase." }
-    - { name: Prelude.error, within: [Main], message: "Avoid partial 'error'; return Either/Maybe instead." }
+    - { name: Prelude.error, within: [], message: "Avoid partial 'error'; return Either/Maybe instead." }
     - { name: System.IO.Unsafe.unsafePerformIO, within: [], message: "Forbid 'unsafePerformIO' in pure Haskell codebase." }
     - { name: Unsafe.Coerce.unsafeCoerce, within: [], message: "Forbid 'unsafeCoerce' in pure Haskell codebase." }
 

@@ -60,8 +60,9 @@ jobs:
             echo "run_haskell=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          changed_files="$(git diff --no-renames --name-only "${BASE_SHA}...HEAD")"
           if grep -Eq '^(curation/|config/|site/|templates/|\.github/workflows/ci\.yml$|\.github/scripts/resolve-stackage-lts\.sh$)' \
-            < <(git diff --no-renames --name-only "${BASE_SHA}...HEAD"); then
+            <<<"$changed_files"; then
             echo "run_haskell=true" >> "$GITHUB_OUTPUT"
           else
             echo "No Haskell, policy, site, or CI-build files changed; skipping heavy proof/build steps."
@@ -111,12 +112,13 @@ jobs:
           path: |
             ~/.cabal/store
             ~/.cabal/packages
-          key: cabal-store-v3-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}
+          key: cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}
           restore-keys: |
+            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-
+            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-
+            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_major }}-
             cabal-store-v3-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-
-            cabal-store-v2-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-
-            cabal-store-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-
-            cabal-store-${{ runner.os }}-
+            cabal-store-v4-${{ runner.os }}-
 
       - name: Restore static analysis tools cache (HLint, Weeder, Stan)
         if: steps.changes.outputs.run_haskell == 'true'
@@ -124,17 +126,19 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cabal/bin
-          key: static-tools-v1-${{ runner.os }}-${{ steps.lts.outputs.ghc_version }}
+          key: static-tools-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}
+          restore-keys: |
+            static-tools-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_major }}-
 
       - name: Cache local Cabal build artifacts
         if: steps.changes.outputs.run_haskell == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: curation/dist-newstyle
-          key: cabal-dist-v2-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project', 'curation/src-proof/**', 'curation/src/**') }}
+          key: cabal-dist-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project', 'curation/src-proof/**', 'curation/src/**') }}
           restore-keys: |
-            cabal-dist-v2-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-
-            cabal-dist-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-
+            cabal-dist-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-
+            cabal-dist-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-
 
       - name: Verify LiquidHaskell proof-core
         if: steps.changes.outputs.run_haskell == 'true'
@@ -189,13 +193,13 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cabal/bin
-          key: static-tools-v1-${{ runner.os }}-${{ steps.lts.outputs.ghc_version }}
+          key: static-tools-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}
 
       - name: Save Cabal store and Hackage index cache
-        if: always() && steps.changes.outputs.run_haskell == 'true' && steps.lts.outputs.snapshot != '' && steps.cabal-store-cache.outputs.cache-hit != 'true'
+        if: always() && steps.changes.outputs.run_haskell == 'true' && steps.lts.outputs.snapshot != '' && steps.lts.outputs.ghc_version != '' && steps.cabal-store-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cabal/store
             ~/.cabal/packages
-          key: cabal-store-v3-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}
+          key: cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}

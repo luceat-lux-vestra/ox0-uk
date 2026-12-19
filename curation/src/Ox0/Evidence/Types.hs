@@ -88,10 +88,11 @@ data CollectionWarning = CollectionWarning
   } deriving (Eq, Show)
 
 data EvidenceBundle = EvidenceBundle
-  { ebSiteData          :: !CuratedSiteData
-  , ebWarnings          :: ![CollectionWarning]
-  , ebNotices           :: ![CollectionWarning]
-  , ebVisibilityFailure :: !Bool
+  { ebSiteData            :: !CuratedSiteData
+  , ebWarnings            :: ![CollectionWarning]
+  , ebNotices             :: ![CollectionWarning]
+  , ebVisibilityFailure   :: !Bool
+  , ebVisibilityUncertain :: !Bool
   } deriving (Eq, Show)
 
 data PersistedChallenge = PersistedChallenge

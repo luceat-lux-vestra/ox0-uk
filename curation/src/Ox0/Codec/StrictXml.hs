@@ -105,7 +105,7 @@ rejectDtdOrEntity = go
                then
                  let (_, after) = T.breakOn "-->" (T.drop 4 rest)
                  in if T.null after then Right () else go (T.drop 3 after)
-               else if "<![cdata[" `T.isPrefixOf` T.toLower (T.take 9 rest)
+               else if "<![CDATA[" `T.isPrefixOf` rest
                  then
                    let (_, after) = T.breakOn "]]>" (T.drop 9 rest)
                    in if T.null after then Right () else go (T.drop 3 after)
@@ -190,8 +190,12 @@ parseSitemapUrls maxBytes maxUrls raw = do
 
     inspectTop :: Element -> Either String [Text]
     inspectTop el
-      | nameLocalName (elementName el) == "url" && nameNamespace (elementName el) == expectedNs =
-          collectUrlChildren (childElements el)
+      | nameLocalName (elementName el) == "url" && nameNamespace (elementName el) == expectedNs = do
+          locs <- collectUrlChildren (childElements el)
+          case locs of
+            [loc] -> Right [loc]
+            []    -> Left "sitemap <url> missing required <loc> element"
+            _     -> Left "sitemap <url> must contain exactly one <loc> element"
       | containsLocal "loc" el || containsLocal "url" el =
           Left "sitemap <loc>/<url> element placed outside valid <urlset>/<url> structure"
       | otherwise =
@@ -234,10 +238,11 @@ parseFeedEntries maxBytes maxItems raw = do
 
     ("rss", Nothing) ->
       case filter (hasName Nothing "channel") (childElements root) of
-        [] -> Left "RSS feed missing required <channel> element"
-        (chan:_) ->
+        []     -> Left "RSS feed missing required <channel> element"
+        [chan] ->
           let items = filter (hasName Nothing "item") (childElements chan)
           in Right (map extractRss2Item (take maxItems items))
+        _      -> Left "RSS feed must contain exactly one <channel> element"
 
     ("RDF", Just ns) | ns == rdfNs ->
       let items = filter (hasName (Just rss1Ns) "item") (childElements root)

@@ -33,7 +33,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Ox0.Codec.StrictJson
 import Ox0.Crypto.Sha256 (sha256Hex)
-import Ox0.Net.Uri (validateCanonicalUrl)
+import Ox0.Net.Uri (validateCanonicalUrl, validateHostOnly)
 import Ox0.Proof.Featured (FeaturedPolicy (..))
 import Ox0.Proof.Impact (ImpactPolicy (..))
 import Ox0.Text.Matcher (ImpactSignalKey (..))
@@ -71,9 +71,10 @@ data CratesConfig = CratesConfig
 instance FromJSON CratesConfig where
   parseJSON = withObject "CratesConfig" $ \o -> do
     checkClosedKeys ["host", "max_bytes"] o
-    host <- o .: "host"      >>= requireNonEmptyText
+    hostRaw <- o .: "host" >>= requireNonEmptyText
+    host <- either fail pure (validateHostOnly hostRaw)
     maxB <- o .: "max_bytes" >>= requireExactInt 1024 10485760
-    pure (CratesConfig (T.toLower host) maxB)
+    pure (CratesConfig host maxB)
 
 data DiscoveryConfig = DiscoveryConfig
   { dcPortfolioProjectNumber :: !Integer
@@ -156,10 +157,11 @@ data MarketplaceConfig = MarketplaceConfig
 instance FromJSON MarketplaceConfig where
   parseJSON = withObject "MarketplaceConfig" $ \o -> do
     checkClosedKeys ["host", "max_bytes", "download_thresholds"] o
-    host <- o .: "host"                >>= requireNonEmptyText
+    hostRaw <- o .: "host" >>= requireNonEmptyText
+    host <- either fail pure (validateHostOnly hostRaw)
     maxB <- o .: "max_bytes"           >>= requireExactInt 1024 10485760
     ts   <- o .: "download_thresholds" >>= requireStrictlyAscending
-    pure (MarketplaceConfig (T.toLower host) maxB ts)
+    pure (MarketplaceConfig host maxB ts)
 
 data PortfolioConfig = PortfolioConfig
   { pcSlots          :: !Integer
@@ -207,13 +209,14 @@ data PublicationSource = PublicationSource
 instance FromJSON PublicationSource where
   parseJSON = withObject "PublicationSource" $ \o -> do
     checkClosedKeys ["name", "host", "path", "allowed_languages"] o
-    name  <- o .: "name" >>= requireNonEmptyText
-    host  <- o .: "host" >>= requireNonEmptyText
-    path  <- o .: "path" >>= requireNonEmptyText
+    name    <- o .: "name" >>= requireNonEmptyText
+    hostRaw <- o .: "host" >>= requireNonEmptyText
+    host    <- either fail pure (validateHostOnly hostRaw)
+    path    <- o .: "path" >>= requireNonEmptyText
     unless ("/" `T.isPrefixOf` path) $ fail "publication source path must start with /"
     langs <- o .: "allowed_languages" >>= mapM requireNonEmptyText
     when (null langs) $ fail "allowed_languages must not be empty"
-    pure (PublicationSource name (T.toLower host) path langs)
+    pure (PublicationSource name host path langs)
 
 data PublicationsConfig = PublicationsConfig
   { pubMaxItems         :: !Int
