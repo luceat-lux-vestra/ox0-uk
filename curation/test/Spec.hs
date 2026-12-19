@@ -25,6 +25,7 @@ import Ox0.Crypto.Sha256 (sha256Hex)
 import qualified Data.Map.Strict as Map
 import Ox0.Evidence.Collectors
   ( EpRepoMeta (..)
+  , collectCuratedData
   , extractEpPublicRepoMeta
   , extractJetBrainsLocator
   , extractLiveOwnerRepos
@@ -36,6 +37,7 @@ import Ox0.Evidence.Collectors
   )
 import Ox0.Evidence.Types
   ( CuratedSiteData (..)
+  , EvidenceBundle (..)
   , FeaturedCard (..)
   , FocusCard (..)
   , OverviewMetrics (..)
@@ -90,7 +92,7 @@ import Ox0.Text.Matcher
   ( ImpactSignalKey (..)
   , detectImpactSignals
   )
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, createDirectoryLink, doesDirectoryExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
 
@@ -768,5 +770,100 @@ main = do
       assert "extractEpPublicRepoMeta ignores custom fields on private-repository EP items"
         (Map.null (extractEpPublicRepoMeta "luceat-lux-vestra" privVal))
     Left err -> putStrLn ("FAIL: privEpJson decode: " <> err) >> exitFailure
+
+  -- 26. Regression: StrictXml rejects whitespace between '/' and '>' in start tags
+  let slashWsSitemap = TE.encodeUtf8 ("<urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> httpsP <> oxHost <> "/</loc><lastmod/ ></url></urlset>")
+      slashAttrSitemap = TE.encodeUtf8 ("<urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> httpsP <> oxHost <> "/</loc><note text=\"a/ b\">ok/ text</note></url></urlset>")
+  assert "parseSitemapUrls rejects whitespace between '/' and '>' in empty-element tag"
+    (case parseSitemapUrls 65536 10 slashWsSitemap of Left _ -> True; Right _ -> False)
+  assert "parseSitemapUrls allows '/ ' inside quoted attributes and text content"
+    (parseSitemapUrls 65536 10 slashAttrSitemap == Right [httpsP <> oxHost <> "/"])
+
+  -- 27. Regression: Contract forbids <noscript>, <xmp>, and <textarea> parser-differential tags
+  let noscriptArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<noscript><p title=\"</noscript><script>alert(1)</script>\"></noscript>" }
+  assert "validatePublicSite rejects <noscript> rawtext/RCDATA differential payload"
+    (case validatePublicSite pol noscriptArt of Left _ -> True; Right _ -> False)
+
+  -- 28. Regression: Symlink-aliased state path inside staging directory MUST be rejected
+  eAliasState <- withTempDir "ox0-test-alias-iso" $ \tmpDir -> do
+    let stageDir = tmpDir </> "stage"
+        aliasDir = tmpDir </> "alias"
+    createDirectoryLink tmpDir aliasDir
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" stageDir (Just (aliasDir </> "stage" </> "focus-state.json")) healthyLiveTransport Nothing Nothing
+  assert "runCurateAndStage rejects symlink-aliased state file path inside staging directory"
+    (case eAliasState of Left _ -> True; Right _ -> False)
+
+  -- 29. Regression: Collectors handle forbidden description, empty EP, Marketplace ID dedup, XML-ID fallback warning, and incomplete listing live-link loss
+  let nowIso = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" now)
+      reposJson = TE.encodeUtf8 $ T.concat
+        [ "[{" , "\"id\":101,\"name\":\"alpha-tool\",\"html_url\":\"" , httpsP , ghHost , "luceat-lux-vestra/alpha-tool\","
+        , "\"description\":\"Migrated from stats.ox0.uk internal host\",\"language\":\"Kotlin\","
+        , "\"homepage\":\"" , httpsP , jbHost , "/plugin/1347-alpha\",\"topics\":[\"kotlin\"],\"stargazers_count\":20,"
+        , "\"pushed_at\":\"" , nowIso , "\",\"archived\":false,\"fork\":false,\"private\":false},"
+        , "{\"id\":102,\"name\":\"alpha-alias\",\"html_url\":\"" , httpsP , ghHost , "luceat-lux-vestra/alpha-alias\","
+        , "\"description\":\"Companion plugin\",\"language\":\"Kotlin\","
+        , "\"homepage\":\"" , httpsP , jbHost , "/plugin/index?xmlId=org.intellij.scala\",\"topics\":[],\"stargazers_count\":5,"
+        , "\"pushed_at\":\"" , nowIso , "\",\"archived\":false,\"fork\":false,\"private\":false},"
+        , "{\"id\":103,\"name\":\"beta-xml\",\"html_url\":\"" , httpsP , ghHost , "luceat-lux-vestra/beta-xml\","
+        , "\"description\":\"XML fallback test\",\"language\":\"Kotlin\","
+        , "\"homepage\":\"" , httpsP , jbHost , "/plugin/index?xmlId=com.example.missing\",\"topics\":[],\"stargazers_count\":1,"
+        , "\"pushed_at\":\"" , nowIso , "\",\"archived\":false,\"fork\":false,\"private\":false}]"
+        ]
+      commitsJson = TE.encodeUtf8 ("[{\"commit\":{\"author\":{\"date\":\"" <> nowIso <> "\"}}},{\"commit\":{\"author\":{\"date\":\"" <> nowIso <> "\"}}}]")
+      emptyEpResp = TE.encodeUtf8 "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null},\"nodes\":[]}}}}}"
+      mockCollectorTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] reposJson))
+          u | "/graphql" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] emptyEpResp))
+          u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] commitsJson))
+          u | "/readme" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "README"))
+          u | "/releases/latest" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] (TE.encodeUtf8 ("{\"tag_name\":\"v1.0.0\",\"draft\":false,\"prerelease\":false,\"published_at\":\"" <> nowIso <> "\"}"))))
+          u | "/api/plugins/1347" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{\"id\":1347,\"downloads\":5000}"))
+          u | "/api/plugins/intellij/org.intellij.scala" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{\"id\":1347,\"downloads\":5000}"))
+          u | "/api/plugins/intellij/com.example.missing" `T.isInfixOf` u -> pure (Right (HttpResponse 503 [] "unavailable"))
+          u | "/api/searchPlugins" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{\"plugins\":[]}"))
+          u | "/search/issues" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{\"total_count\":0,\"incomplete_results\":false,\"items\":[]}"))
+          u | "/repos/luceat-lux-vestra/vanished-repo" `T.isInfixOf` u -> pure (Right (HttpResponse 404 [] "Not Found"))
+          _ -> pure (Right (HttpResponse 200 [] "<rss><channel></channel></rss>"))
+
+  (bNoEp, _) <- collectCuratedData pol mockCollectorTransport Nothing Nothing Nothing Nothing
+  assert "forbidden host in ghrDescription falls back to safe description"
+    (all (\c -> not ("stats.ox0.uk" `T.isInfixOf` fcardDescription c)) (csdFocus (ebSiteData bNoEp)))
+  assert "Marketplace numeric and XML-ID aliases sharing id deduplicate in omTotalInstalls"
+    (omTotalInstalls (csdOverview (ebSiteData bNoEp)) == 5000)
+  assert "XML-ID direct 503 preserves warning when search fallback finds no exact match"
+    (not (null (ebWarnings bNoEp)))
+
+  (bEmptyEp, _) <- collectCuratedData pol mockCollectorTransport Nothing (Just "fake-ep-token") Nothing Nothing
+  assert "authoritative empty EP project keeps 0 discovered projects instead of falling back to public owner repos"
+    (omActiveProjects (csdOverview (ebSiteData bEmptyEp)) == 0)
+
+  -- 30. Regression: Confirmed visibility loss without warnings routes to safe_shell instead of fresh
+  let liveHtmlWithVanished = TE.encodeUtf8 ("<a href=\"" <> httpsP <> ghHost <> "luceat-lux-vestra/vanished-repo\">Vanished</a>")
+      cleanVisLossTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | u == oxBase -> pure (Right (HttpResponse 200 [("last-modified", recentHttpDate)] (pasIndexHtml art <> liveHtmlWithVanished)))
+          u | u == oxBase <> "styles.css" -> pure (Right (HttpResponse 200 [] (pasStylesCss art)))
+          u | u == oxBase <> "robots.txt" -> pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
+          u | u == oxBase <> "sitemap.xml" -> pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | "/repos?type=owner" `T.isInfixOf` u ->
+            pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
+              [ "[{\"id\":101,\"name\":\"alpha-tool\",\"html_url\":\"" , httpsP , ghHost , "luceat-lux-vestra/alpha-tool\","
+              , "\"description\":\"Clean tool\",\"language\":\"Kotlin\",\"homepage\":null,\"topics\":[],\"stargazers_count\":20,"
+              , "\"pushed_at\":\"" , nowIso , "\",\"archived\":false,\"fork\":false,\"private\":false}]"
+              ])))
+          u | "/repos/luceat-lux-vestra/vanished-repo" `T.isInfixOf` u -> pure (Right (HttpResponse 404 [] "Not Found"))
+          u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] commitsJson))
+          u | "/readme" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "README"))
+          u | "/releases/latest" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] (TE.encodeUtf8 ("{\"tag_name\":\"v1.0.0\",\"draft\":false,\"prerelease\":false,\"published_at\":\"" <> nowIso <> "\"}"))))
+          u | "/search/issues" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{\"total_count\":0,\"incomplete_results\":false,\"items\":[]}"))
+          _ -> pure (Right (HttpResponse 200 [] "<rss><channel></channel></rss>"))
+  eVisLoss <- withTempDir "ox0-test-vis-loss" $ \tmpDir ->
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") Nothing cleanVisLossTransport Nothing Nothing
+  case eVisLoss of
+    Left err -> putStrLn ("FAIL: vis-loss test: " <> err) >> exitFailure
+    Right rec ->
+      assert "confirmed visibility loss without warnings routes to safe_shell instead of fresh"
+        (rcMode rec == "safe_shell" && rcDeploy rec)
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."

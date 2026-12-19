@@ -26,7 +26,7 @@ import Data.Char (isAlphaNum, isDigit)
 import Data.List (sort, sortBy)
 import qualified Data.List as L
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..), comparing)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -75,6 +75,7 @@ import Ox0.Proof.Impact
   , selectImpact
   )
 import Ox0.Proof.Selection (SelectItem (..), selectTopDistinct)
+import Ox0.Site.Contract (containsForbiddenHost)
 import Ox0.Text.Matcher (ImpactSignalKey (..), detectImpactSignals)
 import Text.HTML.TagSoup (Tag (..), parseTags)
 import Text.Read (readMaybe)
@@ -175,23 +176,28 @@ instance FromJSON GhSearchItem where
       <*> o .:? "closed_at"
       <*> o .:? "draft"
 
-newtype MpPlugin = MpPlugin
-  { mpDownloads :: Integer
+data MpPlugin = MpPlugin
+  { mpId        :: !(Maybe Integer)
+  , mpDownloads :: !Integer
   } deriving (Eq, Show)
 
 instance FromJSON MpPlugin where
   parseJSON = withObject "MpPlugin" $ \o ->
-    MpPlugin <$> (o .:? "downloads" .!= 0)
+    MpPlugin
+      <$> o .:? "id"
+      <*> (o .:? "downloads" .!= 0)
 
 data MpSearchEntry = MpSearchEntry
-  { mseXmlId     :: !(Maybe Text)
+  { mseId        :: !(Maybe Integer)
+  , mseXmlId     :: !(Maybe Text)
   , mseDownloads :: !Integer
   } deriving (Eq, Show)
 
 instance FromJSON MpSearchEntry where
   parseJSON = withObject "MpSearchEntry" $ \o ->
     MpSearchEntry
-      <$> o .:? "xmlId"
+      <$> o .:? "id"
+      <*> o .:? "xmlId"
       <*> (fromMaybe 0 <$> o .:? "downloads")
 
 newtype MpSearchResponse = MpSearchResponse
@@ -367,7 +373,7 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
       rawPublicNames = Set.fromList [T.toLower (ghrName r) | r <- Map.elems rawRepoMap, not (ghrPrivate r)]
       liveRepoNames = maybe [] (extractLiveOwnerRepos (polOwner pol)) mLiveHtml
       missingLiveNames =
-        if ghListingOk && isJust mLiveHtml
+        if isJust mLiveHtml
           then [n | n <- liveRepoNames, Set.notMember n rawPublicNames]
           else []
   (confirmedLiveLoss, recoveredRepos, visWarns) <- confirmMissingLiveRepos pol transport mGhToken (take 20 missingLiveNames)
@@ -375,10 +381,9 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
       projects  = buildDiscoveredProjects pol repoMap mEpMetaMap
       publicIds = Set.fromList [ghrId r | r <- Map.elems repoMap, not (ghrPrivate r)]
       visFailure =
-        ghListingOk
-          && (if isJust mLiveHtml
-                then confirmedLiveLoss
-                else any (`Set.notMember` publicIds) prevSel)
+        if isJust mLiveHtml
+          then confirmedLiveLoss
+          else ghListingOk && any (`Set.notMember` publicIds) prevSel
 
   (evMap, evWarns, evNotices)     <- fetchProjectEvidence pol now transport mGhToken projects
   (pkgMap, pkgWarns)              <- fetchPackageAdoption pol transport projects
@@ -561,6 +566,12 @@ buildDiscoveredProjects pol repoMap mEpMeta =
         , inScope nameLow
         ]
 
+      sp = polSite pol
+      safePublicText mTxt =
+        case nonEmptyText mTxt of
+          Just t | not (containsForbiddenHost sp t) -> Just t
+          _                                         -> Nothing
+
       toDiscovered r =
         let nameLow  = T.toLower (ghrName r)
             mMeta    = mEpMeta >>= Map.lookup nameLow
@@ -568,12 +579,12 @@ buildDiscoveredProjects pol repoMap mEpMeta =
             supports = case Map.lookup suppKey repoMap of
                          Just sr | not (ghrPrivate sr) && not (ghrArchived sr) -> [ghrName sr]
                          _ -> []
-            lang     = fromMaybe "" (nonEmptyText (ghrLanguage r))
-            dispName = fromMaybe (ghrName r) (mMeta >>= epDisplayName)
-            cat      = case mMeta >>= epCategory of
+            lang     = fromMaybe "" (safePublicText (ghrLanguage r))
+            dispName = fromMaybe (ghrName r) (safePublicText (mMeta >>= epDisplayName))
+            cat      = case safePublicText (mMeta >>= epCategory) of
                          Just c  -> Just c
-                         Nothing -> firstNonEmptyTopic (ghrTopics r)
-            desc     = fromMaybe ("Open-source repository " <> ghrName r <> ".") (nonEmptyText (ghrDescription r))
+                         Nothing -> firstNonEmptyTopic (filter (not . containsForbiddenHost sp) (ghrTopics r))
+            desc     = fromMaybe ("Open-source repository " <> ghrName r <> ".") (safePublicText (ghrDescription r))
         in DiscoveredProject
              { dpId           = ghrId r
              , dpName         = ghrName r
@@ -878,17 +889,21 @@ fetchEpProjectMetadata pol transport (Just tok) = go (1 :: Int) Nothing Map.empt
                   if hasGraphQlErrors val
                     then pure (Nothing, [CollectionWarning "github.com/graphql/ep" "GraphQL response contained errors"])
                     else
-                      let pageMeta = extractEpPublicRepoMeta owner val
-                          merged   = Map.unionWith mergeEpMeta acc pageMeta
-                          hasNext  = lookupPath ["data", "user", "projectV2", "items", "pageInfo", "hasNextPage"] val == Just (Bool True)
-                          nextCur  = case lookupPath ["data", "user", "projectV2", "items", "pageInfo", "endCursor"] val of
-                                       Just (String c) | not (T.null c) -> Just c
-                                       _                                -> Nothing
-                      in if hasNext && isJust nextCur
-                           then go (page + 1) nextCur merged
-                           else if Map.null merged
-                             then pure (Nothing, [CollectionWarning "github.com/graphql/ep" "no public repositories resolved from EP project"])
-                             else pure (Just merged, [])
+                      case lookupPath ["data", "user", "projectV2", "items", "nodes"] val of
+                        Just (Array _) ->
+                          let pageMeta = extractEpPublicRepoMeta owner val
+                              merged   = Map.unionWith mergeEpMeta acc pageMeta
+                              hasNext  = lookupPath ["data", "user", "projectV2", "items", "pageInfo", "hasNextPage"] val == Just (Bool True)
+                              nextCur  = case lookupPath ["data", "user", "projectV2", "items", "pageInfo", "endCursor"] val of
+                                           Just (String c) | not (T.null c) -> Just c
+                                           _                                -> Nothing
+                          in if hasNext && isJust nextCur
+                               then go (page + 1) nextCur merged
+                               else if Map.null merged
+                                 then pure (Just Map.empty, [CollectionWarning "github.com/graphql/ep" "no public repositories resolved from EP project"])
+                                 else pure (Just merged, [])
+                        _ ->
+                          pure (Nothing, [CollectionWarning "github.com/graphql/ep" "GraphQL response missing projectV2 items"])
 
 hasGraphQlErrors :: Value -> Bool
 hasGraphQlErrors (Object o) =
@@ -1072,6 +1087,11 @@ fetchPackageAdoption pol transport projects = go False projects Map.empty []
     mpCfg = pcMarketplace (polPortfolio pol)
     crCfg = dcCratesIo (polDiscovery pol)
 
+    mkJbKey mPid fallbackKey =
+      case mPid of
+        Just pid | pid > 0 -> "jb:id:" <> T.pack (show pid)
+        _                  -> fallbackKey
+
     searchXmlIdFallback xmlId = do
       let term = urlEncodeSegment (lastDotSegment xmlId)
           url  = httpsScheme <> mpHost mpCfg <> "/api/searchPlugins?search=" <> term
@@ -1081,9 +1101,12 @@ fetchPackageAdoption pol transport projects = go False projects Map.empty []
         Right resp | hresStatus resp == 200 ->
           case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
             Right (MpSearchResponse plugins) ->
-              case [mseDownloads x | x <- plugins, mseXmlId x == Just xmlId] of
-                (dls:_) -> pure (Just (max 0 dls), [])
-                []      -> pure (Nothing, [])
+              case [ (mkJbKey (mseId x) ("jb:xml:" <> T.toLower xmlId), max 0 (mseDownloads x))
+                   | x <- plugins
+                   , mseXmlId x == Just xmlId
+                   ] of
+                (found:_) -> pure (Just found, [])
+                []        -> pure (Nothing, [])
             Left err ->
               pure (Nothing, [CollectionWarning (mpHost mpCfg) (T.pack err)])
         Right resp ->
@@ -1101,8 +1124,9 @@ fetchPackageAdoption pol transport projects = go False projects Map.empty []
           case res of
             Right resp | hresStatus resp == 200 ->
               case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
-                Right (MpPlugin dls) ->
-                  go cratesQueried ps (Map.insert (dpId p) (PackageAdoption ("jb:id:" <> T.pack (show mid)) (max 0 dls) "Marketplace" Nothing) acc) warns
+                Right (MpPlugin mPid dls) ->
+                  let key = mkJbKey mPid ("jb:id:" <> T.pack (show mid))
+                  in go cratesQueried ps (Map.insert (dpId p) (PackageAdoption key (max 0 dls) "Marketplace" Nothing) acc) warns
                 Left err ->
                   go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
             Right resp ->
@@ -1114,20 +1138,28 @@ fetchPackageAdoption pol transport projects = go False projects Map.empty []
           -- Prefer exact xmlId lookup before falling back to URL-encoded searchPlugins.
           let directUrl = httpsScheme <> mpHost mpCfg <> "/api/plugins/intellij/" <> urlEncodeSegment xmlId
               directReq = mkGetRequest directUrl [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
+              runFallback mDirectWarn = do
+                (mFound, ws) <- searchXmlIdFallback xmlId
+                case mFound of
+                  Just (key, dls) ->
+                    go cratesQueried ps (Map.insert (dpId p) (PackageAdoption key dls "Marketplace" Nothing) acc) (ws <> warns)
+                  Nothing ->
+                    go cratesQueried ps acc (ws <> maybeToList mDirectWarn <> warns)
           dRes <- runHttpRequest transport directReq
           case dRes of
             Right resp | hresStatus resp == 200 ->
               case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
-                Right (MpPlugin dls) ->
-                  go cratesQueried ps (Map.insert (dpId p) (PackageAdoption ("jb:xml:" <> T.toLower xmlId) (max 0 dls) "Marketplace" Nothing) acc) warns
-                Left _ -> do
-                  (mDls, ws) <- searchXmlIdFallback xmlId
-                  let acc' = maybe acc (\d -> Map.insert (dpId p) (PackageAdoption ("jb:xml:" <> T.toLower xmlId) d "Marketplace" Nothing) acc) mDls
-                  go cratesQueried ps acc' (ws <> warns)
-            _ -> do
-              (mDls, ws) <- searchXmlIdFallback xmlId
-              let acc' = maybe acc (\d -> Map.insert (dpId p) (PackageAdoption ("jb:xml:" <> T.toLower xmlId) d "Marketplace" Nothing) acc) mDls
-              go cratesQueried ps acc' (ws <> warns)
+                Right (MpPlugin mPid dls) ->
+                  let key = mkJbKey mPid ("jb:xml:" <> T.toLower xmlId)
+                  in go cratesQueried ps (Map.insert (dpId p) (PackageAdoption key (max 0 dls) "Marketplace" Nothing) acc) warns
+                Left err ->
+                  runFallback (Just (CollectionWarning (mpHost mpCfg) (T.pack err)))
+            Right resp | hresStatus resp == 404 ->
+              runFallback Nothing
+            Right resp ->
+              runFallback (Just (CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp)))))
+            Left err ->
+              runFallback (Just (CollectionWarning (mpHost mpCfg) (T.pack err)))
 
         Nothing
           | T.toLower (dpLanguage p) == "rust" -> do
@@ -1196,8 +1228,9 @@ fetchPublications pol transport = do
             Left err ->
               pure ([], [CollectionWarning (psHost src) (T.pack err)])
             Right entries ->
-              let allowedLangs = map T.toLower (psAllowedLanguages src)
-                  filtered = filter (isEligibleFeedEntry (psHost src)) entries
+              let sp = polSite pol
+                  allowedLangs = map T.toLower (psAllowedLanguages src)
+                  filtered = filter (\e -> isEligibleFeedEntry (psHost src) e && not (containsForbiddenHost sp (feTitle e)) && not (containsForbiddenHost sp (feLink e))) entries
                   langAllowed = filter (\e -> detectEntryLanguage e `elem` allowedLangs) filtered
                   deduped = deduplicateBilingualEntries langAllowed
                   ranked  =
@@ -1297,7 +1330,7 @@ fetchImpactItems pol now transport mToken = do
         Left err ->
           pure ([], 0, [CollectionWarning "github.com/search/issues" (T.pack err)])
         Right searchResp -> do
-          let candidates = mapMaybe (toImpactCandidate ic now) (gsrItems searchResp)
+          let candidates = mapMaybe (toImpactCandidate (polSite pol) ic now) (gsrItems searchResp)
               proofItems = map fst candidates
               metaByUrl  = Map.fromList [(icUrlKey item, cardMeta) | (item, cardMeta) <- candidates]
               sel        = selectImpact (toProofImpactPolicy ic) proofItems
@@ -1314,8 +1347,8 @@ fetchImpactItems pol now transport mToken = do
                 ]
           pure (cards, max 0 (gsrTotalCount searchResp), incWarns)
 
-toImpactCandidate :: ImpactConfig -> UTCTime -> GhSearchItem -> Maybe (ImpactItem, Text -> Integer -> ImpactCard)
-toImpactCandidate ic now item
+toImpactCandidate :: SitePolicy -> ImpactConfig -> UTCTime -> GhSearchItem -> Maybe (ImpactItem, Text -> Integer -> ImpactCard)
+toImpactCandidate sp ic now item
   | gsiDraft item == Just True = Nothing
   | not ((httpsScheme <> "github.com/") `T.isPrefixOf` gsiHtmlUrl item) = Nothing
   | otherwise =
@@ -1352,7 +1385,8 @@ toImpactCandidate ic now item
           tRank      = floor (utcTimeToPOSIXSeconds eventTime)
           dateTxt    = T.pack (formatTime defaultTimeLocale "%Y-%m-%d" eventTime)
           titleTxt   = T.take (impMaxTitleChars ic) (T.strip (gsiTitle item))
-      in if not meetsLen || T.null titleTxt || (isPr && stateLow == "closed" && not prMerged)
+          leaksHost  = containsForbiddenHost sp titleTxt || containsForbiddenHost sp repoSlug || containsForbiddenHost sp (gsiHtmlUrl item)
+      in if not meetsLen || T.null titleTxt || leaksHost || (isPr && stateLow == "closed" && not prMerged)
            then Nothing
            else
              let proofItem = ImpactItem kind reason rKey uKey (max 0 sc) tRank

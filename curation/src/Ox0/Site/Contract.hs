@@ -14,6 +14,7 @@
 module Ox0.Site.Contract
   ( PublicArtifactSet (..)
   , ContractError (..)
+  , containsForbiddenHost
   , validatePublicSite
   ) where
 
@@ -78,13 +79,22 @@ decodeUtf8Strict name bs =
     Left _    -> Left (ContractError ("invalid UTF-8 in public file: " <> name))
     Right txt -> pure txt
 
+-- | Return 'True' if any forbidden operations host appears raw or obfuscated
+-- via HTML entities, CSS backslash escapes, percent-encoding, or control characters.
+containsForbiddenHost :: SitePolicy -> Text -> Bool
+containsForbiddenHost sp raw = not (null (leakedForbiddenHosts sp raw))
+
+leakedForbiddenHosts :: SitePolicy -> Text -> [Text]
+leakedForbiddenHosts sp raw =
+  let normalized = T.toLower (percentDecode (decodeCssEscapes (percentDecode (decodeHtmlEntities raw))))
+      noCtrl     = T.filter (\c -> c > '\x1f' && c /= '\x7f') normalized
+  in filter (\h -> h `T.isInfixOf` normalized || h `T.isInfixOf` noCtrl) (siteForbiddenHosts sp)
+
 -- | Fail closed if any forbidden operations host appears raw or obfuscated via
 -- HTML entities, CSS backslash escapes, percent-encoding, or control characters.
 forbidOpsHosts :: SitePolicy -> Text -> Text -> Either ContractError ()
 forbidOpsHosts sp ctx raw = do
-  let normalized = T.toLower (percentDecode (decodeCssEscapes (percentDecode (decodeHtmlEntities raw))))
-      noCtrl     = T.filter (\c -> c > '\x1f' && c /= '\x7f') normalized
-      leaked     = filter (\h -> h `T.isInfixOf` normalized || h `T.isInfixOf` noCtrl) (siteForbiddenHosts sp)
+  let leaked = leakedForbiddenHosts sp raw
   unless (null leaked) $
     Left (ContractError ("operations host leaked in " <> ctx <> ": " <> T.intercalate ", " leaked))
 
@@ -179,7 +189,7 @@ validateHtml sp htmlTxt = do
           attrs = [(T.toLower k, v) | (k, v) <- rawAttrs]
       when (length attrs /= Set.size (Set.fromList (map fst attrs))) $
         Left (ContractError ("duplicate attribute on <" <> tag <> ">"))
-      when (tag `elem` ["script", "iframe", "object", "embed", "form", "style", "base", "set", "animate", "animatetransform", "animatemotion", "animatecolor"]) $
+      when (tag `elem` ["script", "noscript", "iframe", "object", "embed", "form", "style", "base", "xmp", "textarea", "set", "animate", "animatetransform", "animatemotion", "animatecolor"]) $
         Left (ContractError ("forbidden tag in zero-JS static site: <" <> tag <> ">"))
       when (tag == "meta" && fmap (T.toLower . T.strip) (lookup "http-equiv" attrs) == Just "refresh") $
         Left (ContractError "forbidden <meta http-equiv=\"refresh\"> in zero-JS static site")

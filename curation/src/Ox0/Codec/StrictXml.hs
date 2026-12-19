@@ -124,7 +124,30 @@ rejectDtdOrEntity = go
                         then Left "XML DTD/ENTITY declarations are forbidden"
                         else if hasInvalidTagWs
                           then Left "XML whitespace immediately after '<' or '</' is forbidden"
-                          else go afterLt
+                          else scanStartTag afterLt
+
+    scanStartTag :: Text -> Either String ()
+    scanStartTag = loop Nothing
+      where
+        loop :: Maybe Char -> Text -> Either String ()
+        loop mQuote s =
+          case T.uncons s of
+            Nothing -> Right ()
+            Just (c, r) ->
+              case mQuote of
+                Just q
+                  | c == q    -> loop Nothing r
+                  | otherwise -> loop mQuote r
+                Nothing
+                  | c == '>'            -> go r
+                  | c == '"' || c == '\'' -> loop (Just c) r
+                  | c == '/' ->
+                      case T.uncons r of
+                        Just (c2, _) | isSpace c2 ->
+                          Left "XML whitespace between '/' and '>' in empty-element tag is forbidden"
+                        _ -> loop Nothing r
+                  | c == '<'            -> go s
+                  | otherwise           -> loop Nothing r
 
 validateTree :: Int -> Element -> Either String ()
 validateTree d el

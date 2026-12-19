@@ -47,8 +47,8 @@ import Ox0.Site.Staging
   , publicFileNames
   , stagePublicArtifacts
   )
-import System.Directory (createDirectoryIfMissing, doesFileExist, makeAbsolute)
-import System.FilePath (normalise, splitDirectories, takeDirectory)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, doesPathExist, makeAbsolute)
+import System.FilePath ((</>), dropTrailingPathSeparator, normalise, splitDirectories, takeDirectory, takeFileName)
 
 data Receipt = Receipt
   { rcMode         :: !Text
@@ -119,11 +119,29 @@ runCurateAndStage policyPath templatePath cssPath stageDir mStatePath transport 
 validateStatePathIsolation :: FilePath -> Maybe FilePath -> IO (Either String ())
 validateStatePathIsolation _ Nothing = pure (Right ())
 validateStatePathIsolation stageDir (Just statePath) = do
-  absStage <- fmap (splitDirectories . normalise) (makeAbsolute stageDir)
-  absState <- fmap (splitDirectories . normalise) (makeAbsolute statePath)
+  absStage <- fmap (splitDirectories . dropTrailingPathSeparator . normalise) (resolvePathAliases stageDir)
+  absState <- fmap (splitDirectories . dropTrailingPathSeparator . normalise) (resolvePathAliases statePath)
   if absStage `isPrefixOf` absState
     then pure (Left ("state file path must be outside staging directory: " <> statePath))
     else pure (Right ())
+
+resolvePathAliases :: FilePath -> IO FilePath
+resolvePathAliases rawPath = do
+  absPath <- fmap (dropTrailingPathSeparator . normalise) (makeAbsolute rawPath)
+  go absPath []
+  where
+    go curr suffix = do
+      ex <- doesPathExist curr
+      if ex
+        then do
+          canon <- canonicalizePath curr
+          pure (normalise (foldl' (</>) canon suffix))
+        else
+          let parent = dropTrailingPathSeparator (takeDirectory curr)
+              name   = takeFileName curr
+          in if parent == curr || null name
+               then pure (normalise (foldl' (</>) curr suffix))
+               else go parent (name : suffix)
 
 runCurateAndStageIsolated
   :: FilePath
@@ -164,7 +182,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath tr
                       liveBeforeHealthy = isLiveHealthy liveBefore
 
                   (mode, exactMatch) <-
-                    if not sourcesDegraded
+                    if not sourcesDegraded && not (ebVisibilityFailure bundle)
                       then pure (ModeFresh, liveArtMatches liveBefore art)
                       else do
                         -- TOCTOU revalidation: re-fetch live site and confirm bytes match before retaining.

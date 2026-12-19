@@ -84,11 +84,11 @@ Zero C FFI bindings (`no libpcre2`, `no libexpat`, `no cryptohash-sha256`,
     on downstream RSS feeds — dropping strictly exact root (`/`), `/tags/`
     listing paths, and empty titles without over-filtering other folder hubs
     (such as `/concepts/`). Upstream Quartz repositories own frontmatter
-    `title`/`date` and `CreatedModifiedDate` fixes; adopting Quartz `pubDate`
-    for display or
-    cross-feed ordering is tracked as a follow-up once upstream publishes real
-    author dates. Deduplicates bilingual `blog.ox0.uk` pairs favoring English,
-    and requires merged PRs or completed high-signal fixes for `KindOutcome`.
+    `title`/`date` and `CreatedModifiedDate` metadata; `Ox0.Proof.Selection`
+    enforces per-source `sourceKey` distinctness so each configured publication
+    source retains its own slot while ordering uniformly by feed timestamp.
+    Deduplicates bilingual `blog.ox0.uk` pairs favoring English, and requires
+    merged PRs or completed high-signal fixes for `KindOutcome`.
 - `Ox0.Site.Render` & `Ox0.Site.Contract` & `Ox0.Site.Staging`: Single-pass
   slot substitution (`{{OVERVIEW_METRICS}}`, `{{FOCUS_ITEMS}}`,
   `{{FEATURED_ITEMS}}`, `{{PUBLICATION_ITEMS}}`, `{{IMPACT_ITEMS}}`), strict
