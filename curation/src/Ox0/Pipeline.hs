@@ -47,8 +47,8 @@ import Ox0.Site.Staging
   , publicFileNames
   , stagePublicArtifacts
   )
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, doesPathExist, makeAbsolute)
-import System.FilePath ((</>), dropTrailingPathSeparator, normalise, splitDirectories, takeDirectory, takeFileName)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, doesPathExist, getSymbolicLinkTarget, makeAbsolute, pathIsSymbolicLink)
+import System.FilePath ((</>), dropTrailingPathSeparator, isAbsolute, normalise, splitDirectories, takeDirectory, takeFileName)
 
 data Receipt = Receipt
   { rcMode         :: !Text
@@ -119,29 +119,54 @@ runCurateAndStage policyPath templatePath cssPath stageDir mStatePath transport 
 validateStatePathIsolation :: FilePath -> Maybe FilePath -> IO (Either String ())
 validateStatePathIsolation _ Nothing = pure (Right ())
 validateStatePathIsolation stageDir (Just statePath) = do
-  absStage <- fmap (splitDirectories . dropTrailingPathSeparator . normalise) (resolvePathAliases stageDir)
-  absState <- fmap (splitDirectories . dropTrailingPathSeparator . normalise) (resolvePathAliases statePath)
-  if absStage `isPrefixOf` absState
-    then pure (Left ("state file path must be outside staging directory: " <> statePath))
-    else pure (Right ())
+  eStage <- resolvePathAliases 32 stageDir
+  eState <- resolvePathAliases 32 statePath
+  case (eStage, eState) of
+    (Left err, _) -> pure (Left ("failed to resolve staging directory path: " <> err))
+    (_, Left err) -> pure (Left ("failed to resolve state file path: " <> err))
+    (Right rStage, Right rState) ->
+      let absStage = splitDirectories (dropTrailingPathSeparator (normalise rStage))
+          absState = splitDirectories (dropTrailingPathSeparator (normalise rState))
+      in if absStage `isPrefixOf` absState
+           then pure (Left ("state file path must be outside staging directory: " <> statePath))
+           else pure (Right ())
 
-resolvePathAliases :: FilePath -> IO FilePath
-resolvePathAliases rawPath = do
-  absPath <- fmap (dropTrailingPathSeparator . normalise) (makeAbsolute rawPath)
-  go absPath []
+resolvePathAliases :: Int -> FilePath -> IO (Either String FilePath)
+resolvePathAliases hopsLeft rawPath
+  | hopsLeft <= 0 =
+      pure (Left ("too many symbolic link levels while resolving path: " <> rawPath))
+  | otherwise = do
+      eAbs <- try (fmap (dropTrailingPathSeparator . normalise) (makeAbsolute rawPath)) :: IO (Either IOException FilePath)
+      case eAbs of
+        Left ex       -> pure (Left (show ex))
+        Right absPath -> go absPath []
   where
     go curr suffix = do
-      ex <- doesPathExist curr
-      if ex
-        then do
-          canon <- canonicalizePath curr
-          pure (normalise (foldl' (</>) canon suffix))
-        else
-          let parent = dropTrailingPathSeparator (takeDirectory curr)
-              name   = takeFileName curr
-          in if parent == curr || null name
-               then pure (normalise (foldl' (</>) curr suffix))
-               else go parent (name : suffix)
+      eIsLink <- try (pathIsSymbolicLink curr) :: IO (Either IOException Bool)
+      case eIsLink of
+        Right True -> do
+          eTarget <- try (getSymbolicLinkTarget curr) :: IO (Either IOException FilePath)
+          case eTarget of
+            Left ex -> pure (Left (show ex))
+            Right target ->
+              let nextBase = if isAbsolute target then target else takeDirectory curr </> target
+                  nextPath = normalise (foldl' (</>) nextBase suffix)
+              in resolvePathAliases (hopsLeft - 1) nextPath
+        _ -> do
+          eEx <- try (doesPathExist curr) :: IO (Either IOException Bool)
+          case eEx of
+            Left ex -> pure (Left (show ex))
+            Right True -> do
+              eCanon <- try (canonicalizePath curr) :: IO (Either IOException FilePath)
+              case eCanon of
+                Left ex     -> pure (Left (show ex))
+                Right canon -> pure (Right (normalise (foldl' (</>) canon suffix)))
+            Right False ->
+              let parent = dropTrailingPathSeparator (takeDirectory curr)
+                  name   = takeFileName curr
+              in if parent == curr || null name
+                   then pure (Right (normalise (foldl' (</>) curr suffix)))
+                   else go parent (name : suffix)
 
 runCurateAndStageIsolated
   :: FilePath
@@ -223,7 +248,11 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath tr
                       -- cryptographically binding pfsLastFreshUtc to the rendered index.html SHA-256.
                       let boundState = nextState { pfsLastFreshHtmlSha256 = Just (sha256Hex (pasIndexHtml art)) }
                       eSave <- if pdFresh dec
-                        then savePersistedState mStatePath boundState
+                        then do
+                          eReIso <- validateStatePathIsolation stageDir mStatePath
+                          case eReIso of
+                            Left err -> pure (Left err)
+                            Right () -> savePersistedState mStatePath boundState
                         else pure (Right ())
                       case eSave of
                         Left err -> pure (Left err)

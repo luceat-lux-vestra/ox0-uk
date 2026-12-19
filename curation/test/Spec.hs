@@ -92,7 +92,7 @@ import Ox0.Text.Matcher
   ( ImpactSignalKey (..)
   , detectImpactSignals
   )
-import System.Directory (createDirectoryIfMissing, createDirectoryLink, doesDirectoryExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink, doesDirectoryExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
 
@@ -865,5 +865,14 @@ main = do
     Right rec ->
       assert "confirmed visibility loss without warnings routes to safe_shell instead of fresh"
         (rcMode rec == "safe_shell" && rcDeploy rec)
+
+  -- 31. Regression: Dangling state-file symlink targeting future staging directory MUST be rejected
+  eDanglingState <- withTempDir "ox0-test-dangling-iso" $ \tmpDir -> do
+    let stageDir  = tmpDir </> "stage"
+        stateLink = tmpDir </> "focus-state.json"
+    createFileLink ("stage" </> "index.html") stateLink
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" stageDir (Just stateLink) healthyLiveTransport Nothing Nothing
+  assert "runCurateAndStage rejects dangling symlink state path pointing into future staging directory"
+    (case eDanglingState of Left _ -> True; Right _ -> False)
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."
