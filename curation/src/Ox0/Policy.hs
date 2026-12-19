@@ -26,7 +26,7 @@ module Ox0.Policy
 
 import Control.Exception (IOException, try)
 import Control.Monad (unless, when)
-import Data.Aeson (FromJSON (..), withObject, (.:), (.:?))
+import Data.Aeson (FromJSON (..), withObject, (.:))
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -201,21 +201,19 @@ data PublicationSource = PublicationSource
   { psName             :: !Text
   , psHost             :: !Text
   , psPath             :: !Text
-  , psSitemapPath      :: !(Maybe Text)
   , psAllowedLanguages :: ![Text]
   } deriving (Eq, Show)
 
 instance FromJSON PublicationSource where
   parseJSON = withObject "PublicationSource" $ \o -> do
-    checkClosedKeys ["name", "host", "path", "sitemap_path", "allowed_languages"] o
+    checkClosedKeys ["name", "host", "path", "allowed_languages"] o
     name  <- o .: "name" >>= requireNonEmptyText
     host  <- o .: "host" >>= requireNonEmptyText
     path  <- o .: "path" >>= requireNonEmptyText
     unless ("/" `T.isPrefixOf` path) $ fail "publication source path must start with /"
-    smap  <- o .:? "sitemap_path"
     langs <- o .: "allowed_languages" >>= mapM requireNonEmptyText
     when (null langs) $ fail "allowed_languages must not be empty"
-    pure (PublicationSource name (T.toLower host) path smap langs)
+    pure (PublicationSource name (T.toLower host) path langs)
 
 data PublicationsConfig = PublicationsConfig
   { pubMaxItems         :: !Int

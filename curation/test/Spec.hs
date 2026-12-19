@@ -16,7 +16,7 @@ import Data.Maybe (isJust, isNothing)
 import Data.Scientific (scientific)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Data.Time (addUTCTime, getCurrentTime)
+import Data.Time (UTCTime (..), addUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Ox0.Codec.StrictJson (requireExactInteger, requireStrictlyAscending)
@@ -39,6 +39,7 @@ import Ox0.Evidence.Types
   , FeaturedCard (..)
   , FocusCard (..)
   , OverviewMetrics (..)
+  , PersistedFocusState (..)
   , PublicationCard (..)
   )
 import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), mergeHeaders)
@@ -685,5 +686,46 @@ main = do
     Right rec ->
       assert "live site appearing healthy on revalidation enters degraded instead of safe_shell"
         (rcMode rec == "degraded" && not (rcDeploy rec))
+
+  -- 18. Regression: <meta http-equiv="refresh"> blocked by Contract validator
+  let metaRefreshArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<meta http-equiv=\"refresh\" content=\"0;url=" <> httpsP <> "evil.example/\">") }
+  assert "validatePublicSite rejects <meta http-equiv=refresh> redirect"
+    (case validatePublicSite pol metaRefreshArt of Left _ -> True; Right _ -> False)
+
+  -- 19. Regression: expanded Matcher benchmark units (rps, KiB, sec)
+  assert "detectImpactSignals recognizes rps, KiB, and sec units"
+    (SigMeasurement `elem` detectImpactSignals "Throughput reached 1200 rps."
+      && SigMeasurement `elem` detectImpactSignals "Buffer used 512 KiB."
+      && SigMeasurement `elem` detectImpactSignals "Completed in 2.5 sec.")
+
+  -- 20. Regression: Render avoids 0+ and emits safe non-empty fallback cards on empty sections
+  let emptyOverview = OverviewMetrics 0 "Refresh pending" 0 "crates.io · plugins.jetbrains.com" 3 "ek · r2a · blog.ox0.uk" 0 "Public GitHub PRs & issues"
+      emptySiteData = CuratedSiteData "2026-12-19T00:00:00Z" emptyOverview [] [] [] []
+  case renderPublicSite pol tmplTxt cssRaw emptySiteData of
+    Left err -> putStrLn ("FAIL: renderPublicSite empty safe shell: " <> err) >> exitFailure
+    Right safeArt -> do
+      assert "empty safe shell passes full 4-file contract validation"
+        (case validatePublicSite pol safeArt of Right () -> True; Left _ -> False)
+      case TE.decodeUtf8' (pasIndexHtml safeArt) of
+        Left _ -> putStrLn "FAIL: safeArt utf8" >> exitFailure
+        Right safeHtml -> do
+          assert "empty safe shell never renders 0+"
+            (not (">0+<" `T.isInfixOf` safeHtml))
+          assert "empty safe shell renders fallback focus and project cards"
+            ("Public activity refresh in progress" `T.isInfixOf` safeHtml
+              && "Featured project cards will repopulate" `T.isInfixOf` safeHtml)
+
+  -- 21. Regression: Retention uses fresher pfsLastFreshUtc when live Last-Modified is > 48h old
+  eFreshStateRetain <- withTempDir "ox0-test-fresh-state" $ \tmpDir -> do
+    let statePath = tmpDir </> "focus-state.json"
+        freshTs   = addUTCTime (-(6 * 3600)) now
+        st        = PersistedFocusState (utctDay now) [] Nothing (Just freshTs)
+    BS.writeFile statePath (BL.toStrict (Aeson.encode st))
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") (Just statePath) staleLiveTransport Nothing Nothing
+  case eFreshStateRetain of
+    Left err -> putStrLn ("FAIL: fresh-state retention test: " <> err) >> exitFailure
+    Right rec ->
+      assert "stale Last-Modified (>48h) with fresh pfsLastFreshUtc (6h) RETAINS instead of degrading"
+        (rcMode rec == "retained" && not (rcDeploy rec))
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."

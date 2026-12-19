@@ -146,7 +146,7 @@ execute mgr hreq = do
         , requestBody     = maybe (requestBody baseReq) RequestBodyBS (hreqBody hreq)
         , requestHeaders  =
             mergeHeaders
-              [ ("User-Agent", "ox0-curation/2.1")
+              [ ("User-Agent", "ox0-curation/2.1 (+https://ox0.uk/)")
               , ("Accept-Encoding", "identity")
               ]
               (hreqHeaders hreq)

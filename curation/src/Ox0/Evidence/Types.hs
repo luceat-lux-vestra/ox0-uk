@@ -90,6 +90,7 @@ data CollectionWarning = CollectionWarning
 data EvidenceBundle = EvidenceBundle
   { ebSiteData          :: !CuratedSiteData
   , ebWarnings          :: ![CollectionWarning]
+  , ebNotices           :: ![CollectionWarning]
   , ebVisibilityFailure :: !Bool
   } deriving (Eq, Show)
 

@@ -11,13 +11,14 @@ module Ox0.Net.Uri
   , uriHostLower
   , uriPathText
   , uriQueryParam
+  , urlEncodeSegment
   ) where
 
 import Data.Char (digitToInt, isAscii, isHexDigit)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Network.HTTP.Types.URI (parseSimpleQuery)
+import Network.HTTP.Types.URI (parseSimpleQuery, urlEncode)
 import Network.URI (URI (..), URIAuth (..), parseURI)
 
 -- | Parse an @https://@ URI strictly per RFC 3986, rejecting:
@@ -91,6 +92,10 @@ uriQueryParam key u =
                _                            -> Nothing
            Nothing -> Nothing
     _ -> Nothing
+
+-- | Percent-encode a single URI path or query component (UTF-8 bytes).
+urlEncodeSegment :: Text -> Text
+urlEncodeSegment = TE.decodeUtf8 . urlEncode True . TE.encodeUtf8
 
 hasPercentNonAscii :: Text -> Bool
 hasPercentNonAscii = go . T.unpack

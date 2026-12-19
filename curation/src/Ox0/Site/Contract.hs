@@ -179,6 +179,8 @@ validateHtml sp htmlTxt = do
         Left (ContractError ("duplicate attribute on <" <> tag <> ">"))
       when (tag `elem` ["script", "iframe", "object", "embed", "form", "style", "base"]) $
         Left (ContractError ("forbidden tag in zero-JS static site: <" <> tag <> ">"))
+      when (tag == "meta" && fmap (T.toLower . T.strip) (lookup "http-equiv" attrs) == Just "refresh") $
+        Left (ContractError "forbidden <meta http-equiv=\"refresh\"> in zero-JS static site")
       when (any (\(k, _) -> "on" `T.isPrefixOf` k || k == "style" || k == "srcset" || k == "imagesrcset" || k == "ping") attrs) $
         Left (ContractError ("forbidden inline handler, style, srcset, or ping attribute on <" <> tag <> ">"))
 

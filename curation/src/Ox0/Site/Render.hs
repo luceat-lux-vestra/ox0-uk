@@ -16,7 +16,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Text.Foreign (lengthWord8)
 import Ox0.Evidence.Types
-import Ox0.Policy (Policy (..), SitePolicy (..))
+import Ox0.Policy (Policy (..), PublicationSource (..), PublicationsConfig (..), SitePolicy (..))
 import Ox0.Site.Contract (PublicArtifactSet (..))
 
 requiredSlots :: [Text]
@@ -42,10 +42,10 @@ renderPublicSite pol tmpl cssBytes dat = do
     requiredSlots
   let replacements =
         [ ("{{OVERVIEW_METRICS}}",  renderOverviewMetrics (csdOverview dat))
-        , ("{{FOCUS_ITEMS}}",       renderFocusCards (csdFocus dat))
-        , ("{{FEATURED_ITEMS}}",    renderFeaturedCards (csdFeatured dat))
-        , ("{{PUBLICATION_ITEMS}}", renderPublicationRows (csdPublications dat))
-        , ("{{IMPACT_ITEMS}}",      renderImpactRows (csdImpact dat))
+        , ("{{FOCUS_ITEMS}}",       renderFocusCards (polOwner pol) (csdFocus dat))
+        , ("{{FEATURED_ITEMS}}",    renderFeaturedCards (polOwner pol) (csdFeatured dat))
+        , ("{{PUBLICATION_ITEMS}}", renderPublicationRows pol (csdPublications dat))
+        , ("{{IMPACT_ITEMS}}",      renderImpactRows (polOwner pol) (csdImpact dat))
         ]
       renderedHtml = substituteSlotsOnce replacements tmpl
       canonical = siteCanonicalUrl (polSite pol)
@@ -115,6 +115,17 @@ formatWithCommas n
     chunksOf3 [] = []
     chunksOf3 xs = take 3 xs : chunksOf3 (drop 3 xs)
 
+formatCountPlus :: Integer -> Text
+formatCountPlus n
+  | n <= 0    = "0"
+  | otherwise = formatWithCommas n <> "+"
+
+httpsPrefix :: Text
+httpsPrefix = "https:" <> "//"
+
+githubProfileUrl :: Text -> Text
+githubProfileUrl owner = httpsPrefix <> "github" <> ".com/" <> owner
+
 renderOverviewMetrics :: OverviewMetrics -> Text
 renderOverviewMetrics om =
   T.unlines
@@ -125,7 +136,7 @@ renderOverviewMetrics om =
     , "          </div>"
     , "          <div class=\"metric-cell\">"
     , "            <dt>Package &amp; Plugin Installs</dt>"
-    , "            <dd class=\"num\">" <> escapeHtml (formatWithCommas (omTotalInstalls om) <> "+") <> "</dd>"
+    , "            <dd class=\"num\">" <> escapeHtml (formatCountPlus (omTotalInstalls om)) <> "</dd>"
     , "            <dd class=\"metric-note\">" <> escapeHtml (omInstallsNote om) <> "</dd>"
     , "          </div>"
     , "          <div class=\"metric-cell\">"
@@ -135,7 +146,7 @@ renderOverviewMetrics om =
     , "          </div>"
     , "          <div class=\"metric-cell\">"
     , "            <dt>Upstream Contributions</dt>"
-    , "            <dd class=\"num\">" <> escapeHtml (formatWithCommas (omUpstreamCount om) <> "+") <> "</dd>"
+    , "            <dd class=\"num\">" <> escapeHtml (formatCountPlus (omUpstreamCount om)) <> "</dd>"
     , "            <dd class=\"metric-note\">" <> escapeHtml (omUpstreamNote om) <> "</dd>"
     , "          </div>"
     ]
@@ -143,8 +154,16 @@ renderOverviewMetrics om =
 joinMetaParts :: [Text] -> Text
 joinMetaParts = T.intercalate " <span aria-hidden=\"true\">·</span> " . filter (not . T.null)
 
-renderFocusCards :: [FocusCard] -> Text
-renderFocusCards = T.intercalate "\n" . map renderOne
+renderFocusCards :: Text -> [FocusCard] -> Text
+renderFocusCards owner [] =
+  T.unlines
+    [ "            <article class=\"focus-card\">"
+    , "              <p class=\"meta-line\">Status <span aria-hidden=\"true\">·</span> Updating</p>"
+    , "              <h3><a href=\"" <> escapeHtml (githubProfileUrl owner) <> "\">Public activity refresh in progress <span aria-hidden=\"true\">↗</span></a></h3>"
+    , "              <p class=\"card-desc\">Active engineering tracks will repopulate on the next verified public evidence sync.</p>"
+    , "            </article>"
+    ]
+renderFocusCards _ cards = T.intercalate "\n" (map renderOne cards)
   where
     renderOne c =
       let metaLine =
@@ -166,8 +185,16 @@ renderFocusCards = T.intercalate "\n" . map renderOne
            , "            </article>"
            ]
 
-renderFeaturedCards :: [FeaturedCard] -> Text
-renderFeaturedCards = T.intercalate "\n" . map renderOne
+renderFeaturedCards :: Text -> [FeaturedCard] -> Text
+renderFeaturedCards owner [] =
+  T.unlines
+    [ "            <article class=\"project-card\">"
+    , "              <p class=\"meta-line\">Portfolio <span aria-hidden=\"true\">·</span> GitHub</p>"
+    , "              <h3><a href=\"" <> escapeHtml (githubProfileUrl owner <> "?tab=repositories") <> "\">Public repositories <span aria-hidden=\"true\">↗</span></a></h3>"
+    , "              <p class=\"card-desc\">Featured project cards will repopulate on the next verified public evidence sync.</p>"
+    , "            </article>"
+    ]
+renderFeaturedCards _ cards = T.intercalate "\n" (map renderOne cards)
   where
     renderOne c =
       let relPart = case featReleaseTag c of
@@ -181,7 +208,7 @@ renderFeaturedCards = T.intercalate "\n" . map renderOne
                       Just src | "crates" `T.isInfixOf` T.toLower src -> escapeHtml src <> " downloads"
                       Just src | not (T.null src)                     -> escapeHtml src <> " installs"
                       _                                               -> "package installs"
-                in "<span class=\"num\">" <> escapeHtml (formatWithCommas (featDownloads c) <> "+") <> "</span> " <> label
+                in "<span class=\"num\">" <> escapeHtml (formatCountPlus (featDownloads c)) <> "</span> " <> label
               else "<span class=\"num\">" <> escapeHtml (formatWithCommas (featStars c)) <> "</span> GitHub stars"
           metaLine =
             joinMetaParts
@@ -199,8 +226,24 @@ renderFeaturedCards = T.intercalate "\n" . map renderOne
            , "            </article>"
            ]
 
-renderPublicationRows :: [PublicationCard] -> Text
-renderPublicationRows = T.intercalate "\n" . map renderOne
+renderPublicationRows :: Policy -> [PublicationCard] -> Text
+renderPublicationRows pol [] =
+  let (srcName, srcHost, srcUrl) = case pubSources (polPublications pol) of
+        (s:_) -> (psName s, psHost s, httpsPrefix <> psHost s <> "/")
+        []    -> ("Publications", "ox0.uk", siteCanonicalUrl (polSite pol))
+  in T.unlines
+       [ "            <li class=\"index-row\">"
+       , "              <a href=\"" <> escapeHtml srcUrl <> "\">"
+       , "                <span class=\"meta-line\">"
+           <> escapeHtml srcName
+           <> " <span aria-hidden=\"true\">·</span> "
+           <> escapeHtml srcHost
+           <> "</span>"
+       , "                <strong>Publication feed refresh in progress</strong>"
+       , "              </a>"
+       , "            </li>"
+       ]
+renderPublicationRows _ cards = T.intercalate "\n" (map renderOne cards)
   where
     renderOne p =
       T.unlines
@@ -216,8 +259,17 @@ renderPublicationRows = T.intercalate "\n" . map renderOne
         , "            </li>"
         ]
 
-renderImpactRows :: [ImpactCard] -> Text
-renderImpactRows = T.intercalate "\n" . map renderOne
+renderImpactRows :: Text -> [ImpactCard] -> Text
+renderImpactRows owner [] =
+  T.unlines
+    [ "            <li class=\"index-row\">"
+    , "              <a href=\"" <> escapeHtml (githubProfileUrl owner) <> "\">"
+    , "                <span class=\"meta-line\">GitHub <span aria-hidden=\"true\">·</span> " <> escapeHtml owner <> "</span>"
+    , "                <strong>Upstream contribution index refresh in progress</strong>"
+    , "              </a>"
+    , "            </li>"
+    ]
+renderImpactRows _ cards = T.intercalate "\n" (map renderOne cards)
   where
     renderOne i =
       T.unlines

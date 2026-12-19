@@ -54,6 +54,7 @@ data Receipt = Receipt
   , rcExactMatch   :: !Bool
   , rcPolicySha256 :: !Text
   , rcWarnings     :: ![Text]
+  , rcNotices      :: ![Text]
   , rcManifest     :: !(Map.Map FilePath Text)
   } deriving (Eq, Show)
 
@@ -64,6 +65,7 @@ instance ToJSON Receipt where
     , "exact_match"   .= rcExactMatch r
     , "policy_sha256" .= rcPolicySha256 r
     , "warnings"      .= rcWarnings r
+    , "notices"       .= rcNotices r
     , "manifest"      .= rcManifest r
     ]
 
@@ -185,6 +187,7 @@ runCurateAndStage policyPath templatePath cssPath stageDir mStatePath transport 
                             , rcExactMatch   = exactMatch
                             , rcPolicySha256 = digest
                             , rcWarnings     = [cwOrigin w <> ": " <> cwReason w | w <- ebWarnings bundle]
+                            , rcNotices      = [cwOrigin n <> ": " <> cwReason n | n <- ebNotices bundle]
                             , rcManifest     = manifest
                             }
 
@@ -300,16 +303,18 @@ computeLiveAgeSeconds
   -> Integer
   -> Integer
 computeLiveAgeSeconds now mPrev liveAfter liveBefore maxAgeSec =
-  case liveLastModified liveAfter of
-    Just lastMod -> floor (diffUTCTime now lastMod)
-    Nothing ->
-      case liveLastModified liveBefore of
-        Just lastMod -> floor (diffUTCTime now lastMod)
-        Nothing ->
-          case mPrev >>= pfsLastFreshUtc of
-            Just ts -> floor (diffUTCTime now ts)
-            -- Fail closed if no observation timestamp can be established.
-            Nothing -> maxAgeSec + 1
+  let mLastModTs =
+        case liveLastModified liveAfter of
+          Just ts -> Just ts
+          Nothing -> liveLastModified liveBefore
+      mFreshTs = mPrev >>= pfsLastFreshUtc
+      toAge ts = floor (diffUTCTime now ts) :: Integer
+  in case (fmap toAge mLastModTs, fmap toAge mFreshTs) of
+       (Just a, Just b) -> min a b
+       (Just a, Nothing) -> a
+       (Nothing, Just b) -> b
+       -- Fail closed if no observation timestamp can be established.
+       (Nothing, Nothing) -> maxAgeSec + 1
 
 -- | Verify all 4 live files served at @canonical_url@ match the staged artifact bytes,
 -- retrying across bounded intervals to accommodate GitHub Pages CDN cache propagation.

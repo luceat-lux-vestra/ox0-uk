@@ -16,6 +16,8 @@ module Ox0.Evidence.Collectors
   , isEligibleFeedEntry
   ) where
 
+import Control.Concurrent (threadDelay)
+import Control.Monad (when)
 import Data.Aeson (FromJSON (..), Value (..), encode, object, withObject, (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
@@ -49,6 +51,7 @@ import Ox0.Net.Uri
   , uriHostLower
   , uriPathText
   , uriQueryParam
+  , urlEncodeSegment
   )
 import Ox0.Policy
 import Ox0.Proof.Featured
@@ -151,6 +154,7 @@ data GhSearchItem = GhSearchItem
   , gsiStateReason :: !(Maybe Text)
   , gsiPullRequest :: !(Maybe GhPrMeta)
   , gsiBody        :: !(Maybe Text)
+  , gsiCreatedAt   :: !(Maybe UTCTime)
   , gsiUpdatedAt   :: !UTCTime
   , gsiClosedAt    :: !(Maybe UTCTime)
   , gsiDraft       :: !(Maybe Bool)
@@ -166,6 +170,7 @@ instance FromJSON GhSearchItem where
       <*> o .:? "state_reason"
       <*> o .:? "pull_request"
       <*> o .:? "body"
+      <*> o .:? "created_at"
       <*> o .: "updated_at"
       <*> o .:? "closed_at"
       <*> o .:? "draft"
@@ -374,7 +379,7 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
                 then confirmedLiveLoss
                 else any (`Set.notMember` publicIds) prevSel)
 
-  (evMap, evWarns)                <- fetchProjectEvidence pol now transport mGhToken projects
+  (evMap, evWarns, evNotices)     <- fetchProjectEvidence pol now transport mGhToken projects
   (pkgMap, pkgWarns)              <- fetchPackageAdoption pol transport projects
   (pubs, pubWarns)                <- fetchPublications pol transport
   (impactCards, upCount, impWarns) <- fetchImpactItems pol now transport mGhToken
@@ -516,7 +521,7 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
               else mPrevState >>= pfsLastFreshUtc
         }
 
-  pure (EvidenceBundle siteData allWarnings visFailure, nextPersisted)
+  pure (EvidenceBundle siteData allWarnings evNotices visFailure, nextPersisted)
 
 -- | Build the dynamically discovered project catalog strictly from public,
 -- non-archived, non-forked GitHub repositories, scoped by EP #2 enrollment
@@ -970,21 +975,21 @@ fetchProjectEvidence
   -> HttpTransport
   -> Maybe BS.ByteString
   -> [DiscoveredProject]
-  -> IO (Map.Map Integer ProjectEvidence, [CollectionWarning])
-fetchProjectEvidence pol now transport mToken projects = go projects Map.empty []
+  -> IO (Map.Map Integer ProjectEvidence, [CollectionWarning], [CollectionWarning])
+fetchProjectEvidence pol now transport mToken projects = go projects Map.empty [] []
   where
     sinceIso = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
                  (addUTCTime (negate (fromIntegral (fcLookbackDays (polFocus pol)) * 86400)) now))
     hdrs = ghHeaders mToken
 
-    go [] acc warns = pure (acc, reverse warns)
-    go (p:ps) acc warns = do
+    go [] acc warns notices = pure (acc, reverse warns, reverse notices)
+    go (p:ps) acc warns notices = do
       let baseRepoUrl = "https://api.github.com/repos/" <> polOwner pol <> "/" <> dpName p
-      ((commitsN, activeDaysN, isLowerBound), w1) <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
+      ((commitsN, activeDaysN, isLowerBound), w1, n1) <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
       (hasDoc,   w2) <- fetchHasReadme (baseRepoUrl <> "/readme")
       (mRel,     w3) <- fetchStableRelease (baseRepoUrl <> "/releases/latest")
       let ev = ProjectEvidence commitsN activeDaysN isLowerBound hasDoc mRel
-      go ps (Map.insert (dpId p) ev acc) (w3 <> w2 <> w1 <> warns)
+      go ps (Map.insert (dpId p) ev acc) (w3 <> w2 <> w1 <> warns) (n1 <> notices)
 
     extractCommitDay val =
       case lookupPath ["commit", "author", "date"] val of
@@ -1006,7 +1011,7 @@ fetchProjectEvidence pol now transport mToken projects = go projects Map.empty [
         maxCommitPages = 5
         goPage page countAcc daysAcc
           | page > maxCommitPages =
-              pure ((countAcc, toInteger (Set.size daysAcc), True), [CollectionWarning baseUrl "commit history reached 5-page cap before Focus score saturated"])
+              pure ((countAcc, toInteger (Set.size daysAcc), True), [], [CollectionWarning baseUrl "commit history reached 5-page cap before Focus score saturated"])
           | otherwise = do
               let url = baseUrl <> "&page=" <> T.pack (show page)
               res <- runHttpRequest transport (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
@@ -1019,14 +1024,14 @@ fetchProjectEvidence pol now transport mToken projects = go projects Map.empty [
                           exhausted = length arr < 100
                           saturated = nextCount >= minCompleted && toInteger (Set.size nextDays) >= maxUsefulDays
                       in if exhausted
-                           then pure ((nextCount, toInteger (Set.size nextDays), False), [])
+                           then pure ((nextCount, toInteger (Set.size nextDays), False), [], [])
                            else if saturated
-                             then pure ((nextCount, toInteger (Set.size nextDays), True), [])
+                             then pure ((nextCount, toInteger (Set.size nextDays), True), [], [])
                              else goPage (page + 1) nextCount nextDays
-                    Left err -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url (T.pack err)])
-                Right resp | hresStatus resp == 409 && page == 1 -> pure ((0, 0, False), [])
-                Right resp -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp)))])
-                Left err   -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url (T.pack err)])
+                    Left err -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url (T.pack err)], [])
+                Right resp | hresStatus resp == 409 && page == 1 -> pure ((0, 0, False), [], [])
+                Right resp -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp)))], [])
+                Left err   -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), [CollectionWarning url (T.pack err)], [])
 
     fetchHasReadme url = do
       res <- runHttpRequest transport (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
@@ -1057,54 +1062,73 @@ fetchPackageAdoption
   -> HttpTransport
   -> [DiscoveredProject]
   -> IO (Map.Map Integer PackageAdoption, [CollectionWarning])
-fetchPackageAdoption pol transport projects = go projects Map.empty []
+fetchPackageAdoption pol transport projects = go False projects Map.empty []
   where
     mpCfg = pcMarketplace (polPortfolio pol)
     crCfg = dcCratesIo (polDiscovery pol)
 
-    go [] acc warns = pure (acc, reverse warns)
-    go (p:ps) acc warns =
+    searchXmlIdFallback xmlId = do
+      let term = urlEncodeSegment (lastDotSegment xmlId)
+          url  = httpsScheme <> mpHost mpCfg <> "/api/searchPlugins?search=" <> term
+          req  = mkGetRequest url [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
+      res <- runHttpRequest transport req
+      case res of
+        Right resp | hresStatus resp == 200 ->
+          case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
+            Right (MpSearchResponse plugins) ->
+              case [mseDownloads x | x <- plugins, mseXmlId x == Just xmlId] of
+                (dls:_) -> pure (Just (max 0 dls), [])
+                []      -> pure (Nothing, [])
+            Left err ->
+              pure (Nothing, [CollectionWarning (mpHost mpCfg) (T.pack err)])
+        Right resp ->
+          pure (Nothing, [CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp)))])
+        Left err ->
+          pure (Nothing, [CollectionWarning (mpHost mpCfg) (T.pack err)])
+
+    go _ [] acc warns = pure (acc, reverse warns)
+    go cratesQueried (p:ps) acc warns =
       case ghrHomepage (dpRepo p) >>= extractJetBrainsLocator (mpHost mpCfg) of
         Just (JbPluginId mid) -> do
-          let url = "https://" <> mpHost mpCfg <> "/api/plugins/" <> T.pack (show mid)
+          let url = httpsScheme <> mpHost mpCfg <> "/api/plugins/" <> T.pack (show mid)
               req = mkGetRequest url [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
           res <- runHttpRequest transport req
           case res of
             Right resp | hresStatus resp == 200 ->
               case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
                 Right (MpPlugin dls) ->
-                  go ps (Map.insert (dpId p) (PackageAdoption (max 0 dls) "Marketplace" Nothing) acc) warns
+                  go cratesQueried ps (Map.insert (dpId p) (PackageAdoption (max 0 dls) "Marketplace" Nothing) acc) warns
                 Left err ->
-                  go ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
+                  go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
             Right resp ->
-              go ps acc (CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
+              go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
             Left err ->
-              go ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
+              go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
 
         Just (JbXmlId xmlId) -> do
-          let term = lastDotSegment xmlId
-              url  = "https://" <> mpHost mpCfg <> "/api/searchPlugins?search=" <> term
-              req  = mkGetRequest url [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
-          res <- runHttpRequest transport req
-          case res of
+          -- Prefer exact xmlId lookup before falling back to URL-encoded searchPlugins.
+          let directUrl = httpsScheme <> mpHost mpCfg <> "/api/plugins/intellij/" <> urlEncodeSegment xmlId
+              directReq = mkGetRequest directUrl [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
+          dRes <- runHttpRequest transport directReq
+          case dRes of
             Right resp | hresStatus resp == 200 ->
               case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
-                Right (MpSearchResponse plugins) ->
-                  case [mseDownloads x | x <- plugins, mseXmlId x == Just xmlId] of
-                    (dls:_) ->
-                      go ps (Map.insert (dpId p) (PackageAdoption (max 0 dls) "Marketplace" Nothing) acc) warns
-                    [] ->
-                      go ps acc warns
-                Left err ->
-                  go ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
-            Right resp ->
-              go ps acc (CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
-            Left err ->
-              go ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
+                Right (MpPlugin dls) ->
+                  go cratesQueried ps (Map.insert (dpId p) (PackageAdoption (max 0 dls) "Marketplace" Nothing) acc) warns
+                Left _ -> do
+                  (mDls, ws) <- searchXmlIdFallback xmlId
+                  let acc' = maybe acc (\d -> Map.insert (dpId p) (PackageAdoption d "Marketplace" Nothing) acc) mDls
+                  go cratesQueried ps acc' (ws <> warns)
+            _ -> do
+              (mDls, ws) <- searchXmlIdFallback xmlId
+              let acc' = maybe acc (\d -> Map.insert (dpId p) (PackageAdoption d "Marketplace" Nothing) acc) mDls
+              go cratesQueried ps acc' (ws <> warns)
 
         Nothing
           | T.toLower (dpLanguage p) == "rust" -> do
-              let url = "https://" <> crHost crCfg <> "/api/v1/crates/" <> T.toLower (dpName p)
+              -- Respect crates.io crawler policy (<= 1 request/sec) across consecutive Rust repos.
+              when cratesQueried (threadDelay 1000000)
+              let url = httpsScheme <> crHost crCfg <> "/api/v1/crates/" <> urlEncodeSegment (T.toLower (dpName p))
                   req = mkGetRequest url [("Accept", "application/json")] (crMaxBytes crCfg) (10 * 1000 * 1000)
               res <- runHttpRequest transport req
               case res of
@@ -1116,17 +1140,17 @@ fetchPackageAdoption pol transport projects = go projects Map.empty []
                               Just rName -> rName == T.toLower (dpName p)
                               Nothing    -> False
                       in if repoMatches
-                           then go ps (Map.insert (dpId p) (PackageAdoption (max 0 (ciDownloads ci)) (crHost crCfg) (ciMaxStableVersion ci)) acc) warns
-                           else go ps acc warns
+                           then go True ps (Map.insert (dpId p) (PackageAdoption (max 0 (ciDownloads ci)) (crHost crCfg) (ciMaxStableVersion ci)) acc) warns
+                           else go True ps acc warns
                     Left err ->
-                      go ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
+                      go True ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
                 Right resp | hresStatus resp == 404 ->
-                  go ps acc warns
+                  go True ps acc warns
                 Right resp ->
-                  go ps acc (CollectionWarning (crHost crCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
+                  go True ps acc (CollectionWarning (crHost crCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
                 Left err ->
-                  go ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
-          | otherwise -> go ps acc warns
+                  go True ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
+          | otherwise -> go cratesQueried ps acc warns
 
 lastDotSegment :: Text -> Text
 lastDotSegment txt =
@@ -1171,14 +1195,13 @@ fetchPublications pol transport = do
                   filtered = filter (isEligibleFeedEntry (psHost src)) entries
                   langAllowed = filter (\e -> detectEntryLanguage e `elem` allowedLangs) filtered
                   deduped = deduplicateBilingualEntries langAllowed
-                  isQuartzFeed = isJust (psSitemapPath src)
                   ranked  =
                     sortBy
                       (comparing (Down . parseFeedTimestamp . fePublishedAt) <> comparing feLink)
                       deduped
                   cards =
                     [ ( sRank
-                      , if isQuartzFeed then 0 else parseFeedTimestamp (fePublishedAt e)
+                      , parseFeedTimestamp (fePublishedAt e) * 10000 + max 0 (10000 - rankPos)
                       , PublicationCard
                           { pubSource      = psName src
                           , pubHost        = psHost src
@@ -1188,7 +1211,7 @@ fetchPublications pol transport = do
                           , pubLanguage    = detectEntryLanguage e
                           }
                       )
-                    | e <- ranked
+                    | (rankPos, e) <- zip [0..] ranked
                     ]
               in pure (cards, [])
 
@@ -1256,7 +1279,7 @@ fetchImpactItems pol now transport mToken = do
       ic    = polImpact pol
       url   = httpsScheme <> "api.github.com/search/issues?q=author:" <> owner
                 <> "+is:public+-user:" <> owner
-                <> "&sort=updated&order=desc&per_page=20"
+                <> "&sort=updated&order=desc&per_page=100"
       req   = mkGetRequest url (ghHeaders mToken) (2 * 1024 * 1024) (15 * 1000 * 1000)
   res <- runHttpRequest transport req
   case res of
@@ -1295,29 +1318,34 @@ toImpactCandidate ic now item
           isPr       = isJust (gsiPullRequest item)
           prMerged   = isJust (gsiPullRequest item >>= gpmMergedAt)
           stateLow   = T.toLower (gsiState item)
+          reasonLow  = fmap T.toLower (gsiStateReason item)
           reason     = if prMerged
                          then ReasonCompleted
-                         else case (stateLow, fmap T.toLower (gsiStateReason item)) of
-                                ("closed", Just "completed") -> ReasonCompleted
-                                ("closed", _)                -> ReasonNotPlanned
-                                _                            -> ReasonOpen
+                         else case (stateLow, reasonLow) of
+                                ("closed", Just "not_planned") -> ReasonNotPlanned
+                                ("closed", _)                  -> ReasonCompleted
+                                _                              -> ReasonOpen
+          explicitCompletedIssue = not isPr && stateLow == "closed" && reasonLow == Just "completed"
           (sc, sigs) = scoreImpactBody ic body
           recentCutoff = addUTCTime (negate (fromIntegral (impRecentFixDays ic) * 86400)) now
           fixDate
-            | prMerged = gsiPullRequest item >>= gpmMergedAt
-            | not isPr && reason == ReasonCompleted = gsiClosedAt item
-            | otherwise = Nothing
+            | prMerged               = gsiPullRequest item >>= gpmMergedAt
+            | explicitCompletedIssue = gsiClosedAt item
+            | otherwise              = Nothing
           isRecentFix  = maybe False (>= recentCutoff) fixDate
-          -- Require recent verified merged PR or completed high-signal issue for Outcome.
-          kind       = if isRecentFix && (prMerged || (not isPr && reason == ReasonCompleted && sc >= impMinScore ic))
+          -- Require recent verified merged PR or explicitly completed high-signal issue for Outcome.
+          kind       = if isRecentFix && (prMerged || (explicitCompletedIssue && sc >= impMinScore ic))
                          then KindOutcome
                          else KindReport
           meetsLen   = T.compareLength (T.strip body) (impMinBodyChars ic) /= LT || prMerged
           repoSlug   = fromMaybe (gsiRepoUrl item) (T.stripPrefix "https://api.github.com/repos/" (gsiRepoUrl item))
           rKey       = stableKey (T.toLower repoSlug)
           uKey       = stableKey (gsiHtmlUrl item)
-          tRank      = floor (utcTimeToPOSIXSeconds (gsiUpdatedAt item))
-          dateTxt    = T.pack (formatTime defaultTimeLocale "%Y-%m-%d" (gsiUpdatedAt item))
+          eventTime  = fromMaybe (gsiUpdatedAt item) (case fixDate of
+                                                        Just ts -> Just ts
+                                                        Nothing -> gsiCreatedAt item)
+          tRank      = floor (utcTimeToPOSIXSeconds eventTime)
+          dateTxt    = T.pack (formatTime defaultTimeLocale "%Y-%m-%d" eventTime)
           titleTxt   = T.take (impMaxTitleChars ic) (T.strip (gsiTitle item))
       in if not meetsLen || T.null titleTxt || (isPr && stateLow == "closed" && not prMerged)
            then Nothing

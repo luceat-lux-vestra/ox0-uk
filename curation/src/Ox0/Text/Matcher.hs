@@ -49,11 +49,17 @@ hasExpectedActual body =
   let tokens = tokenize body
   in "expected" `elem` tokens && "actual" `elem` tokens
 
--- | Detects concrete quantitative units such as "24ms", "38%", "412 MiB", "1.5 GB".
+-- | Detects concrete quantitative units such as "24ms", "38%", "412 MiB", "1.5 GB", "1200 rps".
 hasNumericMeasurement :: Text -> Bool
 hasNumericMeasurement txt = go (tokenizeWithPercent txt)
   where
-    units = ["mib", "gib", "mb", "gb", "ms", "us", "ns", "%"]
+    units =
+      [ "kib", "mib", "gib"
+      , "kb", "mb", "gb"
+      , "ms", "us", "ns", "sec"
+      , "rps", "qps", "hz", "khz", "mhz", "ghz"
+      , "%"
+      ]
     stripTrailingDot = T.dropWhileEnd (== '.')
     go [] = False
     go (tok:rest)

@@ -87,14 +87,12 @@
         "name": "Knowledge",
         "host": "ek.ox0.uk",
         "path": "/index.xml",
-        "sitemap_path": "/sitemap.xml",
         "allowed_languages": ["en", "ko"]
       },
       {
         "name": "Research",
         "host": "r2a.ox0.uk",
         "path": "/index.xml",
-        "sitemap_path": "/sitemap.xml",
         "allowed_languages": ["en", "ko"]
       },
       {
