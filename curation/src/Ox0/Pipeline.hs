@@ -12,7 +12,6 @@ module Ox0.Pipeline
   ) where
 
 import Control.Exception (IOException, try)
-import Control.Monad (void, when)
 import Data.Aeson (ToJSON (..), encode, object, (.=))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
@@ -64,6 +63,7 @@ import System.Directory
   , pathIsSymbolicLink
   , removeFile
   )
+import System.IO.Error (isDoesNotExistError)
 import System.FilePath
   ( (</>)
   , dropTrailingPathSeparator
@@ -295,8 +295,9 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
               reserveSec       = min 90 (max 0 (totalDeadlineSec `div` 4))
               collectionSec    = max 1 (totalDeadlineSec - reserveSec)
               collectionDeadline = addUTCTime (fromIntegral collectionSec) startedAt
+              liveDeadline = addUTCTime (fromIntegral totalDeadlineSec) startedAt
           -- Snapshot live site before collection for exact-match & TOCTOU retention checks.
-          liveBefore <- fetchLiveSite pol env
+          liveBefore <- fetchLiveSite pol env collectionDeadline
           (bundle, nextState) <-
             collectCuratedDataWithEnv
               pol
@@ -335,7 +336,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
               evaluateFallbackPath :: [CollectionWarning] -> IO (Either String StageDecision)
               evaluateFallbackPath extraWarns = do
                 -- TOCTOU revalidation: re-fetch live site and confirm bytes match before retaining.
-                liveAfter <- fetchLiveSite pol env
+                liveAfter <- fetchLiveSite pol env liveDeadline
                 nowAfter <- reGetTime env
                 let liveAfterHealthy = isLiveHealthy liveAfter
                     liveUnchanged = case (liveBefore, liveAfter) of
@@ -385,7 +386,16 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
               then
                 case buildAndValidateNormal of
                   Right normalArt ->
-                    pure (Right (StageDecision ModeFresh (liveArtMatches liveBefore normalArt) normalArt []))
+                    if liveArtMatches liveBefore normalArt
+                      then do
+                        -- Revalidate after collection; unreachable read-back cannot
+                        -- attest state or authorize overwriting the previous bundle.
+                        current <- fetchLiveSite pol env liveDeadline
+                        pure $ Right $ case current of
+                          LiveUnreachable -> StageDecision ModeDegraded False normalArt
+                            [CollectionWarning "live read-back" "fresh no-op could not be revalidated"]
+                          _ -> StageDecision ModeFresh (liveArtMatches current normalArt) normalArt []
+                      else pure (Right (StageDecision ModeFresh False normalArt []))
                   Left normErr ->
                     evaluateFallbackPath [CollectionWarning "render/contract" (T.pack normErr)]
               else
@@ -417,15 +427,14 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
                           Right () ->
                             if not (pdDeploy dec)
                               then do
-                                eCommit <- savePersistedState mStatePath boundState
-                                removeStaleFile mProposedPath
-                                pure (fmap (const (isJust mStatePath)) eCommit)
+                                cleared <- removeStaleFile mProposedPath
+                                case cleared of
+                                  Left err -> pure (Left err)
+                                  Right () -> fmap (fmap (const (isJust mStatePath))) (savePersistedState mStatePath boundState)
                               else do
                                 eProp <- savePersistedState mProposedPath boundState
                                 pure (fmap (const False) eProp)
-                      else do
-                        removeStaleFile mProposedPath
-                        pure (Right False)
+                      else fmap (fmap (const False)) (removeStaleFile mProposedPath)
                   case eStateRes of
                     Left err -> pure (Left err)
                     Right stateCommitted ->
@@ -492,20 +501,31 @@ savePersistedState (Just fp) st = do
     Left ex  -> pure (Left ("failed to persist Focus state to " <> fp <> ": " <> show ex))
     Right () -> pure (Right ())
 
-removeStaleFile :: Maybe FilePath -> IO ()
-removeStaleFile Nothing = pure ()
+removeStaleFile :: Maybe FilePath -> IO (Either String ())
+removeStaleFile Nothing = pure (Right ())
 removeStaleFile (Just fp) = do
-  ex <- doesFileExist fp
-  when ex $ void (try (removeFile fp) :: IO (Either IOException ()))
+  removed <- try (removeFile fp) :: IO (Either IOException ())
+  pure $ case removed of
+    Left err | not (isDoesNotExistError err) -> Left ("failed to clear proposed Focus state: " <> show err)
+    _ -> Right ()
 
 fetchLiveSite
   :: Policy
   -> RuntimeEnv
+  -> UTCTime
   -> IO LiveSiteStatus
-fetchLiveSite pol env = do
+fetchLiveSite pol env deadline = do
   let base = siteCanonicalUrl (polSite pol)
       maxB = rtMaxLiveFileBytes (polRuntime pol)
-      getOne url = runHttpRequest (reTransport env) (mkGetRequest url [] maxB (10 * 1000 * 1000))
+      getOne url = do
+        now <- reGetTime env
+        let remaining = floor (diffUTCTime deadline now * 1000000) :: Integer
+        if remaining <= 0
+          then pure (Left "live snapshot exceeded curation deadline")
+          else do
+            response <- runHttpRequest (reTransport env) (mkGetRequest url [] maxB (fromInteger (min remaining 10000000)))
+            observed <- reGetTime env
+            pure (if observed >= deadline then Left "live snapshot exceeded curation deadline" else response)
   rIdx <- getOne base
   rCss <- getOne (base <> "styles.css")
   rRob <- getOne (base <> "robots.txt")

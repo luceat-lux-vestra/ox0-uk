@@ -30,7 +30,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 TMP_CFG="$(mktemp)"
-trap 'rm -f "$TMP_CFG"' EXIT
+TMP_FREEZE=""
+trap 'rm -f "$TMP_CFG"; if [[ -n "$TMP_FREEZE" ]]; then rm -f "$TMP_FREEZE"; fi' EXIT
 
 fetch_snapshot() {
   local url="$1"
@@ -71,7 +72,10 @@ GHC_MAJOR="$(printf '%s' "$GHC_VERSION" | sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/')"
 mkdir -p "$(dirname -- "$FREEZE_FILE")"
 # Strip `with-compiler:` from cabal.project.freeze (haskell-actions/setup installs the
 # resolved GHC version directly, and Cabal 3 freeze files carry constraints only).
-grep -Ev '^with-compiler:' "$TMP_CFG" > "$FREEZE_FILE"
+TMP_FREEZE="$(mktemp "$FREEZE_FILE.tmp.XXXXXX")"
+grep -Ev '^with-compiler:' "$TMP_CFG" > "$TMP_FREEZE"
+mv -f -- "$TMP_FREEZE" "$FREEZE_FILE"
+TMP_FREEZE=""
 
 echo "Resolved Stackage LTS: snapshot=${SNAPSHOT} ghc=${GHC_VERSION} ghc_major=${GHC_MAJOR} fallback=${USED_FALLBACK}"
 echo "Wrote Cabal freeze constraints to ${FREEZE_FILE}"

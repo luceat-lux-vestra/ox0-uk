@@ -20,7 +20,7 @@ module Ox0.Codec.StrictXml
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.Char (isSpace)
+import Data.Char (isSpace, ord)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Text (Text)
@@ -111,8 +111,10 @@ rejectDtdOrEntity = go
                       go (T.drop 2 after)
              else if "<!--" `T.isPrefixOf` rest
                then
-                 let (_, after) = T.breakOn "-->" (T.drop 4 rest)
-                 in if T.null after then Right () else go (T.drop 3 after)
+                 let (commentBody, after) = T.breakOn "-->" (T.drop 4 rest)
+                 in if T.null after || "--" `T.isInfixOf` commentBody || "-" `T.isSuffixOf` commentBody
+                      then Left "invalid XML comment"
+                      else go (T.drop 3 after)
                else if "<![CDATA[" `T.isPrefixOf` rest
                  then
                    let (_, after) = T.breakOn "]]>" (T.drop 9 rest)
@@ -187,16 +189,37 @@ validateTree d el
   | d > maxXmlDepth =
       Left ("XML nesting depth exceeds limit " <> show maxXmlDepth)
   | otherwise = do
-      checkNamePrefix (elementName el)
-      mapM_ checkNamePrefix (Map.keys (elementAttributes el))
+      checkQualifiedName (elementName el)
+      mapM_ checkQualifiedName (Map.keys (elementAttributes el))
       mapM_ (validateTree (d + 1)) (childElements el)
 
-checkNamePrefix :: Name -> Either String ()
-checkNamePrefix n =
+checkQualifiedName :: Name -> Either String ()
+checkQualifiedName n = do
+  unless (isNcName (nameLocalName n) && maybe True isNcName (namePrefix n)) $
+    Left "invalid XML element or attribute name"
   case namePrefix n of
     Just p | isNothing (nameNamespace n) && p /= "xml" ->
       Left ("undeclared XML namespace prefix: " <> T.unpack p)
     _ -> Right ()
+
+-- XML 1.0 Fifth Edition Name productions, without ':' because local names
+-- and namespace prefixes are already represented separately by the parser.
+isNcName :: Text -> Bool
+isNcName name = case T.uncons name of
+  Nothing -> False
+  Just (first, rest) -> nameStart first && T.all nameChar rest
+  where
+    nameStart c =
+      let cp = ord c
+      in c == '_' || inRanges cp
+        [ (0x41, 0x5a), (0x61, 0x7a), (0xc0, 0xd6), (0xd8, 0xf6)
+        , (0xf8, 0x2ff), (0x370, 0x37d), (0x37f, 0x1fff), (0x200c, 0x200d)
+        , (0x2070, 0x218f), (0x2c00, 0x2fef), (0x3001, 0xd7ff)
+        , (0xf900, 0xfdcf), (0xfdf0, 0xfffd), (0x10000, 0xeffff)
+        ]
+    nameChar c = nameStart c || c == '-' || c == '.'
+      || inRanges (ord c) [(0x30, 0x39), (0xb7, 0xb7), (0x300, 0x36f), (0x203f, 0x2040)]
+    inRanges n = any (\(lo, hi) -> lo <= n && n <= hi)
 
 -- | Parse @<loc>@ URLs from an XML Sitemap (@<urlset>@) document.
 -- Requires the Sitemap 0.9 namespace, enforces that @<loc>@ appears strictly as

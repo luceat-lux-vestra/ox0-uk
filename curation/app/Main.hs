@@ -4,6 +4,7 @@ module Main (main) where
 
 import Data.Aeson (encode)
 import qualified Data.ByteString.Lazy.Char8 as BLC
+import Data.List (isPrefixOf)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Ox0.Evidence.Types (defaultRuntimeEnv)
@@ -62,8 +63,8 @@ parseCurateFlags :: [String] -> Either String (Maybe FilePath, Maybe FilePath)
 parseCurateFlags = go Nothing Nothing
   where
     go mSt mPr [] = Right (mSt, mPr)
-    go Nothing mPr ("--state" : p : rest) = go (Just p) mPr rest
-    go mSt Nothing ("--proposed-state" : p : rest) = go mSt (Just p) rest
+    go Nothing mPr ("--state" : p : rest) | isPathArgument p = go (Just p) mPr rest
+    go mSt Nothing ("--proposed-state" : p : rest) | isPathArgument p = go mSt (Just p) rest
     go _ _ _ = Left usage
 
 parseVerifyFlags :: [String] -> Either String (Maybe FilePath, Maybe FilePath)
@@ -74,9 +75,12 @@ parseVerifyFlags = go Nothing Nothing
         (Nothing, Nothing) -> Right (Nothing, Nothing)
         (Just p, Just c)   -> Right (Just p, Just c)
         _                  -> Left usage
-    go Nothing mCm ("--proposed-state" : p : rest) = go (Just p) mCm rest
-    go mPr Nothing ("--commit-state" : c : rest)   = go mPr (Just c) rest
+    go Nothing mCm ("--proposed-state" : p : rest) | isPathArgument p = go (Just p) mCm rest
+    go mPr Nothing ("--commit-state" : c : rest) | isPathArgument c = go mPr (Just c) rest
     go _ _ _ = Left usage
+
+isPathArgument :: FilePath -> Bool
+isPathArgument p = not (null p) && not ("--" `isPrefixOf` p)
 
 main :: IO ()
 main = do

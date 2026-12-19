@@ -5,7 +5,7 @@
 require 'psych'
 
 PIN = %r{\A([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)(?:/[a-z0-9_./-]+)?@([0-9a-f]{40})\z}i
-TAG = /\A\s*#\s+(v[0-9]+(?:\.[0-9]+){2}(?:-[a-z0-9.-]+)?)\s*\z/i
+TAG = /\A\s*#\s+(\S+)\s*\z/i
 DOCKER_PIN = %r{\Adocker://\S+@sha256:[0-9a-f]{64}\z}
 
 def mapping(node, path)
@@ -38,6 +38,9 @@ def read_pin(node, path, lines)
   tail = lines.fetch(node.end_line)[node.end_column..]
   tag = TAG.match(tail.sub(/\A(?:\s*[}\]])+/, ''))
   raise "#{location}: missing exact release tag annotation" unless tag
+  unless system("git", "check-ref-format", "refs/tags/#{tag[1]}", out: File::NULL, err: File::NULL)
+    raise "#{location}: invalid upstream Git tag annotation"
+  end
 
   puts [path, node.start_line + 1, match[1], tag[1], match[2]].join("\t")
 end

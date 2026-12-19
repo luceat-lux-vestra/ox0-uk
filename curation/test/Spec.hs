@@ -998,6 +998,21 @@ main = do
       && all (T.isInfixOf "100+ commits in the last") (focusEvidence saturatedCommits)
       && not (any (T.isInfixOf "unexpected further page" . cwReason) (ebWarnings saturatedCommits)))
 
+  let capPage = concatMap (\day -> replicate day (addUTCTime (negate (fromIntegral (day `mod` 10)) * 86400) now)) [1, 2, 97 :: Int]
+      collectCapped withRelease =
+        let transport = HttpTransport $ \req -> case hreqUrl req of
+              u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] (commitPayload capPage)))
+              u | "/releases/latest" `T.isInfixOf` u && not withRelease -> pure (Right (HttpResponse 404 [] ""))
+              _ -> runHttpRequest mockCollectorTransport req
+            env = RuntimeEnv transport (pure now) (const (pure ()))
+        in collectCuratedDataWithEnv pol env (addUTCTime 60 now) Nothing Nothing Nothing Nothing
+      capUnresolved = any (T.isInfixOf "5-page cap" . cwReason) . ebWarnings
+  (cappedWithRelease, _) <- collectCapped True
+  (cappedWithoutRelease, _) <- collectCapped False
+  assert "bounded commit history is unresolved only if verified bonuses leave room for a higher score"
+    (not (capUnresolved cappedWithRelease) && capUnresolved cappedWithoutRelease
+      && any (T.isInfixOf "500+ commits") (focusEvidence cappedWithRelease))
+
   let badCursorEpResp = TE.encodeUtf8 "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"pageInfo\":{\"hasNextPage\":true,\"endCursor\":null},\"nodes\":[{\"content\":{\"repository\":{\"name\":\"alpha-tool\",\"nameWithOwner\":\"luceat-lux-vestra/alpha-tool\",\"isPrivate\":false}},\"fieldValues\":{\"nodes\":[]}}]}}}}}"
       badCursorTransport = HttpTransport $ \req ->
         if "/graphql" `T.isInfixOf` hreqUrl req
@@ -1198,6 +1213,22 @@ main = do
               Right recN ->
                 assert ("exact-match fresh no-op skips deploy and commits state directly: " <> show ((rcMode recN, rcDeploy recN, rcExactMatch recN), rcWarnings recN))
                   (rcMode recN == "fresh" && not (rcDeploy recN) && rcExactMatch recN && rcStateCommitted recN)
+            let driftStage = tmpDir </> "stage-live-drift"
+                driftTransport = HttpTransport $ \req -> do
+                  result <- runHttpRequest (reTransport noSleepEnv) req
+                  when ("/repos?type=owner" `T.isInfixOf` hreqUrl req) $
+                    writeIORef liveArtRef publishedA
+                  pure result
+                driftEnv = noSleepEnv { reTransport = driftTransport }
+            eDrift <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" driftStage (Just committedPath) (Just proposedPath) driftEnv Nothing Nothing
+            committedAfterDrift <- BS.readFile committedPath
+            assert "live changes during collection prevent an exact-match state commit"
+              (case eDrift of
+                Right recD -> rcDeploy recD && not (rcExactMatch recD)
+                  && not (rcStateCommitted recD) && committedAfterDrift == rawCommittedB
+                Left _ -> False)
+            writeIORef liveArtRef stagedBArt
+
             -- Compare the stateless candidate against itself, independent of
             -- the committed Focus selection used by the previous assertions.
             let statelessStage = tmpDir </> "stage-stateless"
@@ -1322,6 +1353,17 @@ main = do
     (case parseSitemapUrls 4096 10 (TE.encodeUtf8 ("<urlset xmlns=\"" <> smapNs <> "\"a=\"1\"><url><loc>" <> oxBase <> "</loc></url></urlset>")) of Left _ -> True; Right _ -> False)
   assert "parseSitemapUrls rejects missing whitespace between XML declaration pseudo-attributes"
     (case parseSitemapUrls 4096 10 (TE.encodeUtf8 ("<?xml version=\"1.0\"encoding=\"UTF-8\"?><urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> oxBase <> "</loc></url></urlset>")) of Left _ -> True; Right _ -> False)
+  assert "XML rejects comments with invalid hyphen separators and invalid qualified names"
+    (all (\doc -> case parseFeedEntries 4096 10 doc of Left _ -> True; Right _ -> False)
+      [ "<rss><channel><!-- ordinary--comment --></channel></rss>"
+      , "<rss><channel><!-- ordinary ---></channel></rss>"
+      , "<rss><channel><4ordinary/></channel></rss>"
+      , "<rss><channel><ordinary 4attr=\"value\"/></channel></rss>"
+      ])
+  assert "XML accepts legitimate Unicode local and attribute names"
+    (case parseFeedEntries 4096 10 (TE.encodeUtf8 "<rss><channel><항목 제목=\"값\"/></channel></rss>") of
+      Right _ -> True
+      Left _  -> False)
   eDotDotState <- withTempDir "ox0-test-dotdot" $ \tmpDir ->
     runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") (Just (tmpDir </> "new" </> ".." </> "stage" </> "index.html")) healthyLiveTransport Nothing Nothing
   assert "runCurateAndStage rejects '..' parent segments in state path"

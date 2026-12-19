@@ -125,14 +125,22 @@ validateCssStrict raw = do
 -- and strings. The public stylesheet uses a single positive feature test,
 -- not a compound query whose qualifiers could disable it on some devices.
 hasReducedMotionMediaQuery :: Text -> Bool
-hasReducedMotionMediaQuery = go
+hasReducedMotionMediaQuery = seekTopLevel 0
   where
-    go t =
-      let (_, rest) = T.breakOn "@media" t
-          afterAt = T.drop 6 rest
-          (prelude, afterBrace) = T.breakOn "{" afterAt
-      in not (T.null rest) && not (T.null afterBrace)
-         && (matchesReducedMotion (stripCssSpace prelude) || go afterAt)
+    seekTopLevel :: Int -> Text -> Bool
+    seekTopLevel 0 t =
+      let (header, rest) = T.break (\c -> c == '{' || c == ';' || c == '}') t
+      in case T.uncons rest of
+           Just ('{', body) ->
+             maybe False (matchesReducedMotion . stripCssSpace) (T.stripPrefix "@media" (stripCssSpace header))
+             || seekTopLevel 1 body
+           Just (_, tailText) -> seekTopLevel 0 tailText
+           Nothing -> False
+    seekTopLevel depth t =
+      case T.uncons (T.dropWhile (\c -> c /= '{' && c /= '}') t) of
+        Just ('{', rest) -> seekTopLevel (depth + 1) rest
+        Just (_, rest)  -> seekTopLevel (depth - 1) rest
+        Nothing          -> False
 
     stripCssSpace = T.dropAround (\c -> c `elem` [' ', '\t', '\r', '\n', '\f'])
 

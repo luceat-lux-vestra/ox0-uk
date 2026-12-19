@@ -275,12 +275,13 @@ data ProjectEvidence = ProjectEvidence
   { peRecentCommits     :: !(Maybe Integer)
   , peActiveDays        :: !Integer
   , peCommitsLowerBound :: !Bool
+  , peCommitPageCapped  :: !Bool
   , peHasReadme         :: !Bool
   , peStableRelease     :: !(Maybe GhRelease)
   } deriving (Eq, Show)
 
 emptyEvidence :: ProjectEvidence
-emptyEvidence = ProjectEvidence Nothing 0 False False Nothing
+emptyEvidence = ProjectEvidence Nothing 0 False False False Nothing
 
 data JetBrainsLocator
   = JbPluginId !Integer
@@ -319,7 +320,7 @@ isHubFeedUrl host rawUrl =
     Left _ -> True
     Right u ->
       let h = uriHostLower u
-          p = T.toLower (uriPathText u)
+          p = uriPathText u
       in h == T.toLower host
            && (p == ""
                  || p == "/"
@@ -507,6 +508,17 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
       proofWt  = Map.findWithDefault 2500 EventProof (fcWeightsMp fc)
       relWt    = Map.findWithDefault 3000 EventRelease (fcWeightsMp fc)
 
+      capWarns =
+        [ CollectionWarning (dpName p) "commit history reached 5-page cap before Focus score stabilized"
+        | p <- projects
+        , let ev = Map.findWithDefault emptyEvidence (dpId p) evMap
+        , peCommitPageCapped ev
+        , let score evidence = computeFocusScore now fc baseWt proofWt relWt p evidence repoMap pkgMap
+              upperEvidence = ev { peRecentCommits = Just (fcMinimumCompleted fc)
+                                 , peActiveDays = fcLookbackDays fc + 1 }
+        , score ev /= score upperEvidence
+        ]
+
       rawFocusCandidates :: [FocusCandidate]
       rawFocusCandidates =
         [ FocusCandidate (dpId p) sc
@@ -631,10 +643,11 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
         , csdImpact       = impactCards
         }
 
-      allWarnings = ghWarns <> epWarns <> visWarns <> evWarns <> pkgWarns <> pubWarns <> impWarns
+      allWarnings = ghWarns <> epWarns <> visWarns <> evWarns <> capWarns <> pkgWarns <> pubWarns <> impWarns
   budgetHit <- readIORef budgetHitRef
+  afterCollection <- remainingMicros ctx
   let colStatus
-        | budgetHit              = CollectionBudgetExhausted
+        | budgetHit || afterCollection <= 0 = CollectionBudgetExhausted
         | visFailure || visUncertain || not (null allWarnings) = CollectionIncomplete
         | otherwise              = CollectionComplete
       nextPersisted = PersistedFocusState
@@ -971,24 +984,24 @@ confirmMissingLiveRepos pol ctx mToken names =
         else do
           let url = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> n
           res <- budgetedRequest ctx (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
+          afterUs <- remainingMicros ctx
+          when (afterUs <= 0) (writeIORef (bcHit ctx) True)
+          let late = afterUs <= 0
+              timedOut = uncertain || late
           case res of
             Right resp | hresStatus resp == 404 ->
-              go ns True rec warns uncertain
+              go ns True rec warns timedOut
             Right resp | hresStatus resp == 200 ->
               case decodeStrictJson (512 * 1024) (hresBody resp) :: Either String GhRepo of
-                Right r | ghrPrivate r -> go ns True rec warns uncertain
+                Right r | ghrPrivate r -> go ns True rec warns timedOut
+                Right _ | late         -> go ns lost rec warns True
                 Right r                -> go ns lost (r : rec) warns uncertain
-                Left err               -> go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
+                Left err               -> go ns lost rec (CollectionWarning url (T.pack err) : warns) timedOut
             Right resp ->
-              go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns) uncertain
-            Left err -> do
-              -- A transient failure within budget is degradation, not lost
-              -- visibility. A request that spends the remaining budget leaves
-              -- visibility uncertain even when no further checks are queued.
-              afterUs <- remainingMicros ctx
-              let exhausted = afterUs <= 0
-              when exhausted (writeIORef (bcHit ctx) True)
-              go ns lost rec (CollectionWarning url (T.pack err) : warns) (uncertain || exhausted)
+              go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns) timedOut
+            Left err ->
+              go ns lost rec (CollectionWarning url (T.pack err) : warns) timedOut
+
 
 -- | Query GitHub Project v2 (EP #2) via GraphQL when @EP_READ_TOKEN@ is
 -- provided, reading both public repository enrollment and optional native
@@ -1168,11 +1181,11 @@ fetchProjectEvidence pol now ctx mToken projects = do
           pure (RepoEvResult (dpId p) emptyEvidence [CollectionWarning (dpName p) "collection time budget exhausted before project evidence"] [])
         else do
           let baseRepoUrl = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> dpName p
-          ((mCommitsN, activeDaysN, isLowerBound), w1, n1) <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
+          ((mCommitsN, activeDaysN, isLowerBound), w1, wasCapped) <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
           (hasDoc,   w2) <- fetchHasReadme (baseRepoUrl <> "/readme")
           (mRel,     w3) <- fetchStableRelease (baseRepoUrl <> "/releases/latest")
-          let ev = ProjectEvidence mCommitsN activeDaysN isLowerBound hasDoc mRel
-          pure (RepoEvResult (dpId p) ev (w1 <> w2 <> w3) n1)
+          let ev = ProjectEvidence mCommitsN activeDaysN isLowerBound wasCapped hasDoc mRel
+          pure (RepoEvResult (dpId p) ev (w1 <> w2 <> w3) [])
 
     extractCommitTime val =
       case lookupPath ["commit", "author", "date"] val >>= validCommitTime of
@@ -1203,8 +1216,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
 
         goPage page hasAny countAcc daysAcc warnsAcc
           | page > maxCommitPages =
-              let capWarn = CollectionWarning baseUrl "commit history reached 5-page cap before Focus score saturated"
-              in pure ((Just countAcc, toInteger (Set.size daysAcc), True), reverse (capWarn : warnsAcc), [])
+              pure ((Just countAcc, toInteger (Set.size daysAcc), True), reverse warnsAcc, True)
           | otherwise = do
               let url = baseUrl <> "&page=" <> T.pack (show page)
               res <- budgetedRequest ctx (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
@@ -1225,14 +1237,14 @@ fetchProjectEvidence pol now ctx mToken projects = do
                           exhausted    = length arr < 100
                           saturated    = nextCount >= minCompleted && toInteger (Set.size nextDays) >= maxUsefulDays
                       in if exhausted
-                           then pure ((Just nextCount, toInteger (Set.size nextDays), False), reverse nextWarns, [])
+                           then pure ((Just nextCount, toInteger (Set.size nextDays), not (null nextWarns)), reverse nextWarns, False)
                            else if saturated
-                             then pure ((Just nextCount, toInteger (Set.size nextDays), True), reverse nextWarns, [])
+                             then pure ((Just nextCount, toInteger (Set.size nextDays), True), reverse nextWarns, False)
                              else goPage (page + 1) nextHasAny nextCount nextDays nextWarns
-                    Left err -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), [])
-                Right resp | hresStatus resp == 409 && page == 1 -> pure ((Just 0, 0, False), reverse warnsAcc, [])
-                Right resp -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc), [])
-                Left err   -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), [])
+                    Left err -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), False)
+                Right resp | hresStatus resp == 409 && page == 1 -> pure ((Just 0, 0, False), reverse warnsAcc, False)
+                Right resp -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc), False)
+                Left err   -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), False)
 
     fetchHasReadme url = do
       res <- budgetedRequest ctx (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
@@ -1487,7 +1499,7 @@ canonicalSlugKey isBilingual url =
           pathRaw  = T.dropWhileEnd (== '/') (uriPathText u)
           qRaw     = uriQueryText u
           normPath =
-            if isBilingual && T.null qRaw
+            if isBilingual
               then stripLangSuffix pathRaw
               else pathRaw
       in hostLow <> normPath <> qRaw
