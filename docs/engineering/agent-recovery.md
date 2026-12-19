@@ -115,6 +115,8 @@ read policy
 -> derive exactly one safe next work unit and its stop condition
 ```
 
+For a local-only work item without a GitHub Issue or PR, replace the GitHub discovery and comparison steps above by reconciling the durable local checkpoint against the available local authority, working tree, and local state before deriving one safe next work unit; retain the GitHub comparison sequence above for GitHub-tracked work.
+
 Classify as `MATCH`, `CHECKPOINT_STALE_BUT_RECONCILABLE`, `EXTERNAL_STATE_MISSING_RETRYABLE`, `CONFLICT`, or `UNKNOWN`.
 
 Material UNKNOWN, UNVERIFIED or insufficient evidence blocks dependent
