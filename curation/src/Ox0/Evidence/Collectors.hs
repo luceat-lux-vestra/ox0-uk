@@ -5,6 +5,7 @@
 module Ox0.Evidence.Collectors
   ( EpRepoMeta (..)
   , collectCuratedData
+  , collectCuratedDataWithEnv
   , rankFocusCandidates
   , scoreImpactBody
   , extractJetBrainsLocator
@@ -16,13 +17,16 @@ module Ox0.Evidence.Collectors
   , isEligibleFeedEntry
   ) where
 
-import Control.Concurrent (threadDelay)
-import Control.Monad (when)
+import Control.Concurrent.Async (mapConcurrently)
+import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
+import Control.Exception (bracket_)
 import Data.Aeson (FromJSON (..), Value (..), encode, object, withObject, (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAlphaNum, isDigit)
+import Data.Containers.ListUtils (nubOrd)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (sort, sortBy)
 import qualified Data.List as L
 import qualified Data.Map.Strict as Map
@@ -32,7 +36,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Data.Time (Day, UTCTime (..), addUTCTime, diffDays, diffUTCTime, getCurrentTime)
+import Data.Time (Day, UTCTime (..), addDays, addUTCTime, diffDays, diffUTCTime)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime, parseTimeM)
 import qualified Data.Vector as V
@@ -224,7 +228,7 @@ data CrateInner = CrateInner
 instance FromJSON CrateInner where
   parseJSON = withObject "CrateInner" $ \o ->
     CrateInner
-      <$> (o .:? "downloads" .!= 0)
+      <$> o .: "downloads"
       <*> o .:? "max_stable_version"
       <*> o .:? "repository"
 
@@ -267,7 +271,7 @@ data PackageAdoption = PackageAdoption
   } deriving (Eq, Show)
 
 data ProjectEvidence = ProjectEvidence
-  { peRecentCommits     :: !Integer
+  { peRecentCommits     :: !(Maybe Integer)
   , peActiveDays        :: !Integer
   , peCommitsLowerBound :: !Bool
   , peHasReadme         :: !Bool
@@ -275,7 +279,7 @@ data ProjectEvidence = ProjectEvidence
   } deriving (Eq, Show)
 
 emptyEvidence :: ProjectEvidence
-emptyEvidence = ProjectEvidence 0 0 False False Nothing
+emptyEvidence = ProjectEvidence Nothing 0 False False Nothing
 
 data JetBrainsLocator
   = JbPluginId !Integer
@@ -357,6 +361,68 @@ signalLabel SigMeasurement       = "measurement"
 -- discover Engineering Portfolio projects (with public owner-repo fallback),
 -- restore bounded Focus hysteresis state across runs, and run all selection
 -- decisions through the LiquidHaskell-verified @Ox0.Proof.*@ core.
+data BudgetCtx = BudgetCtx
+  { bcEnv      :: !RuntimeEnv
+  , bcDeadline :: !UTCTime
+  , bcHit      :: !(IORef Bool)
+  }
+
+data EnrichmentResult = EnrichmentResult
+  { erEvMap       :: !(Map.Map Integer ProjectEvidence)
+  , erEvWarns     :: ![CollectionWarning]
+  , erEvNotices   :: ![CollectionWarning]
+  , erPkgMap      :: !(Map.Map Integer PackageAdoption)
+  , erPkgWarns    :: ![CollectionWarning]
+  , erPubs        :: ![PublicationCard]
+  , erPubWarns    :: ![CollectionWarning]
+  , erImpactCards :: ![ImpactCard]
+  , erUpCount     :: !Integer
+  , erImpWarns    :: ![CollectionWarning]
+  }
+
+emptyEnrichment :: EnrichmentResult
+emptyEnrichment = EnrichmentResult Map.empty [] [] Map.empty [] [] [] [] 0 []
+
+remainingMicros :: BudgetCtx -> IO Integer
+remainingMicros ctx = do
+  nowTs <- reGetTime (bcEnv ctx)
+  pure (floor (diffUTCTime (bcDeadline ctx) nowTs * 1000000))
+
+budgetedRequest :: BudgetCtx -> HttpRequest -> IO (Either String HttpResponse)
+budgetedRequest ctx req = do
+  remUs <- remainingMicros ctx
+  if remUs <= 0
+    then do
+      writeIORef (bcHit ctx) True
+      pure (Left "collection time budget exhausted")
+    else do
+      let capped    = min (toInteger (hreqTimeoutMicro req)) remUs
+          cappedInt = fromInteger (max 1 (min capped (toInteger (maxBound :: Int))))
+      runHttpRequest (reTransport (bcEnv ctx)) (req { hreqTimeoutMicro = cappedInt })
+
+-- | Wait @delayMicros@ ONLY when enough budget remains to both sleep and issue
+-- the subsequent request; otherwise mark budget exhausted without sleeping.
+budgetedDelay :: BudgetCtx -> Int -> IO Bool
+budgetedDelay ctx delayMicros = do
+  remUs <- remainingMicros ctx
+  if remUs <= toInteger delayMicros
+    then do
+      writeIORef (bcHit ctx) True
+      pure False
+    else do
+      reDelay (bcEnv ctx) delayMicros
+      remAfter <- remainingMicros ctx
+      if remAfter <= 0
+        then do
+          writeIORef (bcHit ctx) True
+          pure False
+        else pure True
+
+mapConcurrentlyBounded :: Int -> (a -> IO b) -> [a] -> IO [b]
+mapConcurrentlyBounded maxConc f xs = do
+  sem <- newQSem (max 1 maxConc)
+  mapConcurrently (\x -> bracket_ (waitQSem sem) (signalQSem sem) (f x)) xs
+
 collectCuratedData
   :: Policy
   -> HttpTransport
@@ -366,10 +432,29 @@ collectCuratedData
   -> Maybe BS.ByteString -- ^ Live @index.html@ bytes for live visibility verification
   -> IO (EvidenceBundle, PersistedFocusState)
 collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
-  now <- getCurrentTime
+  let env = defaultRuntimeEnv transport
+  started <- reGetTime env
+  let totalSec   = rtRetainDeadlineSec (polRuntime pol)
+      reserveSec = min 90 (max 0 (totalSec `div` 4))
+      deadline   = addUTCTime (fromIntegral (max 1 (totalSec - reserveSec))) started
+  collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtml
+
+collectCuratedDataWithEnv
+  :: Policy
+  -> RuntimeEnv
+  -> UTCTime -- ^ Shared end-to-end collection deadline (reserving revalidation & staging time)
+  -> Maybe BS.ByteString -- ^ @GITHUB_TOKEN@ (REST / Search)
+  -> Maybe BS.ByteString -- ^ @EP_READ_TOKEN@ (optional Classic PAT for EP #2 GraphQL)
+  -> Maybe PersistedFocusState
+  -> Maybe BS.ByteString -- ^ Live @index.html@ bytes for live visibility verification
+  -> IO (EvidenceBundle, PersistedFocusState)
+collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtml = do
+  now <- reGetTime env
+  budgetHitRef <- newIORef False
   let today = utctDay now
-  (rawRepoMap, ghListingOk, ghWarns) <- fetchGitHubRepos pol transport mGhToken
-  (epScope, epWarns)                 <- fetchEpProjectMetadata pol transport mEpToken
+      ctx   = BudgetCtx env deadline budgetHitRef
+  (rawRepoMap, ghListingOk, ghWarns) <- fetchGitHubRepos pol ctx mGhToken
+  (epScope, epWarns)                 <- fetchEpProjectMetadata pol ctx mEpToken
 
   let (sameDay, prevSel, prevChal) = restoreFocusState pol today mPrevState
       -- Verified visibility failure: prefer repositories actually linked on the
@@ -384,7 +469,7 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
           then [n | n <- liveRepoNames, Set.notMember n rawPublicNames]
           else []
   LiveConfirmResult confirmedLiveLoss recoveredRepos visUncertain visWarns <-
-    confirmMissingLiveRepos pol transport mGhToken missingLiveNames
+    confirmMissingLiveRepos pol ctx mGhToken missingLiveNames
   let repoMap   = Map.union rawRepoMap (Map.fromList [(T.toLower (ghrName r), r) | r <- recoveredRepos])
       projects  = buildDiscoveredProjects pol repoMap epScope
       publicIds = Set.fromList [ghrId r | r <- Map.elems repoMap, not (ghrPrivate r)]
@@ -392,18 +477,29 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
         if isJust mLiveHtml
           then confirmedLiveLoss
           else ghListingOk && any (`Set.notMember` publicIds) prevSel
-      -- When visibility loss is confirmed, bound the remaining enrichment
-      -- requests to a 60-second deadline so safe-shell staging always finishes
-      -- well within the workflow job budget.
-      collectionTransport =
-        if visFailure
-          then withDeadlineTransport (addUTCTime 60 now) transport
-          else transport
 
-  (evMap, evWarns, evNotices)      <- fetchProjectEvidence pol now collectionTransport mGhToken projects
-  (pkgMap, pkgWarns)               <- fetchPackageAdoption pol collectionTransport projects
-  (pubs, pubWarns)                 <- fetchPublications pol collectionTransport
-  (impactCards, upCount, impWarns) <- fetchImpactItems pol now collectionTransport mGhToken
+  -- Short-circuit enrichment when visibility loss is confirmed: SafeShell uses
+  -- approved static links only, so confirmed-loss fallback reaches staging
+  -- immediately without waiting on multi-repo enrichment or pacing delays.
+  enrich <-
+    if visFailure
+      then pure emptyEnrichment
+      else do
+        (evM, evW, evN)   <- fetchProjectEvidence pol now ctx mGhToken projects
+        (pkgM, pkgW)      <- fetchPackageAdoption pol ctx projects
+        (ps, pubW)        <- fetchPublications pol ctx
+        (impC, upC, impW) <- fetchImpactItems pol now ctx mGhToken
+        pure (EnrichmentResult evM evW evN pkgM pkgW ps pubW impC upC impW)
+  let evMap       = erEvMap enrich
+      evWarns     = erEvWarns enrich
+      evNotices   = erEvNotices enrich
+      pkgMap      = erPkgMap enrich
+      pkgWarns    = erPkgWarns enrich
+      pubs        = erPubs enrich
+      pubWarns    = erPubWarns enrich
+      impactCards = erImpactCards enrich
+      upCount     = erUpCount enrich
+      impWarns    = erImpWarns enrich
 
   let fc       = polFocus pol
       baseWt   = Map.findWithDefault 2000 EventMerged (fcWeightsMp fc)
@@ -535,29 +631,23 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
         }
 
       allWarnings = ghWarns <> epWarns <> visWarns <> evWarns <> pkgWarns <> pubWarns <> impWarns
+  budgetHit <- readIORef budgetHitRef
+  let colStatus
+        | budgetHit              = CollectionBudgetExhausted
+        | not (null allWarnings) = CollectionIncomplete
+        | otherwise              = CollectionComplete
       nextPersisted = PersistedFocusState
         { pfsObservedDay         = today
         , pfsSelected            = fsSelected focusState
         , pfsChallenge           = fmap toPersistedChallenge (fsChallenge focusState)
         , pfsLastFreshUtc        =
-            if null allWarnings && not visFailure && not visUncertain
+            if colStatus == CollectionComplete && not visFailure && not visUncertain
               then Just now
               else mPrevState >>= pfsLastFreshUtc
         , pfsLastFreshHtmlSha256 = mPrevState >>= pfsLastFreshHtmlSha256
         }
 
-  pure (EvidenceBundle siteData allWarnings evNotices visFailure visUncertain, nextPersisted)
-
-withDeadlineTransport :: UTCTime -> HttpTransport -> HttpTransport
-withDeadlineTransport deadline base = HttpTransport $ \req -> do
-  nowTs <- getCurrentTime
-  let remMicros = floor (diffUTCTime deadline nowTs * 1000000) :: Integer
-  if remMicros <= 0
-    then pure (Left "collection time budget reserved for safe-shell staging")
-    else
-      let capped    = min (toInteger (hreqTimeoutMicro req)) remMicros
-          cappedInt = fromInteger (max 1 (min capped (toInteger (maxBound :: Int))))
-      in runHttpRequest base (req { hreqTimeoutMicro = cappedInt })
+  pure (EvidenceBundle siteData allWarnings evNotices visFailure visUncertain colStatus, nextPersisted)
 
 -- | Build the dynamically discovered project catalog strictly from public,
 -- non-archived, non-forked GitHub repositories, scoped by EP #2 enrollment
@@ -635,15 +725,6 @@ nonEmptyText (Just t) =
 
 firstNonEmptyTopic :: [Text] -> Maybe Text
 firstNonEmptyTopic = L.find (not . T.null) . map T.strip
-
--- | Order-preserving O(n log n) deduplication replacing O(n^2) 'Data.List.nub'.
-nubOrd :: Ord a => [a] -> [a]
-nubOrd = go Set.empty
-  where
-    go _ [] = []
-    go seen (x:xs)
-      | Set.member x seen = go seen xs
-      | otherwise         = x : go (Set.insert x seen) xs
 
 -- | Summarize the most frequent repository languages dynamically from discovered projects.
 summarizeTopLanguages :: Int -> [DiscoveredProject] -> Text
@@ -740,7 +821,7 @@ computeFocusScore now fc baseWt proofWt relWt proj ev repoMap pkgMap =
         case ghrPushedAt repo of
           Just ts -> max 0 (floor (diffUTCTime now ts / 86400))
           Nothing -> fcLookbackDays fc + 1
-      hasCompletedWork = peRecentCommits ev >= fcMinimumCompleted fc
+      hasCompletedWork = maybe False (>= fcMinimumCompleted fc) (peRecentCommits ev)
       supportActive =
         any
           (\sr ->
@@ -775,11 +856,15 @@ describeFocusEvidence
   -> UTCTime
   -> Text
 describeFocusEvidence fc proj ev mPkg repoMap now =
-  let commitCountTxt =
-        if peCommitsLowerBound ev || peRecentCommits ev >= 500
-          then T.pack (show (peRecentCommits ev)) <> "+"
-          else T.pack (show (peRecentCommits ev))
-      commitPart = commitCountTxt <> " commits in the last " <> T.pack (show (fcLookbackDays fc)) <> " days"
+  let commitPart =
+        case peRecentCommits ev of
+          Nothing -> "commit activity unavailable"
+          Just n ->
+            let countTxt =
+                  if peCommitsLowerBound ev || n >= 500
+                    then T.pack (show n) <> "+"
+                    else T.pack (show n)
+            in countTxt <> " commits in the last " <> T.pack (show (fcLookbackDays fc)) <> " days"
       relPart = case peStableRelease ev of
         Just r  -> "; latest release " <> grlTagName r
         Nothing -> case mPkg >>= paVersion of
@@ -813,10 +898,10 @@ ghHeaders mToken =
 -- decoded cleanly so transient API outages never impersonate visibility loss.
 fetchGitHubRepos
   :: Policy
-  -> HttpTransport
+  -> BudgetCtx
   -> Maybe BS.ByteString
   -> IO (Map.Map Text GhRepo, Bool, [CollectionWarning])
-fetchGitHubRepos pol transport mToken = go (1 :: Int) Map.empty
+fetchGitHubRepos pol ctx mToken = go (1 :: Int) Map.empty
   where
     maxPages = 5
     go page acc
@@ -827,7 +912,7 @@ fetchGitHubRepos pol transport mToken = go (1 :: Int) Map.empty
                 "https://api.github.com/users/" <> polOwner pol
                   <> "/repos?type=owner&per_page=100&sort=updated&page=" <> T.pack (show page)
               req = mkGetRequest url (ghHeaders mToken) (2 * 1024 * 1024) (15 * 1000 * 1000)
-          res <- runHttpRequest transport req
+          res <- budgetedRequest ctx req
           case res of
             Left err ->
               pure (acc, False, [CollectionWarning "github.com/repos" (T.pack err)])
@@ -856,40 +941,47 @@ data LiveConfirmResult = LiveConfirmResult !Bool ![GhRepo] !Bool ![CollectionWar
 
 confirmMissingLiveRepos
   :: Policy
-  -> HttpTransport
+  -> BudgetCtx
   -> Maybe BS.ByteString
   -> [Text]
   -> IO LiveConfirmResult
 confirmMissingLiveRepos _ _ _ [] = pure (LiveConfirmResult False [] False [])
-confirmMissingLiveRepos pol transport mToken names =
+confirmMissingLiveRepos pol ctx mToken names =
   let (toCheck, overflow) = splitAt maxLiveRepoConfirmations names
-      budgetExhausted     = not (null overflow)
-      budgetWarn          =
+      capExhausted        = not (null overflow)
+      capWarn             =
         [ CollectionWarning
             "github.com/repos"
             ("live visibility confirmation cap (" <> T.pack (show maxLiveRepoConfirmations)
               <> ") reached; " <> T.pack (show (length overflow)) <> " live link(s) unchecked")
-        | budgetExhausted
+        | capExhausted
         ]
-  in go toCheck False [] budgetWarn budgetExhausted
+  in go toCheck False [] capWarn capExhausted
   where
     hdrs = ghHeaders mToken
     go [] lost rec warns uncertain = pure (LiveConfirmResult lost (reverse rec) uncertain (reverse warns))
     go (n:ns) lost rec warns uncertain = do
-      let url = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> n
-      res <- runHttpRequest transport (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
-      case res of
-        Right resp | hresStatus resp == 404 ->
-          go ns True rec warns uncertain
-        Right resp | hresStatus resp == 200 ->
-          case decodeStrictJson (512 * 1024) (hresBody resp) :: Either String GhRepo of
-            Right r | ghrPrivate r -> go ns True rec warns uncertain
-            Right r                -> go ns lost (r : rec) warns uncertain
-            Left err               -> go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
-        Right resp ->
-          go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns) uncertain
-        Left err ->
-          go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
+      remUs <- remainingMicros ctx
+      if remUs <= 0
+        then do
+          writeIORef (bcHit ctx) True
+          let w = CollectionWarning "github.com/repos" "collection time budget exhausted during live visibility confirmation"
+          pure (LiveConfirmResult lost (reverse rec) True (reverse (w : warns)))
+        else do
+          let url = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> n
+          res <- budgetedRequest ctx (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
+          case res of
+            Right resp | hresStatus resp == 404 ->
+              go ns True rec warns uncertain
+            Right resp | hresStatus resp == 200 ->
+              case decodeStrictJson (512 * 1024) (hresBody resp) :: Either String GhRepo of
+                Right r | ghrPrivate r -> go ns True rec warns uncertain
+                Right r                -> go ns lost (r : rec) warns uncertain
+                Left err               -> go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
+            Right resp ->
+              go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns) uncertain
+            Left err ->
+              go ns lost rec (CollectionWarning url (T.pack err) : warns) True
 
 -- | Query GitHub Project v2 (EP #2) via GraphQL when @EP_READ_TOKEN@ is
 -- provided, reading both public repository enrollment and optional native
@@ -899,12 +991,12 @@ confirmMissingLiveRepos pol transport mToken names =
 -- configured lookups strictly scoped to confirmed enrollments ('EpScoped').
 fetchEpProjectMetadata
   :: Policy
-  -> HttpTransport
+  -> BudgetCtx
   -> Maybe BS.ByteString
   -> IO (EpDiscoveryScope, [CollectionWarning])
 fetchEpProjectMetadata _ _ Nothing = pure (EpUnconfigured, [])
 fetchEpProjectMetadata _ _ (Just tok) | BS.null tok = pure (EpUnconfigured, [])
-fetchEpProjectMetadata pol transport (Just tok) = go (1 :: Int) Nothing Map.empty
+fetchEpProjectMetadata pol ctx (Just tok) = go (1 :: Int) Nothing Map.empty
   where
     owner    = polOwner pol
     pnum     = dcPortfolioProjectNumber (polDiscovery pol)
@@ -923,7 +1015,7 @@ fetchEpProjectMetadata pol transport (Just tok) = go (1 :: Int) Nothing Map.empt
                 Nothing -> object ["owner" .= owner, "num" .= pnum, "cursor" .= Null]
               payload = BL.toStrict $ encode $ object ["query" .= queryTxt, "variables" .= vars]
               req = mkPostJsonRequest gqlUrl (ghHeaders (Just tok)) payload (1024 * 1024) (15 * 1000 * 1000)
-          res <- runHttpRequest transport req
+          res <- budgetedRequest ctx req
           case res of
             Left err ->
               pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" (T.pack err)])
@@ -1041,39 +1133,52 @@ lookupPath [] v = Just v
 lookupPath (k:ks) (Object o) = KM.lookup k o >>= lookupPath ks
 lookupPath _ _ = Nothing
 
+data RepoEvResult = RepoEvResult !Integer !ProjectEvidence ![CollectionWarning] ![CollectionWarning]
+
 fetchProjectEvidence
   :: Policy
   -> UTCTime
-  -> HttpTransport
+  -> BudgetCtx
   -> Maybe BS.ByteString
   -> [DiscoveredProject]
   -> IO (Map.Map Integer ProjectEvidence, [CollectionWarning], [CollectionWarning])
-fetchProjectEvidence pol now transport mToken projects = go projects Map.empty [] []
+fetchProjectEvidence pol now ctx mToken projects = do
+  results <- mapConcurrentlyBounded 4 fetchOne projects
+  let evMap   = Map.fromList [(pid, ev) | RepoEvResult pid ev _ _ <- results]
+      warns   = concat [ws | RepoEvResult _ _ ws _ <- results]
+      notices = concat [ns | RepoEvResult _ _ _ ns <- results]
+  pure (evMap, warns, notices)
   where
+    lookbackStartDay = addDays (negate (fcLookbackDays (polFocus pol))) (utctDay now)
     sinceIso = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
                  (addUTCTime (negate (fromIntegral (fcLookbackDays (polFocus pol)) * 86400)) now))
     hdrs = ghHeaders mToken
 
-    go [] acc warns notices = pure (acc, reverse warns, reverse notices)
-    go (p:ps) acc warns notices = do
-      let baseRepoUrl = "https://api.github.com/repos/" <> polOwner pol <> "/" <> dpName p
-      ((commitsN, activeDaysN, isLowerBound), w1, n1) <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
-      (hasDoc,   w2) <- fetchHasReadme (baseRepoUrl <> "/readme")
-      (mRel,     w3) <- fetchStableRelease (baseRepoUrl <> "/releases/latest")
-      let ev = ProjectEvidence commitsN activeDaysN isLowerBound hasDoc mRel
-      go ps (Map.insert (dpId p) ev acc) (w3 <> w2 <> w1 <> warns) (n1 <> notices)
+    fetchOne p = do
+      remUs <- remainingMicros ctx
+      if remUs <= 0
+        then do
+          writeIORef (bcHit ctx) True
+          pure (RepoEvResult (dpId p) emptyEvidence [CollectionWarning (dpName p) "collection time budget exhausted before project evidence"] [])
+        else do
+          let baseRepoUrl = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> dpName p
+          ((mCommitsN, activeDaysN, isLowerBound), w1, n1) <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
+          (hasDoc,   w2) <- fetchHasReadme (baseRepoUrl <> "/readme")
+          (mRel,     w3) <- fetchStableRelease (baseRepoUrl <> "/releases/latest")
+          let ev = ProjectEvidence mCommitsN activeDaysN isLowerBound hasDoc mRel
+          pure (RepoEvResult (dpId p) ev (w1 <> w2 <> w3) n1)
 
     extractCommitDay val =
       case lookupPath ["commit", "author", "date"] val >>= validIsoDay of
-        Just dayTxt -> Just dayTxt
-        Nothing     -> lookupPath ["commit", "committer", "date"] val >>= validIsoDay
+        Just dayPair -> Just dayPair
+        Nothing      -> lookupPath ["commit", "committer", "date"] val >>= validIsoDay
 
     validIsoDay (String d)
       | T.compareLength d 10 /= LT =
           let dayTxt = T.take 10 d
           in case parseTimeM True defaultTimeLocale "%Y-%m-%d" (T.unpack dayTxt) :: Maybe Day of
-               Just _  -> Just dayTxt
-               Nothing -> Nothing
+               Just parsedDay -> Just (parsedDay, dayTxt)
+               Nothing        -> Nothing
     validIsoDay _ = Nothing
 
     fcCfg = polFocus pol
@@ -1084,41 +1189,49 @@ fetchProjectEvidence pol now transport mToken projects = go projects Map.empty [
            then 0
            else (fcDailyCapMp fcCfg + w - 1) `div` w
 
-    fetchCommitActivity baseUrl = goPage (1 :: Int) 0 Set.empty []
+    fetchCommitActivity baseUrl = goPage (1 :: Int) False 0 Set.empty []
       where
         maxCommitPages = 5
-        goPage page countAcc daysAcc warnsAcc
+        partialResult hasAny countAcc daysAcc =
+          if hasAny
+            then (Just countAcc, toInteger (Set.size daysAcc), True)
+            else (Nothing, 0, False)
+
+        goPage page hasAny countAcc daysAcc warnsAcc
           | page > maxCommitPages =
-              pure ((countAcc, toInteger (Set.size daysAcc), True), reverse warnsAcc, [CollectionWarning baseUrl "commit history reached 5-page cap before Focus score saturated"])
+              let capWarn = CollectionWarning baseUrl "commit history reached 5-page cap before Focus score saturated"
+              in pure ((Just countAcc, toInteger (Set.size daysAcc), True), reverse (capWarn : warnsAcc), [])
           | otherwise = do
               let url = baseUrl <> "&page=" <> T.pack (show page)
-              res <- runHttpRequest transport (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
+              res <- budgetedRequest ctx (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
               case res of
                 Right resp | hresStatus resp == 200 ->
                   case decodeStrictJson (2 * 1024 * 1024) (hresBody resp) :: Either String [Value] of
                     Right arr ->
-                      let validDays = mapMaybe extractCommitDay arr
-                          malformed = length validDays /= length arr
-                          nextCount = countAcc + toInteger (length validDays)
-                          nextDays  = Set.union daysAcc (Set.fromList validDays)
-                          nextWarns =
+                      let validPairs   = mapMaybe extractCommitDay arr
+                          malformed    = length validPairs /= length arr
+                          inWindowDays = [txt | (d, txt) <- validPairs, d >= lookbackStartDay]
+                          nextCount    = countAcc + toInteger (length validPairs)
+                          nextDays     = Set.union daysAcc (Set.fromList inWindowDays)
+                          nextHasAny   = hasAny || not (null validPairs)
+                          nextWarns    =
                             if malformed
                               then CollectionWarning url "malformed commit record(s) missing valid commit date" : warnsAcc
                               else warnsAcc
-                          exhausted = length arr < 100
-                          saturated = nextCount >= minCompleted && toInteger (Set.size nextDays) >= maxUsefulDays
+                          exhausted    = length arr < 100
+                          saturated    = nextCount >= minCompleted && toInteger (Set.size nextDays) >= maxUsefulDays
                       in if exhausted
-                           then pure ((nextCount, toInteger (Set.size nextDays), False), reverse nextWarns, [])
+                           then pure ((Just nextCount, toInteger (Set.size nextDays), False), reverse nextWarns, [])
                            else if saturated
-                             then pure ((nextCount, toInteger (Set.size nextDays), True), reverse nextWarns, [])
-                             else goPage (page + 1) nextCount nextDays nextWarns
-                    Left err -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), reverse (CollectionWarning url (T.pack err) : warnsAcc), [])
-                Right resp | hresStatus resp == 409 && page == 1 -> pure ((0, 0, False), reverse warnsAcc, [])
-                Right resp -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc), [])
-                Left err   -> pure ((countAcc, toInteger (Set.size daysAcc), countAcc > 0), reverse (CollectionWarning url (T.pack err) : warnsAcc), [])
+                             then pure ((Just nextCount, toInteger (Set.size nextDays), True), reverse nextWarns, [])
+                             else goPage (page + 1) nextHasAny nextCount nextDays nextWarns
+                    Left err -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), [])
+                Right resp | hresStatus resp == 409 && page == 1 -> pure ((Just 0, 0, False), reverse warnsAcc, [])
+                Right resp -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc), [])
+                Left err   -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), [])
 
     fetchHasReadme url = do
-      res <- runHttpRequest transport (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
+      res <- budgetedRequest ctx (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
       case res of
         Right resp | hresStatus resp == 200 -> pure (not (BS.null (hresBody resp)), [])
         Right resp | hresStatus resp == 404 -> pure (False, [])
@@ -1126,7 +1239,7 @@ fetchProjectEvidence pol now transport mToken projects = go projects Map.empty [
         Left err   -> pure (False, [CollectionWarning url (T.pack err)])
 
     fetchStableRelease url = do
-      res <- runHttpRequest transport (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
+      res <- budgetedRequest ctx (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
       case res of
         Right resp | hresStatus resp == 200 ->
           case decodeStrictJson (512 * 1024) (hresBody resp) :: Either String GhRelease of
@@ -1143,10 +1256,10 @@ fetchProjectEvidence pol now transport mToken projects = go projects Map.empty [
 -- repository homepage URL) and crates.io (for public Rust repositories).
 fetchPackageAdoption
   :: Policy
-  -> HttpTransport
+  -> BudgetCtx
   -> [DiscoveredProject]
   -> IO (Map.Map Integer PackageAdoption, [CollectionWarning])
-fetchPackageAdoption pol transport projects = go False projects Map.empty []
+fetchPackageAdoption pol ctx projects = go False projects Map.empty []
   where
     mpCfg = pcMarketplace (polPortfolio pol)
     crCfg = dcCratesIo (polDiscovery pol)
@@ -1160,7 +1273,7 @@ fetchPackageAdoption pol transport projects = go False projects Map.empty []
       let term = urlEncodeSegment (lastDotSegment xmlId)
           url  = httpsScheme <> mpHost mpCfg <> "/api/searchPlugins?search=" <> term
           req  = mkGetRequest url [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
-      res <- runHttpRequest transport req
+      res <- budgetedRequest ctx req
       case res of
         Right resp | hresStatus resp == 200 ->
           case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
@@ -1181,79 +1294,95 @@ fetchPackageAdoption pol transport projects = go False projects Map.empty []
           pure (Nothing, [CollectionWarning (mpHost mpCfg) (T.pack err)])
 
     go _ [] acc warns = pure (acc, reverse warns)
-    go cratesQueried (p:ps) acc warns =
-      case ghrHomepage (dpRepo p) >>= extractJetBrainsLocator (mpHost mpCfg) of
-        Just (JbPluginId mid) -> do
-          let url = httpsScheme <> mpHost mpCfg <> "/api/plugins/" <> T.pack (show mid)
-              req = mkGetRequest url [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
-          res <- runHttpRequest transport req
-          case res of
-            Right resp | hresStatus resp == 200 ->
-              case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
-                Right (MpPlugin mPid dls) ->
-                  let key = mkJbKey mPid ("jb:id:" <> T.pack (show mid))
-                  in go cratesQueried ps (Map.insert (dpId p) (PackageAdoption key (max 0 dls) "Marketplace" Nothing) acc) warns
-                Left err ->
-                  go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
-            Right resp ->
-              go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
-            Left err ->
-              go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
-
-        Just (JbXmlId xmlId) -> do
-          -- Prefer exact xmlId lookup before falling back to URL-encoded searchPlugins.
-          let directUrl = httpsScheme <> mpHost mpCfg <> "/api/plugins/intellij/" <> urlEncodeSegment xmlId
-              directReq = mkGetRequest directUrl [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
-              runFallback mDirectWarn = do
-                (mFound, ws) <- searchXmlIdFallback xmlId
-                case mFound of
-                  Just (key, dls) ->
-                    go cratesQueried ps (Map.insert (dpId p) (PackageAdoption key dls "Marketplace" Nothing) acc) (ws <> warns)
-                  Nothing ->
-                    go cratesQueried ps acc (ws <> maybeToList mDirectWarn <> warns)
-          dRes <- runHttpRequest transport directReq
-          case dRes of
-            Right resp | hresStatus resp == 200 ->
-              case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
-                Right (MpPlugin mPid dls) ->
-                  let key = mkJbKey mPid ("jb:xml:" <> T.toLower xmlId)
-                  in go cratesQueried ps (Map.insert (dpId p) (PackageAdoption key (max 0 dls) "Marketplace" Nothing) acc) warns
-                Left err ->
-                  runFallback (Just (CollectionWarning (mpHost mpCfg) (T.pack err)))
-            Right resp | hresStatus resp == 404 ->
-              runFallback Nothing
-            Right resp ->
-              runFallback (Just (CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp)))))
-            Left err ->
-              runFallback (Just (CollectionWarning (mpHost mpCfg) (T.pack err)))
-
-        Nothing
-          | T.toLower (dpLanguage p) == "rust" -> do
-              -- Respect crates.io crawler policy (<= 1 request/sec) across consecutive Rust repos.
-              when cratesQueried (threadDelay 1000000)
-              let url = httpsScheme <> crHost crCfg <> "/api/v1/crates/" <> urlEncodeSegment (T.toLower (dpName p))
-                  req = mkGetRequest url [("Accept", "application/json")] (crMaxBytes crCfg) (10 * 1000 * 1000)
-              res <- runHttpRequest transport req
+    go cratesQueried (p:ps) acc warns = do
+      remUs <- remainingMicros ctx
+      if remUs <= 0
+        then do
+          writeIORef (bcHit ctx) True
+          let w = CollectionWarning "adoption" "collection time budget exhausted during package adoption discovery"
+          pure (acc, reverse (w : warns))
+        else
+          case ghrHomepage (dpRepo p) >>= extractJetBrainsLocator (mpHost mpCfg) of
+            Just (JbPluginId mid) -> do
+              let url = httpsScheme <> mpHost mpCfg <> "/api/plugins/" <> T.pack (show mid)
+                  req = mkGetRequest url [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
+              res <- budgetedRequest ctx req
               case res of
                 Right resp | hresStatus resp == 200 ->
-                  case decodeStrictJson (crMaxBytes crCfg) (hresBody resp) of
-                    Right (CrateResponse ci) ->
-                      let repoMatches =
-                            case ciRepository ci >>= parseOwnerRepoName (polOwner pol) of
-                              Just rName -> rName == T.toLower (dpName p)
-                              Nothing    -> False
-                      in if repoMatches
-                           then go True ps (Map.insert (dpId p) (PackageAdoption ("crate:" <> T.toLower (dpName p)) (max 0 (ciDownloads ci)) (crHost crCfg) (ciMaxStableVersion ci)) acc) warns
-                           else go True ps acc warns
+                  case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
+                    Right (MpPlugin mPid dls) ->
+                      let key = mkJbKey mPid ("jb:id:" <> T.pack (show mid))
+                      in go cratesQueried ps (Map.insert (dpId p) (PackageAdoption key (max 0 dls) "Marketplace" Nothing) acc) warns
                     Left err ->
-                      go True ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
-                Right resp | hresStatus resp == 404 ->
-                  go True ps acc warns
+                      go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
                 Right resp ->
-                  go True ps acc (CollectionWarning (crHost crCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
+                  go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
                 Left err ->
-                  go True ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
-          | otherwise -> go cratesQueried ps acc warns
+                  go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
+
+            Just (JbXmlId xmlId) -> do
+              -- Prefer exact xmlId lookup before falling back to URL-encoded searchPlugins.
+              let directUrl = httpsScheme <> mpHost mpCfg <> "/api/plugins/intellij/" <> urlEncodeSegment xmlId
+                  directReq = mkGetRequest directUrl [("Accept", "application/json")] (mpMaxBytes mpCfg) (10 * 1000 * 1000)
+                  runFallback mDirectWarn = do
+                    (mFound, ws) <- searchXmlIdFallback xmlId
+                    case mFound of
+                      Just (key, dls) ->
+                        go cratesQueried ps (Map.insert (dpId p) (PackageAdoption key dls "Marketplace" Nothing) acc) (ws <> warns)
+                      Nothing ->
+                        go cratesQueried ps acc (ws <> maybeToList mDirectWarn <> warns)
+              dRes <- budgetedRequest ctx directReq
+              case dRes of
+                Right resp | hresStatus resp == 200 ->
+                  case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
+                    Right (MpPlugin mPid dls) ->
+                      let key = mkJbKey mPid ("jb:xml:" <> T.toLower xmlId)
+                      in go cratesQueried ps (Map.insert (dpId p) (PackageAdoption key (max 0 dls) "Marketplace" Nothing) acc) warns
+                    Left err ->
+                      runFallback (Just (CollectionWarning (mpHost mpCfg) (T.pack err)))
+                Right resp | hresStatus resp == 404 ->
+                  runFallback Nothing
+                Right resp ->
+                  runFallback (Just (CollectionWarning (mpHost mpCfg) ("HTTP " <> T.pack (show (hresStatus resp)))))
+                Left err ->
+                  runFallback (Just (CollectionWarning (mpHost mpCfg) (T.pack err)))
+
+            Nothing
+              | T.toLower (dpLanguage p) == "rust" -> do
+                  -- Respect crates.io crawler policy (<= 1 request/sec) across consecutive Rust repos,
+                  -- stopping immediately without sleeping if the pacing delay would exhaust the budget.
+                  canProceed <-
+                    if cratesQueried
+                      then budgetedDelay ctx 1000000
+                      else pure True
+                  if not canProceed
+                    then do
+                      let w = CollectionWarning (crHost crCfg) "collection time budget exhausted before crates.io pacing delay"
+                      pure (acc, reverse (w : warns))
+                    else do
+                      let url = httpsScheme <> crHost crCfg <> "/api/v1/crates/" <> urlEncodeSegment (T.toLower (dpName p))
+                          req = mkGetRequest url [("Accept", "application/json")] (crMaxBytes crCfg) (10 * 1000 * 1000)
+                      res <- budgetedRequest ctx req
+                      case res of
+                        Right resp | hresStatus resp == 200 ->
+                          case decodeStrictJson (crMaxBytes crCfg) (hresBody resp) of
+                            Right (CrateResponse ci) ->
+                              let repoMatches =
+                                    case ciRepository ci >>= parseOwnerRepoName (polOwner pol) of
+                                      Just rName -> rName == T.toLower (dpName p)
+                                      Nothing    -> False
+                              in if repoMatches
+                                   then go True ps (Map.insert (dpId p) (PackageAdoption ("crate:" <> T.toLower (dpName p)) (max 0 (ciDownloads ci)) (crHost crCfg) (ciMaxStableVersion ci)) acc) warns
+                                   else go True ps acc warns
+                            Left err ->
+                              go True ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
+                        Right resp | hresStatus resp == 404 ->
+                          go True ps acc warns
+                        Right resp ->
+                          go True ps acc (CollectionWarning (crHost crCfg) ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
+                        Left err ->
+                          go True ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
+              | otherwise -> go cratesQueried ps acc warns
 
 lastDotSegment :: Text -> Text
 lastDotSegment txt =
@@ -1270,11 +1399,11 @@ data RankedPubCandidate = RankedPubCandidate
 
 fetchPublications
   :: Policy
-  -> HttpTransport
+  -> BudgetCtx
   -> IO ([PublicationCard], [CollectionWarning])
-fetchPublications pol transport = do
+fetchPublications pol ctx = do
   let pubCfg = polPublications pol
-  results <- mapM (fetchSource pubCfg) (zip [1..] (pubSources pubCfg))
+  results <- mapConcurrentlyBounded 3 (fetchSource pubCfg) (zip [1..] (pubSources pubCfg))
   let allCards = concatMap fst results
       warns    = concatMap snd results
       indexed  = zip [1..] allCards
@@ -1288,9 +1417,9 @@ fetchPublications pol transport = do
   pure (picked, warns)
   where
     fetchSource pubCfg (sRank, src) = do
-      let url = "https://" <> psHost src <> psPath src
+      let url = httpsScheme <> psHost src <> psPath src
           req = mkGetRequest url [] (pubMaxFeedBytes pubCfg) (pubMaxOriginSeconds pubCfg * 1000 * 1000)
-      res <- runHttpRequest transport req
+      res <- budgetedRequest ctx req
       case res of
         Left err ->
           pure ([], [CollectionWarning (psHost src) (T.pack err)])
@@ -1371,10 +1500,13 @@ stripLangSuffix t =
 
 detectEntryLanguage :: FeedEntry -> Text
 detectEntryLanguage e =
-  let lowUrl = T.toLower (feLink e)
-  in if "-en/" `T.isSuffixOf` lowUrl || "-en" `T.isSuffixOf` lowUrl
+  let lowPath =
+        case parseStrictHttpsUri (T.strip (feLink e)) of
+          Right u -> T.dropWhileEnd (== '/') (T.toLower (uriPathText u))
+          Left _  -> T.dropWhileEnd (== '/') (T.toLower (T.strip (feLink e)))
+  in if "-en" `T.isSuffixOf` lowPath
        then "en"
-       else if "-ko/" `T.isSuffixOf` lowUrl || "-ko" `T.isSuffixOf` lowUrl || T.any isHangul (feTitle e)
+       else if "-ko" `T.isSuffixOf` lowPath || T.any isHangul (feTitle e)
          then "ko"
          else "en"
 
@@ -1402,17 +1534,17 @@ parseFeedTimestamp raw =
 fetchImpactItems
   :: Policy
   -> UTCTime
-  -> HttpTransport
+  -> BudgetCtx
   -> Maybe BS.ByteString
   -> IO ([ImpactCard], Integer, [CollectionWarning])
-fetchImpactItems pol now transport mToken = do
+fetchImpactItems pol now ctx mToken = do
   let owner = polOwner pol
       ic    = polImpact pol
       url   = httpsScheme <> "api.github.com/search/issues?q=author:" <> owner
                 <> "+is:public+-user:" <> owner
                 <> "&sort=updated&order=desc&per_page=100"
       req   = mkGetRequest url (ghHeaders mToken) (2 * 1024 * 1024) (15 * 1000 * 1000)
-  res <- runHttpRequest transport req
+  res <- budgetedRequest ctx req
   case res of
     Left err ->
       pure ([], 0, [CollectionWarning "github.com/search/issues" (T.pack err)])

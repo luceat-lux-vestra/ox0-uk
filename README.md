@@ -27,7 +27,7 @@
 ## Local Commands (Stackage LTS GHC + Z3)
 
 ```bash
-# 1. Resolve Stackage latest LTS snapshot (optional; uses lts-24.72 fallback if needed)
+# 1. Resolve Stackage latest LTS snapshot (optional; uses lts-24.73 fallback if needed)
 bash .github/scripts/resolve-stackage-lts.sh
 
 # 2. Verify LiquidHaskell proofs + negative proof check

@@ -6,12 +6,13 @@ import Data.Aeson (encode)
 import qualified Data.ByteString.Lazy.Char8 as BLC
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import Ox0.Evidence.Types (defaultRuntimeEnv)
 import Ox0.Net.Http (liveHttpsTransport)
 import Ox0.Pipeline
   ( runCheckPolicy
-  , runCurateAndStage
+  , runCurateAndStageWithState
   , runValidateSiteDir
-  , runVerifyLive
+  , runVerifyLiveAndCommit
   )
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
@@ -22,24 +23,60 @@ usage = unlines
   [ "Usage: ox0-curation <command>"
   , "  check-policy <policy.json>"
   , "  validate-site <policy.json> <site-dir>"
-  , "  curate <policy.json> <template.html> <styles.css> <stage-dir> [--state <state.json>]"
-  , "  verify-live <policy.json> <staged-dir>"
+  , "  curate <policy.json> <template.html> <styles.css> <stage-dir> [--state <committed.json>] [--proposed-state <proposed.json>]"
+  , "  verify-live <policy.json> <staged-dir> [--proposed-state <proposed.json> --commit-state <committed.json>]"
   ]
 
 failWith :: String -> IO a
 failWith msg = hPutStrLn stderr ("FAIL: " <> msg) >> exitFailure
 
-runCurateCmd :: FilePath -> FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
-runCurateCmd policyPath tmplPath cssPath stageDir mStatePath = do
+runCurateCmd
+  :: FilePath
+  -> FilePath
+  -> FilePath
+  -> FilePath
+  -> Maybe FilePath
+  -> Maybe FilePath
+  -> IO ()
+runCurateCmd policyPath tmplPath cssPath stageDir mStatePath mProposedPath = do
   transport <- liveHttpsTransport
   mGhStr <- lookupEnv "GITHUB_TOKEN"
   mEpStr <- lookupEnv "EP_READ_TOKEN"
   let mGhToken = fmap (TE.encodeUtf8 . T.pack) mGhStr
       mEpToken = fmap (TE.encodeUtf8 . T.pack) mEpStr
-  res <- runCurateAndStage policyPath tmplPath cssPath stageDir mStatePath transport mGhToken mEpToken
+  res <- runCurateAndStageWithState
+           policyPath
+           tmplPath
+           cssPath
+           stageDir
+           mStatePath
+           mProposedPath
+           (defaultRuntimeEnv transport)
+           mGhToken
+           mEpToken
   case res of
     Left err      -> failWith err
     Right receipt -> BLC.putStrLn (encode receipt)
+
+parseCurateFlags :: [String] -> Either String (Maybe FilePath, Maybe FilePath)
+parseCurateFlags = go Nothing Nothing
+  where
+    go mSt mPr [] = Right (mSt, mPr)
+    go Nothing mPr ("--state" : p : rest) = go (Just p) mPr rest
+    go mSt Nothing ("--proposed-state" : p : rest) = go mSt (Just p) rest
+    go _ _ _ = Left usage
+
+parseVerifyFlags :: [String] -> Either String (Maybe FilePath, Maybe FilePath)
+parseVerifyFlags = go Nothing Nothing
+  where
+    go mPr mCm [] =
+      case (mPr, mCm) of
+        (Nothing, Nothing) -> Right (Nothing, Nothing)
+        (Just p, Just c)   -> Right (Just p, Just c)
+        _                  -> Left usage
+    go Nothing mCm ("--proposed-state" : p : rest) = go (Just p) mCm rest
+    go mPr Nothing ("--commit-state" : c : rest)   = go mPr (Just c) rest
+    go _ _ _ = Left usage
 
 main :: IO ()
 main = do
@@ -57,17 +94,19 @@ main = do
         Left err       -> failWith err
         Right manifest -> BLC.putStrLn (encode manifest)
 
-    ["curate", policyPath, tmplPath, cssPath, stageDir] ->
-      runCurateCmd policyPath tmplPath cssPath stageDir Nothing
-
-    ["curate", policyPath, tmplPath, cssPath, stageDir, "--state", statePath] ->
-      runCurateCmd policyPath tmplPath cssPath stageDir (Just statePath)
-
-    ["verify-live", policyPath, stagedDir] -> do
-      transport <- liveHttpsTransport
-      res <- runVerifyLive policyPath stagedDir transport
-      case res of
+    ("curate" : policyPath : tmplPath : cssPath : stageDir : rest) ->
+      case parseCurateFlags rest of
         Left err -> failWith err
-        Right () -> putStrLn "PASS: live 4-file byte verification"
+        Right (mSt, mPr) -> runCurateCmd policyPath tmplPath cssPath stageDir mSt mPr
+
+    ("verify-live" : policyPath : stagedDir : rest) ->
+      case parseVerifyFlags rest of
+        Left err -> failWith err
+        Right (mPr, mCm) -> do
+          transport <- liveHttpsTransport
+          res <- runVerifyLiveAndCommit policyPath stagedDir mPr mCm (defaultRuntimeEnv transport)
+          case res of
+            Left err -> failWith err
+            Right () -> putStrLn "PASS: live 4-file byte verification"
 
     _ -> failWith usage

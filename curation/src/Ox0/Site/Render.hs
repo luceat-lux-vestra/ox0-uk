@@ -4,6 +4,7 @@
 -- re-scanned as template syntax).
 module Ox0.Site.Render
   ( renderPublicSite
+  , renderSafeShell
   , escapeHtml
   , formatWithCommas
   ) where
@@ -48,7 +49,37 @@ renderPublicSite pol tmpl cssBytes dat = do
         , ("{{IMPACT_ITEMS}}",      renderImpactRows (polOwner pol) (csdImpact dat))
         ]
       renderedHtml = substituteSlotsOnce replacements tmpl
-      canonical = siteCanonicalUrl (polSite pol)
+  pure (assembleArtifactSet pol cssBytes renderedHtml)
+
+-- | Render a dedicated 4-file SafeShell using strictly policy-approved static
+-- links and neutral refresh-in-progress copy — zero collected cards, zero
+-- collected repository links, and zero collected metrics.
+renderSafeShell
+  :: Policy
+  -> Text          -- ^ Template HTML (@templates/index.html@)
+  -> ByteString    -- ^ Static stylesheet (@site/styles.css@)
+  -> Either String PublicArtifactSet
+renderSafeShell pol tmpl cssBytes = do
+  mapM_
+    (\slot ->
+      unless (slot `T.isInfixOf` tmpl) $
+        Left ("template missing required slot: " <> T.unpack slot))
+    requiredSlots
+  let owner = polOwner pol
+      replacements =
+        [ ("{{OVERVIEW_METRICS}}",  renderSafeShellOverview pol)
+        , ("{{FOCUS_ITEMS}}",       renderFocusCards owner [])
+        , ("{{FEATURED_ITEMS}}",    renderFeaturedCards owner [])
+        , ("{{PUBLICATION_ITEMS}}", renderPublicationRows pol [])
+        , ("{{IMPACT_ITEMS}}",      renderImpactRows owner [])
+        ]
+      renderedHtml = substituteSlotsOnce replacements tmpl
+  pure (assembleArtifactSet pol cssBytes renderedHtml)
+
+assembleArtifactSet :: Policy -> ByteString -> Text -> PublicArtifactSet
+assembleArtifactSet pol cssBytes renderedHtml =
+  let canonical = siteCanonicalUrl (polSite pol)
+      smapNs = "http:" <> "//www." <> "sitemaps.org/schemas/sitemap/0.9"
       robots =
         T.unlines
           [ "User-agent: *"
@@ -58,16 +89,47 @@ renderPublicSite pol tmpl cssBytes dat = do
       sitemap =
         T.unlines
           [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-          , "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
+          , "<urlset xmlns=\"" <> smapNs <> "\">"
           , "  <url><loc>" <> escapeHtml canonical <> "</loc></url>"
           , "</urlset>"
           ]
-  pure PublicArtifactSet
-    { pasIndexHtml  = TE.encodeUtf8 renderedHtml
-    , pasStylesCss  = cssBytes
-    , pasRobotsTxt  = TE.encodeUtf8 robots
-    , pasSitemapXml = TE.encodeUtf8 sitemap
-    }
+  in PublicArtifactSet
+       { pasIndexHtml  = TE.encodeUtf8 renderedHtml
+       , pasStylesCss  = cssBytes
+       , pasRobotsTxt  = TE.encodeUtf8 robots
+       , pasSitemapXml = TE.encodeUtf8 sitemap
+       }
+
+renderSafeShellOverview :: Policy -> Text
+renderSafeShellOverview pol =
+  let hosts = map psHost (pubSources (polPublications pol))
+      domainCount = toInteger (length hosts)
+      domainNote =
+        if null hosts
+          then siteCanonicalUrl (polSite pol)
+          else T.intercalate " · " hosts
+  in T.unlines
+       [ "          <div class=\"metric-cell\">"
+       , "            <dt>Portfolio Projects</dt>"
+       , "            <dd class=\"num\">—</dd>"
+       , "            <dd class=\"metric-note\">Public sync pending</dd>"
+       , "          </div>"
+       , "          <div class=\"metric-cell\">"
+       , "            <dt>Package &amp; Plugin Installs</dt>"
+       , "            <dd class=\"num\">—</dd>"
+       , "            <dd class=\"metric-note\">Public sync pending</dd>"
+       , "          </div>"
+       , "          <div class=\"metric-cell\">"
+       , "            <dt>Publishing Domains</dt>"
+       , "            <dd class=\"num\">" <> escapeHtml (formatWithCommas domainCount) <> "</dd>"
+       , "            <dd class=\"metric-note\">" <> escapeHtml domainNote <> "</dd>"
+       , "          </div>"
+       , "          <div class=\"metric-cell\">"
+       , "            <dt>Upstream Contributions</dt>"
+       , "            <dd class=\"num\">—</dd>"
+       , "            <dd class=\"metric-note\">Public sync pending</dd>"
+       , "          </div>"
+       ]
 
 -- | Single-pass template substitution: scans only the original template text and
 -- never re-scans substituted values for template slot tokens.

@@ -76,15 +76,18 @@ library
     Ox0.Pipeline
   build-depends:
     , aeson
+    , async
     , base
     , bytestring
     , case-insensitive
     , containers
+    , crypton
     , directory
     , filepath
     , http-client
     , http-client-tls
     , http-types
+    , memory
     , network-uri
     , ox0-curation:proof-core
     , scientific

@@ -10,6 +10,7 @@ module Ox0.Site.Staging
   , stagePublicArtifacts
   , loadPublicArtifacts
   , computeManifest
+  , writeAtomic
   ) where
 
 import Control.Exception (IOException, onException, try)

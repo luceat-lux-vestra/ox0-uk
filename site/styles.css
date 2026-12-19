@@ -483,6 +483,8 @@ p {
   flex-direction: column;
   gap: 6px;
   padding: 18px 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   transition: background-color 160ms ease, color 160ms ease;
 }
 
@@ -494,6 +496,7 @@ p {
   font-size: 1.02rem;
   font-weight: 600;
   color: var(--ink-primary);
+  overflow-wrap: anywhere;
 }
 
 .index-row a:hover strong {

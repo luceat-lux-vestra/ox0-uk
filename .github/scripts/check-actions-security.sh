@@ -76,26 +76,49 @@ fi
 echo "PASS: Negative control rejected as expected (runner-label)."
 
 echo "Step 3/3: Verifying strict 40-char commit-SHA pinning on all external uses: entries..."
-UNPINNED=0
-for wf in "${WORKFLOWS[@]}"; do
-  while IFS=: read -r lineno line; do
-    # Match both block-style `uses: ref` and inline/flow-style `uses: ref` (e.g. `- { uses: owner/action@sha }`)
-    ref="$(printf '%s' "$line" | sed -E 's/^.*uses:[[:space:]]*//' | sed -E 's/[[:space:]]*\}.*$//' | sed -E 's/[[:space:]]*#.*$//' | tr -d "\"' ")"
-    # Allow local relative actions (./...) and docker:// digest references if ever used
-    if [[ "$ref" == ./* ]]; then
-      continue
-    fi
-    if printf '%s' "$ref" | grep -Eq '^docker://.+@sha256:[0-9a-f]{64}$'; then
-      continue
-    fi
-    if ! printf '%s' "$ref" | grep -Eq '^[^@]+@[0-9a-f]{40}$'; then
-      echo "FAIL: Unpinned action reference in ${wf}:${lineno}: ${ref}" >&2
-      UNPINNED=1
-    fi
-  done < <(grep -nE '(^|[[:space:]\{,])uses[[:space:]]*:' "$wf" || true)
-done
+python3 - "${WORKFLOWS[@]}" <<'PY'
+import re, sys
 
-if [[ "$UNPINNED" -ne 0 ]]; then
-  exit 1
-fi
+sha_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+docker_digest_re = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
+uses_re = re.compile(r'(?:^|[\s{,])uses\s*:\s*([^,}\n]+)')
+
+def strip_yaml_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    for i, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_double and ch == "\\":
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if i == 0 or line[i - 1].isspace():
+                return line[:i]
+    return line
+
+unpinned = False
+for wf in sys.argv[1:]:
+    with open(wf, "r", encoding="utf-8") as f:
+        for lineno, raw in enumerate(f, 1):
+            code = strip_yaml_comment(raw)
+            for m in uses_re.finditer(code):
+                ref = m.group(1).strip().strip("\"'")
+                if ref.startswith("./"):
+                    continue
+                if docker_digest_re.match(ref):
+                    continue
+                if not sha_re.match(ref):
+                    print(f"FAIL: Unpinned action reference in {wf}:{lineno}: {ref}", file=sys.stderr)
+                    unpinned = True
+
+if unpinned:
+    sys.exit(1)
+PY
 echo "PASS: All external GitHub Actions are pinned to full 40-character commit SHAs."

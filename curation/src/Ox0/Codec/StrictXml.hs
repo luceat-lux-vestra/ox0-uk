@@ -88,8 +88,10 @@ parseStrictXml maxBytes raw
       Right doc
 
 -- | Scan XML markup outside processing instructions (@<? ... ?>@), comments
--- (@<!-- ... -->@), and CDATA sections (@<![CDATA[ ... ]]>@) and reject any
--- @<!DOCTYPE@ or @<!ENTITY@ declaration.
+-- (@<!-- ... -->@), and CDATA sections (@<![CDATA[ ... ]]>@), rejecting:
+--   * @<!DOCTYPE@ and @<!ENTITY@ declarations
+--   * whitespace immediately after @<@ or @</@ or between @/@ and @>@
+--   * missing whitespace between adjacent XML attributes or XML-declaration pseudo-attributes
 rejectDtdOrEntity :: Text -> Either String ()
 rejectDtdOrEntity = go
   where
@@ -99,8 +101,14 @@ rejectDtdOrEntity = go
            then Right ()
            else if "<?" `T.isPrefixOf` rest
              then
-               let (_, after) = T.breakOn "?>" (T.drop 2 rest)
-               in if T.null after then Right () else go (T.drop 2 after)
+               let afterPi = T.drop 2 rest
+                   (piBody, after) = T.breakOn "?>" afterPi
+               in if T.null after
+                    then Right ()
+                    else do
+                      when ("xml" `T.isPrefixOf` T.toLower piBody) $
+                        checkPseudoAttrSep piBody
+                      go (T.drop 2 after)
              else if "<!--" `T.isPrefixOf` rest
                then
                  let (_, after) = T.breakOn "-->" (T.drop 4 rest)
@@ -126,6 +134,26 @@ rejectDtdOrEntity = go
                           then Left "XML whitespace immediately after '<' or '</' is forbidden"
                           else scanStartTag afterLt
 
+    checkPseudoAttrSep :: Text -> Either String ()
+    checkPseudoAttrSep = loop Nothing
+      where
+        loop mQuote s =
+          case T.uncons s of
+            Nothing -> Right ()
+            Just (c, r) ->
+              case mQuote of
+                Just q
+                  | c == q ->
+                      case T.uncons r of
+                        Nothing               -> Right ()
+                        Just (nextC, _)
+                          | isSpace nextC     -> loop Nothing r
+                          | otherwise         -> Left "missing required whitespace between XML declaration pseudo-attributes"
+                  | otherwise -> loop mQuote r
+                Nothing
+                  | c == '"' || c == '\'' -> loop (Just c) r
+                  | otherwise             -> loop Nothing r
+
     scanStartTag :: Text -> Either String ()
     scanStartTag = loop Nothing
       where
@@ -136,7 +164,12 @@ rejectDtdOrEntity = go
             Just (c, r) ->
               case mQuote of
                 Just q
-                  | c == q    -> loop Nothing r
+                  | c == q ->
+                      case T.uncons r of
+                        Nothing -> Right ()
+                        Just (nextC, _)
+                          | isSpace nextC || nextC == '>' || nextC == '/' -> loop Nothing r
+                          | otherwise -> Left "missing required whitespace between XML attributes"
                   | otherwise -> loop mQuote r
                 Nothing
                   | c == '>'            -> go r

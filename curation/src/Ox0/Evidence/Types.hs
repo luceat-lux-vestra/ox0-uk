@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Collected public evidence structures, dynamic overview metrics, and
--- persisted Focus hysteresis state passed between Layer 2 collectors and
--- the LiquidHaskell-verified Layer 1 @Ox0.Proof.*@ modules.
+-- | Collected public evidence structures, dynamic overview metrics, runtime
+-- execution environment, and persisted Focus hysteresis state passed between
+-- Layer 2 collectors and the LiquidHaskell-verified Layer 1 @Ox0.Proof.*@ modules.
 module Ox0.Evidence.Types
   ( OverviewMetrics (..)
   , FocusCard (..)
@@ -9,15 +9,20 @@ module Ox0.Evidence.Types
   , PublicationCard (..)
   , ImpactCard (..)
   , CuratedSiteData (..)
-  , EvidenceBundle (..)
+  , CollectionStatus (..)
   , CollectionWarning (..)
+  , EvidenceBundle (..)
+  , RuntimeEnv (..)
+  , defaultRuntimeEnv
   , PersistedChallenge (..)
   , PersistedFocusState (..)
   ) where
 
+import Control.Concurrent (threadDelay)
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:), (.:?), (.=))
 import Data.Text (Text)
-import Data.Time (Day, UTCTime)
+import Data.Time (Day, UTCTime, getCurrentTime)
+import Ox0.Net.Http (HttpTransport)
 
 data OverviewMetrics = OverviewMetrics
   { omActiveProjects    :: !Integer
@@ -82,6 +87,14 @@ data CuratedSiteData = CuratedSiteData
   , csdImpact       :: ![ImpactCard]
   } deriving (Eq, Show)
 
+-- | Typed collection completeness status preventing budget-exhausted or partial
+-- runs from ever being treated as fresh.
+data CollectionStatus
+  = CollectionComplete
+  | CollectionIncomplete
+  | CollectionBudgetExhausted
+  deriving (Eq, Show)
+
 data CollectionWarning = CollectionWarning
   { cwOrigin :: !Text
   , cwReason :: !Text
@@ -93,7 +106,24 @@ data EvidenceBundle = EvidenceBundle
   , ebNotices             :: ![CollectionWarning]
   , ebVisibilityFailure   :: !Bool
   , ebVisibilityUncertain :: !Bool
+  , ebCollectionStatus    :: !CollectionStatus
   } deriving (Eq, Show)
+
+-- | Dependency-injected runtime environment (HTTPS transport, monotonic/wall
+-- clock, and pacing delay) enabling deterministic fake-clock budget testing.
+data RuntimeEnv = RuntimeEnv
+  { reTransport :: !HttpTransport
+  , reGetTime   :: !(IO UTCTime)
+  , reDelay     :: !(Int -> IO ())
+  }
+
+defaultRuntimeEnv :: HttpTransport -> RuntimeEnv
+defaultRuntimeEnv transport =
+  RuntimeEnv
+    { reTransport = transport
+    , reGetTime   = getCurrentTime
+    , reDelay     = threadDelay
+    }
 
 data PersistedChallenge = PersistedChallenge
   { pcChallenger :: !Integer

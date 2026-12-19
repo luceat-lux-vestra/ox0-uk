@@ -1,15 +1,17 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | End-to-end dependency-injected curation, rendering, contract validation,
--- fail-closed retention/publication decisioning, and live post-deploy verification.
+-- fail-closed retention/publication decisioning, two-phase Focus state commit,
+-- and live post-deploy verification.
 module Ox0.Pipeline
   ( Receipt (..)
   , runCheckPolicy
   , runValidateSiteDir
   , runCurateAndStage
+  , runCurateAndStageWithState
   , runVerifyLive
+  , runVerifyLiveAndCommit
   ) where
 
-import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, try)
 import Data.Aeson (ToJSON (..), encode, object, (.=))
 import qualified Data.ByteString as BS
@@ -19,16 +21,19 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
+import Data.Time (UTCTime, addUTCTime, diffUTCTime)
 import Data.Time.Format (defaultTimeLocale, parseTimeM)
 import Ox0.Codec.StrictJson (decodeStrictJson)
 import Ox0.Crypto.Sha256 (sha256Hex)
-import Ox0.Evidence.Collectors (collectCuratedData)
+import Ox0.Evidence.Collectors (collectCuratedDataWithEnv)
 import Ox0.Evidence.Types
-  ( CollectionWarning (..)
+  ( CollectionStatus (..)
+  , CollectionWarning (..)
   , CuratedSiteData (..)
   , EvidenceBundle (..)
   , PersistedFocusState (..)
+  , RuntimeEnv (..)
+  , defaultRuntimeEnv
   )
 import Ox0.Net.Http (HttpResponse (..), HttpTransport (..), mkGetRequest)
 import Ox0.Policy
@@ -40,35 +45,57 @@ import Ox0.Proof.Retention
   , decideRetention
   )
 import Ox0.Site.Contract (ContractError (..), PublicArtifactSet (..), validatePublicSite)
-import Ox0.Site.Render (renderPublicSite)
+import Ox0.Site.Render (renderPublicSite, renderSafeShell)
 import Ox0.Site.Staging
   ( computeManifest
   , loadPublicArtifacts
   , publicFileNames
   , stagePublicArtifacts
+  , writeAtomic
   )
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, doesPathExist, getSymbolicLinkTarget, makeAbsolute, pathIsSymbolicLink)
-import System.FilePath ((</>), dropTrailingPathSeparator, isAbsolute, normalise, splitDirectories, takeDirectory, takeFileName)
+import System.Directory
+  ( canonicalizePath
+  , createDirectoryIfMissing
+  , doesFileExist
+  , doesPathExist
+  , getSymbolicLinkTarget
+  , makeAbsolute
+  , pathIsSymbolicLink
+  , removeFile
+  )
+import System.FilePath
+  ( (</>)
+  , dropTrailingPathSeparator
+  , isAbsolute
+  , normalise
+  , splitDirectories
+  , takeDirectory
+  , takeFileName
+  )
 
 data Receipt = Receipt
-  { rcMode         :: !Text
-  , rcDeploy       :: !Bool
-  , rcExactMatch   :: !Bool
-  , rcPolicySha256 :: !Text
-  , rcWarnings     :: ![Text]
-  , rcNotices      :: ![Text]
-  , rcManifest     :: !(Map.Map FilePath Text)
+  { rcMode             :: !Text
+  , rcDeploy           :: !Bool
+  , rcExactMatch       :: !Bool
+  , rcStateCommitted   :: !Bool
+  , rcCollectionStatus :: !Text
+  , rcPolicySha256     :: !Text
+  , rcWarnings         :: ![Text]
+  , rcNotices          :: ![Text]
+  , rcManifest         :: !(Map.Map FilePath Text)
   } deriving (Eq, Show)
 
 instance ToJSON Receipt where
   toJSON r = object
-    [ "mode"          .= rcMode r
-    , "deploy"        .= rcDeploy r
-    , "exact_match"   .= rcExactMatch r
-    , "policy_sha256" .= rcPolicySha256 r
-    , "warnings"      .= rcWarnings r
-    , "notices"       .= rcNotices r
-    , "manifest"      .= rcManifest r
+    [ "mode"              .= rcMode r
+    , "deploy"            .= rcDeploy r
+    , "exact_match"       .= rcExactMatch r
+    , "state_committed"   .= rcStateCommitted r
+    , "collection_status" .= rcCollectionStatus r
+    , "policy_sha256"     .= rcPolicySha256 r
+    , "warnings"          .= rcWarnings r
+    , "notices"           .= rcNotices r
+    , "manifest"          .= rcManifest r
     ]
 
 data LiveSiteStatus
@@ -97,9 +124,8 @@ runValidateSiteDir policyPath siteDir = do
             Left (ContractError msg) -> pure (Left (T.unpack msg))
             Right ()                 -> pure (Right (computeManifest art))
 
--- | Curate public evidence, evaluate fail-closed retention & publication decisions
--- against the live site (including Cold Bootstrap when no live site exists yet),
--- persist Focus hysteresis state on fresh runs, and stage the validated 4-file bundle.
+-- | Backwards-compatible wrapper using the default system clock/delay and
+-- committed-state-only path (never mutates committed state while deploy is pending).
 runCurateAndStage
   :: FilePath
   -> FilePath
@@ -110,26 +136,79 @@ runCurateAndStage
   -> Maybe BS.ByteString -- ^ @GITHUB_TOKEN@
   -> Maybe BS.ByteString -- ^ @EP_READ_TOKEN@
   -> IO (Either String Receipt)
-runCurateAndStage policyPath templatePath cssPath stageDir mStatePath transport mGhToken mEpToken = do
-  eIso <- validateStatePathIsolation stageDir mStatePath
+runCurateAndStage policyPath templatePath cssPath stageDir mStatePath transport =
+  runCurateAndStageWithState
+    policyPath
+    templatePath
+    cssPath
+    stageDir
+    mStatePath
+    Nothing
+    (defaultRuntimeEnv transport)
+
+-- | Curate public evidence under a shared end-to-end collection deadline,
+-- decide publication mode before validating the normal candidate (keeping
+-- SafeShell as an independent policy-only 4-file path), stage validated
+-- artifacts, and keep committed Focus state separate from proposed state until
+-- live verification confirms publication (or proves an exact-match no-op).
+runCurateAndStageWithState
+  :: FilePath
+  -> FilePath
+  -> FilePath
+  -> FilePath
+  -> Maybe FilePath -- ^ Last committed Focus state path (@--state@)
+  -> Maybe FilePath -- ^ Proposed Focus state output path (@--proposed-state@)
+  -> RuntimeEnv
+  -> Maybe BS.ByteString -- ^ @GITHUB_TOKEN@
+  -> Maybe BS.ByteString -- ^ @EP_READ_TOKEN@
+  -> IO (Either String Receipt)
+runCurateAndStageWithState policyPath templatePath cssPath stageDir mStatePath mProposedPath env mGhToken mEpToken = do
+  eIso <- validateAllStatePaths stageDir mStatePath mProposedPath
   case eIso of
     Left err -> pure (Left err)
-    Right () -> runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath transport mGhToken mEpToken
+    Right () ->
+      runCurateAndStageIsolated
+        policyPath
+        templatePath
+        cssPath
+        stageDir
+        mStatePath
+        mProposedPath
+        env
+        mGhToken
+        mEpToken
+
+validateAllStatePaths :: FilePath -> Maybe FilePath -> Maybe FilePath -> IO (Either String ())
+validateAllStatePaths stageDir mStatePath mProposedPath = do
+  e1 <- validateStatePathIsolation stageDir mStatePath
+  case e1 of
+    Left err -> pure (Left err)
+    Right () -> validateStatePathIsolation stageDir mProposedPath
 
 validateStatePathIsolation :: FilePath -> Maybe FilePath -> IO (Either String ())
 validateStatePathIsolation _ Nothing = pure (Right ())
-validateStatePathIsolation stageDir (Just statePath) = do
-  eStage <- resolvePathAliases 32 stageDir
-  eState <- resolvePathAliases 32 statePath
-  case (eStage, eState) of
-    (Left err, _) -> pure (Left ("failed to resolve staging directory path: " <> err))
-    (_, Left err) -> pure (Left ("failed to resolve state file path: " <> err))
-    (Right rStage, Right rState) ->
-      let absStage = splitDirectories (dropTrailingPathSeparator (normalise rStage))
-          absState = splitDirectories (dropTrailingPathSeparator (normalise rState))
-      in if absStage `isPrefixOf` absState
-           then pure (Left ("state file path must be outside staging directory: " <> statePath))
-           else pure (Right ())
+validateStatePathIsolation stageDir (Just statePath)
+  | hasParentSegment statePath =
+      pure (Left ("state file path must not contain '..' segments: " <> statePath))
+  | otherwise = do
+      eStage <- resolvePathAliases 32 stageDir
+      eState <- resolvePathAliases 32 statePath
+      case (eStage, eState) of
+        (Left err, _) -> pure (Left ("failed to resolve staging directory path: " <> err))
+        (_, Left err) -> pure (Left ("failed to resolve state file path: " <> err))
+        (Right rStage, Right rState)
+          | hasParentSegment rState ->
+              pure (Left ("resolved state file path must not contain '..' segments: " <> rState))
+          | otherwise ->
+              let absStage = splitDirectories (dropTrailingPathSeparator (normalise rStage))
+                  absState = splitDirectories (dropTrailingPathSeparator (normalise rState))
+              in if absStage `isPrefixOf` absState
+                   then pure (Left ("state file path must be outside staging directory: " <> statePath))
+                   else pure (Right ())
+
+hasParentSegment :: FilePath -> Bool
+hasParentSegment fp =
+  ".." `elem` splitDirectories fp || ".." `elem` splitDirectories (normalise fp)
 
 resolvePathAliases :: Int -> FilePath -> IO (Either String FilePath)
 resolvePathAliases hopsLeft rawPath
@@ -174,11 +253,12 @@ runCurateAndStageIsolated
   -> FilePath
   -> FilePath
   -> Maybe FilePath
-  -> HttpTransport
+  -> Maybe FilePath
+  -> RuntimeEnv
   -> Maybe BS.ByteString
   -> Maybe BS.ByteString
   -> IO (Either String Receipt)
-runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath transport mGhToken mEpToken = do
+runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mProposedPath env mGhToken mEpToken = do
   ePol <- loadPolicy policyPath
   case ePol of
     Left err -> pure (Left err)
@@ -187,91 +267,166 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath tr
       case eInputs of
         Left err -> pure (Left err)
         Right (tmplTxt, cssBytes) -> do
-          startedAt <- getCurrentTime
+          startedAt <- reGetTime env
           mPrevState <- loadPersistedState pol mStatePath
+          -- Reserve time for live revalidation and staging within the end-to-end deadline.
+          let totalDeadlineSec = rtRetainDeadlineSec (polRuntime pol)
+              reserveSec       = min 90 (max 0 (totalDeadlineSec `div` 4))
+              collectionSec    = max 1 (totalDeadlineSec - reserveSec)
+              collectionDeadline = addUTCTime (fromIntegral collectionSec) startedAt
           -- Snapshot live site before collection for exact-match & TOCTOU retention checks.
-          liveBefore <- fetchLiveSite pol transport
-          (bundle, nextState) <- collectCuratedData pol transport mGhToken mEpToken mPrevState (liveIndexHtml liveBefore)
-          case renderPublicSite pol tmplTxt cssBytes (ebSiteData bundle) of
+          liveBefore <- fetchLiveSite pol env
+          (bundle, nextState) <-
+            collectCuratedDataWithEnv
+              pol
+              env
+              collectionDeadline
+              mGhToken
+              mEpToken
+              mPrevState
+              (liveIndexHtml liveBefore)
+
+          let siteData = ebSiteData bundle
+              visFailure = ebVisibilityFailure bundle
+              visUncertain = ebVisibilityUncertain bundle
+              collectionIncomplete = ebCollectionStatus bundle /= CollectionComplete
+              sourcesDegraded =
+                collectionIncomplete
+                  || not (null (ebWarnings bundle))
+                  || null (csdFocus siteData)
+                  || null (csdFeatured siteData)
+              liveBeforeHealthy = isLiveHealthy liveBefore
+
+              buildAndValidateNormal :: Either String PublicArtifactSet
+              buildAndValidateNormal = do
+                normalArt <- renderPublicSite pol tmplTxt cssBytes siteData
+                case validatePublicSite pol normalArt of
+                  Left (ContractError msg) -> Left ("rendered site failed contract check: " <> T.unpack msg)
+                  Right ()                 -> Right normalArt
+
+              buildAndValidateSafeShell :: Either String PublicArtifactSet
+              buildAndValidateSafeShell = do
+                shellArt <- renderSafeShell pol tmplTxt cssBytes
+                case validatePublicSite pol shellArt of
+                  Left (ContractError msg) -> Left ("safe shell failed contract check: " <> T.unpack msg)
+                  Right ()                 -> Right shellArt
+
+              evaluateFallbackPath :: [CollectionWarning] -> IO (Either String (RunMode, Bool, PublicArtifactSet, [CollectionWarning]))
+              evaluateFallbackPath extraWarns = do
+                -- TOCTOU revalidation: re-fetch live site and confirm bytes match before retaining.
+                liveAfter <- fetchLiveSite pol env
+                nowAfter <- reGetTime env
+                let liveAfterHealthy = isLiveHealthy liveAfter
+                    liveUnchanged = case (liveBefore, liveAfter) of
+                      (LiveHealthy b _, LiveHealthy a _) -> b == a
+                      _                                  -> False
+                    maxAgeSec = rtRetainMaxAgeHrs (polRuntime pol) * 3600
+                    ageSec = computeLiveAgeSeconds nowAfter mPrevState liveAfter liveBefore maxAgeSec
+                    elapsedSec = floor (diffUTCTime nowAfter startedAt) :: Integer
+                    withinDeadline =
+                      elapsedSec >= 0 && elapsedSec <= rtRetainDeadlineSec (polRuntime pol)
+                    retIn = RetentionInput
+                      { riVisibilityFailure = visFailure || visUncertain
+                      , riSourcesDegraded   = True
+                      , riWithinDeadline    = withinDeadline
+                      , riAgeSeconds        = ageSec
+                      , riMaxAgeSeconds     = maxAgeSec
+                      , riLiveMatchBefore   = liveBeforeHealthy
+                      , riRevalidated       = liveAfterHealthy
+                      , riLiveMatchAfter    = liveUnchanged
+                      }
+                    mode
+                      | decideRetention retIn = ModeRetained
+                      | visFailure
+                          || liveAfter == LiveAbsent
+                          || liveAfter == LiveUnhealthy = ModeSafeShell
+                      | otherwise = ModeDegraded
+                -- Mode is decided BEFORE validating normal output: SafeShell always uses
+                -- the dedicated static shell so an invalid optional feed or section cannot
+                -- prevent the fallback.
+                case mode of
+                  ModeSafeShell ->
+                    case buildAndValidateSafeShell of
+                      Left err       -> pure (Left err)
+                      Right shellArt -> pure (Right (ModeSafeShell, liveArtMatches liveAfter shellArt, shellArt, extraWarns))
+                  _ ->
+                    case buildAndValidateNormal of
+                      Right normalArt -> pure (Right (mode, liveArtMatches liveAfter normalArt, normalArt, extraWarns))
+                      Left normErr ->
+                        case buildAndValidateSafeShell of
+                          Left err -> pure (Left err)
+                          Right shellArt ->
+                            let w = CollectionWarning "render/contract" (T.pack normErr)
+                            in pure (Right (mode, liveArtMatches liveAfter shellArt, shellArt, extraWarns <> [w]))
+
+          eDecision <-
+            if not sourcesDegraded && not visFailure && not visUncertain
+              then
+                case buildAndValidateNormal of
+                  Right normalArt ->
+                    pure (Right (ModeFresh, liveArtMatches liveBefore normalArt, normalArt, []))
+                  Left normErr ->
+                    evaluateFallbackPath [CollectionWarning "render/contract" (T.pack normErr)]
+              else
+                evaluateFallbackPath []
+
+          case eDecision of
             Left err -> pure (Left err)
-            Right art ->
-              case validatePublicSite pol art of
-                Left (ContractError msg) ->
-                  pure (Left ("rendered site failed contract check: " <> T.unpack msg))
-                Right () -> do
-                  let siteData = ebSiteData bundle
-                      sourcesDegraded =
-                        not (null (ebWarnings bundle))
-                          || null (csdFocus siteData)
-                          || null (csdFeatured siteData)
-                      liveBeforeHealthy = isLiveHealthy liveBefore
-
-                  (mode, exactMatch) <-
-                    if not sourcesDegraded && not (ebVisibilityFailure bundle) && not (ebVisibilityUncertain bundle)
-                      then pure (ModeFresh, liveArtMatches liveBefore art)
+            Right (mode, exactMatch, art, extraWarns) -> do
+              let dec = decidePublication mode exactMatch
+                  allWarns = ebWarnings bundle <> extraWarns
+              eMan <- stagePublicArtifacts stageDir art
+              case eMan of
+                Left err -> pure (Left err)
+                Right manifest -> do
+                  -- Two-phase Focus state commit:
+                  --   * Fresh exact-match no-op (already live on all 4 files): commit immediately to --state.
+                  --   * Fresh deployment pending (deploy=True): write ONLY to --proposed-state; leave --state untouched.
+                  --   * Non-fresh run: leave --state untouched and clear any stale --proposed-state.
+                  let boundState = nextState { pfsLastFreshHtmlSha256 = Just (sha256Hex (pasIndexHtml art)) }
+                  eStateRes <-
+                    if pdFresh dec
+                      then do
+                        eReIso <- validateAllStatePaths stageDir mStatePath mProposedPath
+                        case eReIso of
+                          Left err -> pure (Left err)
+                          Right () ->
+                            if not (pdDeploy dec)
+                              then do
+                                eCommit <- savePersistedState mStatePath boundState
+                                removeStaleFile mProposedPath
+                                pure (fmap (const True) eCommit)
+                              else do
+                                eProp <- savePersistedState mProposedPath boundState
+                                pure (fmap (const False) eProp)
                       else do
-                        -- TOCTOU revalidation: re-fetch live site and confirm bytes match before retaining.
-                        liveAfter <- fetchLiveSite pol transport
-                        nowAfter <- getCurrentTime
-                        let liveAfterHealthy = isLiveHealthy liveAfter
-                            liveUnchanged = case (liveBefore, liveAfter) of
-                              (LiveHealthy b _, LiveHealthy a _) -> b == a
-                              _                                  -> False
-                            maxAgeSec = rtRetainMaxAgeHrs (polRuntime pol) * 3600
-                            ageSec = computeLiveAgeSeconds nowAfter mPrevState liveAfter liveBefore maxAgeSec
-                            elapsedSec = floor (diffUTCTime nowAfter startedAt) :: Integer
-                            withinDeadline =
-                              elapsedSec >= 0 && elapsedSec <= rtRetainDeadlineSec (polRuntime pol)
-                            retIn = RetentionInput
-                              { riVisibilityFailure = ebVisibilityFailure bundle || ebVisibilityUncertain bundle
-                              , riSourcesDegraded   = sourcesDegraded
-                              , riWithinDeadline    = withinDeadline
-                              , riAgeSeconds        = ageSec
-                              , riMaxAgeSeconds     = maxAgeSec
-                              , riLiveMatchBefore   = liveBeforeHealthy
-                              , riRevalidated       = liveAfterHealthy
-                              , riLiveMatchAfter    = liveUnchanged
-                              }
-                            m | decideRetention retIn = ModeRetained
-                              | ebVisibilityFailure bundle
-                                  || liveAfter == LiveAbsent
-                                  || liveAfter == LiveUnhealthy = ModeSafeShell
-                              | otherwise = ModeDegraded
-                        pure (m, liveArtMatches liveAfter art)
-
-                  let dec = decidePublication mode exactMatch
-                  eMan <- stagePublicArtifacts stageDir art
-                  case eMan of
+                        removeStaleFile mProposedPath
+                        pure (Right False)
+                  case eStateRes of
                     Left err -> pure (Left err)
-                    Right manifest -> do
-                      -- Persist Focus hysteresis state strictly on fresh, non-degraded runs after staging succeeds,
-                      -- cryptographically binding pfsLastFreshUtc to the rendered index.html SHA-256.
-                      let boundState = nextState { pfsLastFreshHtmlSha256 = Just (sha256Hex (pasIndexHtml art)) }
-                      eSave <- if pdFresh dec
-                        then do
-                          eReIso <- validateStatePathIsolation stageDir mStatePath
-                          case eReIso of
-                            Left err -> pure (Left err)
-                            Right () -> savePersistedState mStatePath boundState
-                        else pure (Right ())
-                      case eSave of
-                        Left err -> pure (Left err)
-                        Right () ->
-                          pure $ Right Receipt
-                            { rcMode         = modeLabel mode
-                            , rcDeploy       = pdDeploy dec
-                            , rcExactMatch   = exactMatch
-                            , rcPolicySha256 = digest
-                            , rcWarnings     = [cwOrigin w <> ": " <> cwReason w | w <- ebWarnings bundle]
-                            , rcNotices      = [cwOrigin n <> ": " <> cwReason n | n <- ebNotices bundle]
-                            , rcManifest     = manifest
-                            }
+                    Right stateCommitted ->
+                      pure $ Right Receipt
+                        { rcMode             = modeLabel mode
+                        , rcDeploy           = pdDeploy dec
+                        , rcExactMatch       = exactMatch
+                        , rcStateCommitted   = stateCommitted
+                        , rcCollectionStatus = collectionStatusLabel (ebCollectionStatus bundle)
+                        , rcPolicySha256     = digest
+                        , rcWarnings         = [cwOrigin w <> ": " <> cwReason w | w <- allWarns]
+                        , rcNotices          = [cwOrigin n <> ": " <> cwReason n | n <- ebNotices bundle]
+                        , rcManifest         = manifest
+                        }
 
 modeLabel :: RunMode -> Text
 modeLabel ModeFresh     = "fresh"
 modeLabel ModeRetained  = "retained"
 modeLabel ModeDegraded  = "degraded"
 modeLabel ModeSafeShell = "safe_shell"
+
+collectionStatusLabel :: CollectionStatus -> Text
+collectionStatusLabel CollectionComplete        = "complete"
+collectionStatusLabel CollectionIncomplete      = "incomplete"
+collectionStatusLabel CollectionBudgetExhausted = "budget_exhausted"
 
 readTemplateAndCss :: FilePath -> FilePath -> IO (Either String (Text, BS.ByteString))
 readTemplateAndCss tmplPath cssPath = do
@@ -307,20 +462,30 @@ savePersistedState Nothing _ = pure (Right ())
 savePersistedState (Just fp) st = do
   res <- try (do
     createDirectoryIfMissing True (takeDirectory fp)
-    BS.writeFile fp (BL.toStrict (encode st))
+    writeAtomic fp (BL.toStrict (encode st))
     ) :: IO (Either IOException ())
   case res of
     Left ex  -> pure (Left ("failed to persist Focus state to " <> fp <> ": " <> show ex))
     Right () -> pure (Right ())
 
+removeStaleFile :: Maybe FilePath -> IO ()
+removeStaleFile Nothing = pure ()
+removeStaleFile (Just fp) = do
+  ex <- doesFileExist fp
+  if ex
+    then do
+      _ <- try (removeFile fp) :: IO (Either IOException ())
+      pure ()
+    else pure ()
+
 fetchLiveSite
   :: Policy
-  -> HttpTransport
+  -> RuntimeEnv
   -> IO LiveSiteStatus
-fetchLiveSite pol transport = do
+fetchLiveSite pol env = do
   let base = siteCanonicalUrl (polSite pol)
       maxB = rtMaxLiveFileBytes (polRuntime pol)
-      getOne url = runHttpRequest transport (mkGetRequest url [] maxB (10 * 1000 * 1000))
+      getOne url = runHttpRequest (reTransport env) (mkGetRequest url [] maxB (10 * 1000 * 1000))
   rIdx <- getOne base
   rCss <- getOne (base <> "styles.css")
   rRob <- getOne (base <> "robots.txt")
@@ -336,7 +501,8 @@ fetchLiveSite pol transport = do
         r <- ok200 rRob
         s <- ok200 rSmp
         let art = PublicArtifactSet (hresBody i) (hresBody c) (hresBody r) (hresBody s)
-            mLastMod = lookup "last-modified" (hresHeaders i) >>= parseHttpDate
+            hdrMap = [(T.toLower (TE.decodeLatin1 k), v) | (k, v) <- hresHeaders i]
+            mLastMod = lookup "last-modified" hdrMap >>= parseHttpDate
         pure (art, mLastMod)
   case mLive of
     Just (art, mLastMod) ->
@@ -353,7 +519,16 @@ parseHttpDate bs =
   case TE.decodeUtf8' bs of
     Left _    -> Nothing
     Right txt ->
-      parseTimeM True defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT" (T.unpack (T.strip txt))
+      let cleaned = T.strip txt
+          formats =
+            [ "%a, %d %b %Y %H:%M:%S GMT"
+            , "%a, %d %b %Y %H:%M:%S UTC"
+            , "%a, %d %b %Y %H:%M:%S %Z"
+            , "%a, %d %b %Y %H:%M:%S %z"
+            ]
+      in case [t | fmt <- formats, Just t <- [parseTimeM True defaultTimeLocale fmt (T.unpack cleaned)]] of
+           (t:_) -> Just t
+           []    -> Nothing
 
 isLiveHealthy :: LiveSiteStatus -> Bool
 isLiveHealthy (LiveHealthy _ _) = True
@@ -401,27 +576,47 @@ computeLiveAgeSeconds now mPrev liveAfter liveBefore maxAgeSec =
        -- Fail closed if no observation timestamp can be established.
        (Nothing, Nothing) -> maxAgeSec + 1
 
--- | Verify all 4 live files served at @canonical_url@ match the staged artifact bytes,
--- retrying across bounded intervals to accommodate GitHub Pages CDN cache propagation.
+-- | Backwards-compatible live 4-file verification wrapper.
 runVerifyLive :: FilePath -> FilePath -> HttpTransport -> IO (Either String ())
-runVerifyLive policyPath stagedDir transport = do
-  ePol <- loadPolicy policyPath
-  case ePol of
+runVerifyLive policyPath stagedDir transport =
+  runVerifyLiveAndCommit policyPath stagedDir Nothing Nothing (defaultRuntimeEnv transport)
+
+-- | Verify all 4 live files served at @canonical_url@ match the staged artifact
+-- bytes (retrying across bounded intervals for CDN propagation), and ONLY AFTER
+-- all 4 live files match promote a hash-bound proposed Focus state file to the
+-- committed state path.
+runVerifyLiveAndCommit
+  :: FilePath
+  -> FilePath
+  -> Maybe FilePath -- ^ Proposed Focus state (@--proposed-state@)
+  -> Maybe FilePath -- ^ Committed Focus state target (@--commit-state@)
+  -> RuntimeEnv
+  -> IO (Either String ())
+runVerifyLiveAndCommit policyPath stagedDir mProposedPath mCommitPath env = do
+  eIso <- validateAllStatePaths stagedDir mCommitPath mProposedPath
+  case eIso of
     Left err -> pure (Left err)
-    Right (_, pol) -> do
-      eArt <- loadPublicArtifacts stagedDir
-      case eArt of
+    Right () -> do
+      ePol <- loadPolicy policyPath
+      case ePol of
         Left err -> pure (Left err)
-        Right art -> do
-          let base = siteCanonicalUrl (polSite pol)
-              maxB = rtMaxLiveFileBytes (polRuntime pol)
-              expected =
-                [ ("index.html",  base,                  pasIndexHtml art)
-                , ("styles.css",  base <> "styles.css",  pasStylesCss art)
-                , ("robots.txt",  base <> "robots.txt",  pasRobotsTxt art)
-                , ("sitemap.xml", base <> "sitemap.xml", pasSitemapXml art)
-                ]
-          verifyWithRetry 12 (30 * 1000 * 1000) maxB expected
+        Right (_, pol) -> do
+          eArt <- loadPublicArtifacts stagedDir
+          case eArt of
+            Left err -> pure (Left err)
+            Right art -> do
+              let base = siteCanonicalUrl (polSite pol)
+                  maxB = rtMaxLiveFileBytes (polRuntime pol)
+                  expected =
+                    [ ("index.html",  base,                  pasIndexHtml art)
+                    , ("styles.css",  base <> "styles.css",  pasStylesCss art)
+                    , ("robots.txt",  base <> "robots.txt",  pasRobotsTxt art)
+                    , ("sitemap.xml", base <> "sitemap.xml", pasSitemapXml art)
+                    ]
+              eLive <- verifyWithRetry 12 (30 * 1000 * 1000) maxB expected
+              case eLive of
+                Left err -> pure (Left err)
+                Right () -> promoteProposedState pol art mProposedPath mCommitPath
   where
     verifyWithRetry :: Int -> Int -> Int -> [(String, Text, BS.ByteString)] -> IO (Either String ())
     verifyWithRetry attemptsLeft delayMicros maxB expected = do
@@ -431,12 +626,12 @@ runVerifyLive policyPath stagedDir transport = do
         Left err
           | attemptsLeft <= 1 -> pure (Left err)
           | otherwise -> do
-              threadDelay delayMicros
+              reDelay env delayMicros
               verifyWithRetry (attemptsLeft - 1) delayMicros maxB expected
 
     checkAll _ [] = pure (Right ())
     checkAll maxB ((name, url, wantBytes):rest) = do
-      res <- runHttpRequest transport (mkGetRequest url [] maxB (15 * 1000 * 1000))
+      res <- runHttpRequest (reTransport env) (mkGetRequest url [] maxB (15 * 1000 * 1000))
       case res of
         Left err -> pure (Left ("live fetch failed for " <> name <> ": " <> err))
         Right resp | hresStatus resp /= 200 ->
@@ -444,3 +639,28 @@ runVerifyLive policyPath stagedDir transport = do
         Right resp | hresBody resp /= wantBytes ->
           pure (Left ("live byte mismatch for " <> name <> " (" <> show (length publicFileNames) <> "-file contract)"))
         Right _ -> checkAll maxB rest
+
+promoteProposedState
+  :: Policy
+  -> PublicArtifactSet
+  -> Maybe FilePath
+  -> Maybe FilePath
+  -> IO (Either String ())
+promoteProposedState _ _ Nothing _ = pure (Right ())
+promoteProposedState _ _ _ Nothing = pure (Right ())
+promoteProposedState pol stagedArt (Just proposedPath) (Just commitPath) = do
+  ex <- doesFileExist proposedPath
+  if not ex
+    then pure (Right ())
+    else do
+      eRaw <- try (BS.readFile proposedPath) :: IO (Either IOException BS.ByteString)
+      case eRaw of
+        Left exErr -> pure (Left ("failed to read proposed Focus state: " <> show exErr))
+        Right raw ->
+          case decodeStrictJson (rtMaxStateBytes (polRuntime pol)) raw :: Either String PersistedFocusState of
+            Left err -> pure (Left ("invalid proposed Focus state: " <> err))
+            Right proposed ->
+              let expectedHash = Just (sha256Hex (pasIndexHtml stagedArt))
+              in if pfsLastFreshHtmlSha256 proposed /= expectedHash
+                   then pure (Left "proposed Focus state hash does not match verified live index.html")
+                   else savePersistedState (Just commitPath) proposed

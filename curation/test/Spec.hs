@@ -11,12 +11,12 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust, isNothing)
 import Data.Scientific (scientific)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Data.Time (UTCTime (..), addUTCTime, getCurrentTime)
+import Data.Time (UTCTime (..), addDays, addUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Ox0.Codec.StrictJson (decodeStrictJson, requireExactInteger, requireStrictlyAscending)
@@ -26,6 +26,7 @@ import qualified Data.Map.Strict as Map
 import Ox0.Evidence.Collectors
   ( EpRepoMeta (..)
   , collectCuratedData
+  , collectCuratedDataWithEnv
   , extractEpPublicRepoMeta
   , extractJetBrainsLocator
   , extractLiveOwnerRepos
@@ -36,17 +37,20 @@ import Ox0.Evidence.Collectors
   , rankFocusCandidates
   )
 import Ox0.Evidence.Types
-  ( CollectionWarning (..)
+  ( CollectionStatus (..)
+  , CollectionWarning (..)
   , CuratedSiteData (..)
   , EvidenceBundle (..)
   , FeaturedCard (..)
   , FocusCard (..)
   , OverviewMetrics (..)
+  , PersistedChallenge (..)
   , PersistedFocusState (..)
   , PublicationCard (..)
+  , RuntimeEnv (..)
   )
 import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), mergeHeaders)
-import Ox0.Pipeline (Receipt (..), runCurateAndStage)
+import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runVerifyLiveAndCommit)
 import Ox0.Policy
   ( Policy (..)
   , RuntimeLimits (..)
@@ -87,13 +91,13 @@ import Ox0.Proof.Retention
   )
 import Ox0.Proof.Selection (SelectItem (..), beats, isDesc, selectTopDistinct, uniqueKeys)
 import Ox0.Site.Contract (PublicArtifactSet (..), validatePublicSite)
-import Ox0.Site.Render (formatWithCommas, renderPublicSite)
+import Ox0.Site.Render (formatWithCommas, renderPublicSite, renderSafeShell)
 import Ox0.Site.Staging (loadPublicArtifacts)
 import Ox0.Text.Matcher
   ( ImpactSignalKey (..)
   , detectImpactSignals
   )
-import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink, doesDirectoryExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink, doesDirectoryExist, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
 
@@ -988,5 +992,248 @@ main = do
     Right rec ->
       assert "confirmation cap overflow blocks retention (degraded, not retained or safe_shell)"
         (rcMode rec == "degraded" && not (rcDeploy rec))
+
+  -- 34. Regression (Task 1): Dedicated SafeShell path on confirmed loss + invalid normal candidate,
+  --     Cold 404 bootstrap bytes, and transient outage retention bytes.
+  let badNormalVisLossTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | u == oxBase -> pure (Right (HttpResponse 200 [("last-modified", recentHttpDate)] (pasIndexHtml art <> liveHtmlWithVanished)))
+          u | u == oxBase <> "styles.css" -> pure (Right (HttpResponse 200 [] (pasStylesCss art)))
+          u | u == oxBase <> "robots.txt" -> pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
+          u | u == oxBase <> "sitemap.xml" -> pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | "/repos?type=owner" `T.isInfixOf` u ->
+            pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
+              [ "[{\"id\":101,\"name\":\"alpha-tool\",\"html_url\":\"http://insecure.example/alpha-tool\","
+              , "\"description\":\"Clean tool\",\"language\":\"Kotlin\",\"homepage\":null,\"topics\":[],\"stargazers_count\":20,"
+              , "\"pushed_at\":\"", nowIso, "\",\"archived\":false,\"fork\":false,\"private\":false}]"
+              ])))
+          u | "/repos/luceat-lux-vestra/vanished-repo" `T.isInfixOf` u -> pure (Right (HttpResponse 404 [] "Not Found"))
+          _ -> pure (Left "unexpected enrichment call after confirmed visibility loss")
+  (eVisBad, visBadBytes) <- withTempDir "ox0-test-safeshell-bytes" $ \tmpDir -> do
+    let stageDir = tmpDir </> "stage"
+    res <- runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" stageDir Nothing badNormalVisLossTransport Nothing Nothing
+    staged <- loadPublicArtifacts stageDir
+    pure (res, staged)
+  case (eVisBad, visBadBytes) of
+    (Right rec, Right stagedArt) -> do
+      assert "confirmed loss + invalid normal candidate still stages SafeShell with deploy=True"
+        (rcMode rec == "safe_shell" && rcDeploy rec)
+      assert "staged SafeShell passes full 4-file contract validation"
+        (case validatePublicSite pol stagedArt of Right () -> True; Left _ -> False)
+      let stagedHtml = TE.decodeUtf8 (pasIndexHtml stagedArt)
+      assert "staged SafeShell omits collected cards/repos and uses approved static links only"
+        (not ("alpha-tool" `T.isInfixOf` stagedHtml)
+          && not ("insecure.example" `T.isInfixOf` stagedHtml)
+          && ("Public sync pending" `T.isInfixOf` stagedHtml)
+          && ((httpsP <> ghHost <> "luceat-lux-vestra") `T.isInfixOf` stagedHtml))
+    (Left err, _) -> putStrLn ("FAIL: Task 1 SafeShell run: " <> err) >> exitFailure
+    (_, Left err) -> putStrLn ("FAIL: Task 1 SafeShell load: " <> err) >> exitFailure
+
+  (eBootBytes, bootArt) <- withTempDir "ox0-test-boot-bytes" $ \tmpDir -> do
+    let stageDir = tmpDir </> "stage"
+    res <- runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" stageDir Nothing coldBootTransport Nothing Nothing
+    staged <- loadPublicArtifacts stageDir
+    pure (res, staged)
+  case (eBootBytes, bootArt, renderSafeShell pol tmplTxt cssRaw) of
+    (Right rec, Right stagedArt, Right expectedShell) ->
+      assert "cold 404 bootstrap stages exact dedicated SafeShell 4-file bytes"
+        (rcMode rec == "safe_shell" && rcDeploy rec && stagedArt == expectedShell)
+    _ -> putStrLn "FAIL: cold 404 SafeShell byte verification" >> exitFailure
+
+  -- 35. Regression (Task 2): Two-phase Focus state commit (published A -> failed candidate B -> restores A)
+  --     plus exact-match no-op fresh run avoids deploy and commits state directly.
+  let twoPhaseReposJson = TE.encodeUtf8 $ T.concat
+        [ "[{\"id\":202,\"name\":\"beta-tool\",\"html_url\":\"", httpsP, ghHost, "luceat-lux-vestra/beta-tool\","
+        , "\"description\":\"Beta systems tool\",\"language\":\"Kotlin\",\"homepage\":null,\"topics\":[\"systems\"],\"stargazers_count\":50,"
+        , "\"pushed_at\":\"", nowIso, "\",\"archived\":false,\"fork\":false,\"private\":false},"
+        , "{\"id\":101,\"name\":\"oxide-batch\",\"html_url\":\"", httpsP, ghHost, "luceat-lux-vestra/oxide-batch\","
+        , "\"description\":\"Batch engine\",\"language\":\"Kotlin\",\"homepage\":null,\"topics\":[\"systems\"],\"stargazers_count\":10,"
+        , "\"pushed_at\":\"", nowIso, "\",\"archived\":false,\"fork\":false,\"private\":false}]"
+        ]
+      mkLiveRefTransport liveArtRef = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | u == oxBase -> do
+            la <- readIORef liveArtRef
+            pure (Right (HttpResponse 200 [("last-modified", recentHttpDate)] (pasIndexHtml la)))
+          u | u == oxBase <> "styles.css" -> do
+            la <- readIORef liveArtRef
+            pure (Right (HttpResponse 200 [] (pasStylesCss la)))
+          u | u == oxBase <> "robots.txt" -> do
+            la <- readIORef liveArtRef
+            pure (Right (HttpResponse 200 [] (pasRobotsTxt la)))
+          u | u == oxBase <> "sitemap.xml" -> do
+            la <- readIORef liveArtRef
+            pure (Right (HttpResponse 200 [] (pasSitemapXml la)))
+          u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] twoPhaseReposJson))
+          u | "/repos/luceat-lux-vestra/" `T.isInfixOf` u ->
+            let rName = T.takeWhile (/= '?') (snd (T.breakOnEnd "/repos/luceat-lux-vestra/" u))
+            in pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
+              [ "{\"id\":888,\"name\":\"", rName, "\",\"html_url\":\"", httpsP, ghHost, "luceat-lux-vestra/", rName, "\","
+              , "\"description\":\"Live repo\",\"language\":\"Kotlin\",\"homepage\":null,\"topics\":[],\"stargazers_count\":10,"
+              , "\"pushed_at\":\"", nowIso, "\",\"archived\":false,\"fork\":false,\"private\":false}]"
+              ])))
+          u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] commitsJson))
+          u | "/readme" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "README"))
+          u | "/releases/latest" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] (TE.encodeUtf8 ("{\"tag_name\":\"v2.0.0\",\"draft\":false,\"prerelease\":false,\"published_at\":\"" <> nowIso <> "\"}"))))
+          u | "/search/issues" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{\"total_count\":0,\"incomplete_results\":false,\"items\":[]}"))
+          _ -> pure (Right (HttpResponse 200 [] "<rss><channel></channel></rss>"))
+
+  withTempDir "ox0-test-two-phase-state" $ \tmpDir -> do
+    liveArtRef <- newIORef art
+    let stateA = PersistedFocusState
+          { pfsObservedDay         = addDays (-1) (utctDay now)
+          , pfsSelected            = [101]
+          , pfsChallenge           = Just (PersistedChallenge 202 101 1)
+          , pfsLastFreshUtc        = Just (addUTCTime (-7200) now)
+          , pfsLastFreshHtmlSha256 = Just (sha256Hex (pasIndexHtml art))
+          }
+        committedPath = tmpDir </> "committed-state.json"
+        proposedPath  = tmpDir </> "proposed-state.json"
+        stageBDir     = tmpDir </> "stage-b"
+        stageCDir     = tmpDir </> "stage-c"
+        stageNoopDir  = tmpDir </> "stage-noop"
+        noSleepEnv    = RuntimeEnv (mkLiveRefTransport liveArtRef) (pure now) (const (pure ()))
+    BS.writeFile committedPath (BL.toStrict (Aeson.encode stateA))
+
+    eRunB <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" stageBDir (Just committedPath) (Just proposedPath) noSleepEnv Nothing Nothing
+    case eRunB of
+      Left err -> putStrLn ("FAIL: Task 2 run B: " <> err) >> exitFailure
+      Right recB -> do
+        assert "fresh deploy B stages without committing state yet"
+          (rcMode recB == "fresh" && rcDeploy recB && not (rcStateCommitted recB))
+        propEx <- doesFileExist proposedPath
+        assert "fresh deploy B writes proposed state file" propEx
+        rawCommitAfterB <- BS.readFile committedPath
+        assert "committed state A (selection, challenge, timestamp) is preserved before live verification"
+          (decodeStrictJson 65536 rawCommitAfterB == Right stateA)
+
+        eFailVerify <- runVerifyLiveAndCommit "../config/curation.json" stageBDir (Just proposedPath) (Just committedPath) noSleepEnv
+        assert "failed live read-back rejects promotion" (case eFailVerify of Left _ -> True; Right _ -> False)
+        rawCommitAfterFail <- BS.readFile committedPath
+        assert "failed live read-back preserves committed state A"
+          (decodeStrictJson 65536 rawCommitAfterFail == Right stateA)
+
+        eRunC <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" stageCDir (Just committedPath) (Just proposedPath) noSleepEnv Nothing Nothing
+        case eRunC of
+          Left err -> putStrLn ("FAIL: Task 2 run C: " <> err) >> exitFailure
+          Right recC -> do
+            assert "next run after failed deploy B restores A and stages cleanly"
+              (rcMode recC == "fresh" && rcDeploy recC && not (rcStateCommitted recC))
+            Right stagedBArt <- loadPublicArtifacts stageCDir
+            writeIORef liveArtRef stagedBArt
+            eOkVerify <- runVerifyLiveAndCommit "../config/curation.json" stageCDir (Just proposedPath) (Just committedPath) noSleepEnv
+            assert "live read-back matching all 4 files promotes proposed state" (eOkVerify == Right ())
+            rawCommittedB <- BS.readFile committedPath
+            assert "committed state now binds to verified live index.html SHA-256"
+              (case decodeStrictJson 65536 rawCommittedB :: Either String PersistedFocusState of
+                 Right st -> pfsLastFreshHtmlSha256 st == Just (sha256Hex (pasIndexHtml stagedBArt))
+                 Left _   -> False)
+
+            eNoop <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" stageNoopDir (Just committedPath) (Just proposedPath) noSleepEnv Nothing Nothing
+            case eNoop of
+              Left err -> putStrLn ("FAIL: Task 2 exact-match no-op: " <> err) >> exitFailure
+              Right recN ->
+                assert "exact-match fresh no-op skips deploy and commits state directly"
+                  (rcMode recN == "fresh" && not (rcDeploy recN) && rcExactMatch recN && rcStateCommitted recN)
+
+  -- 36. Regression (Task 3): Fake-clock end-to-end collection budget across slow multi-repo collection
+  --     and crates.io pacing delays; plus confirmed-loss short-circuit reaching staging before timeout.
+  fakeClockRef <- newIORef now
+  crateCallsRef <- newIORef (0 :: Int)
+  sleepCallsRef <- newIORef (0 :: Int)
+  let advanceFake sec = modifyIORef' fakeClockRef (addUTCTime (realToFrac (sec :: Double)))
+      fiveRustReposJson = TE.encodeUtf8 $ T.concat
+        [ "["
+        , T.intercalate ","
+            [ T.concat
+                [ "{\"id\":", T.pack (show i), ",\"name\":\"rust-proj-", T.pack (show i)
+                , "\",\"html_url\":\"", httpsP, ghHost, "luceat-lux-vestra/rust-proj-", T.pack (show i)
+                , "\",\"description\":\"Rust tool\",\"language\":\"Rust\",\"homepage\":null,\"topics\":[],\"stargazers_count\":15,"
+                , "\"pushed_at\":\"", nowIso, "\",\"archived\":false,\"fork\":false,\"private\":false}]"
+                ]
+            | i <- [1 .. 5 :: Int]
+            ]
+        , "]"
+        ]
+      slowMultiRepoTransport = HttpTransport $ \req -> do
+        advanceFake 1.5
+        case hreqUrl req of
+          u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] fiveRustReposJson))
+          u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] commitsJson))
+          u | "/readme" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "README"))
+          u | "/releases/latest" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] (TE.encodeUtf8 ("{\"tag_name\":\"v1.0.0\",\"draft\":false,\"prerelease\":false,\"published_at\":\"" <> nowIso <> "\"}"))))
+          u | "/api/v1/crates/" `T.isInfixOf` u -> modifyIORef' crateCallsRef (+1) >> pure (Right (HttpResponse 404 [] "not found"))
+          u | "/search/issues" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{\"total_count\":0,\"incomplete_results\":false,\"items\":[]}"))
+          _ -> pure (Right (HttpResponse 200 [] "<rss><channel></channel></rss>"))
+      fakeEnv = RuntimeEnv
+        { reTransport = slowMultiRepoTransport
+        , reGetTime   = readIORef fakeClockRef
+        , reDelay     = \us -> modifyIORef' sleepCallsRef (+1) >> advanceFake (fromIntegral us / 1000000.0)
+        }
+      tightDeadline = addUTCTime 6 now
+  (bBudget, _) <- collectCuratedDataWithEnv pol fakeEnv tightDeadline Nothing Nothing Nothing Nothing
+  cCalls <- readIORef crateCallsRef
+  sCalls <- readIORef sleepCallsRef
+  assert "fake-clock shared budget halts slow multi-repo collection with CollectionBudgetExhausted"
+    (ebCollectionStatus bBudget == CollectionBudgetExhausted && cCalls < 5 && sCalls < 4)
+
+  writeIORef fakeClockRef now
+  enrichCalledRef <- newIORef False
+  let slowVisLossTransport = HttpTransport $ \req -> do
+        advanceFake 1.0
+        case hreqUrl req of
+          u | u == oxBase -> pure (Right (HttpResponse 200 [("last-modified", recentHttpDate)] (pasIndexHtml art <> liveHtmlWithVanished)))
+          u | u == oxBase <> "styles.css" -> pure (Right (HttpResponse 200 [] (pasStylesCss art)))
+          u | u == oxBase <> "robots.txt" -> pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
+          u | u == oxBase <> "sitemap.xml" -> pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] fiveRustReposJson))
+          u | "/repos/luceat-lux-vestra/vanished-repo" `T.isInfixOf` u -> pure (Right (HttpResponse 404 [] "Not Found"))
+          _ -> writeIORef enrichCalledRef True >> pure (Left "enrichment should be skipped on confirmed loss")
+      slowVisEnv = RuntimeEnv slowVisLossTransport (readIORef fakeClockRef) (\us -> advanceFake (fromIntegral us / 1000000.0))
+  eSlowLoss <- withTempDir "ox0-test-slow-visloss" $ \tmpDir ->
+    runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") Nothing Nothing slowVisEnv Nothing Nothing
+  enrichWasCalled <- readIORef enrichCalledRef
+  finalFakeTime <- readIORef fakeClockRef
+  case eSlowLoss of
+    Left err -> putStrLn ("FAIL: Task 3 slow vis-loss: " <> err) >> exitFailure
+    Right rec ->
+      assert "confirmed visibility loss short-circuits enrichment and stages SafeShell well within budget"
+        (rcMode rec == "safe_shell" && rcDeploy rec && not enrichWasCalled && finalFakeTime < addUTCTime 30 now)
+
+  -- 37. Regression: CodeRabbit #6424458398 findings
+  assert "decodeStrictJson rejects 1e18446744073709551616 exponent overflow"
+    (case decodeStrictJson 1024 "1e18446744073709551616" :: Either String Value of Left _ -> True; Right _ -> False)
+  assert "decodeStrictJson accepts 32 nested empty arrays and rejects 33"
+    ((case decodeStrictJson 1024 (TE.encodeUtf8 (T.replicate 32 "[" <> T.replicate 32 "]")) :: Either String Value of Right _ -> True; Left _ -> False)
+      && (case decodeStrictJson 1024 (TE.encodeUtf8 (T.replicate 33 "[" <> T.replicate 33 "]")) :: Either String Value of Left _ -> True; Right _ -> False))
+  assert "parseSitemapUrls rejects missing whitespace between XML attributes"
+    (case parseSitemapUrls 4096 10 (TE.encodeUtf8 ("<urlset xmlns=\"" <> smapNs <> "\"a=\"1\"><url><loc>" <> oxBase <> "</loc></url></urlset>")) of Left _ -> True; Right _ -> False)
+  assert "parseSitemapUrls rejects missing whitespace between XML declaration pseudo-attributes"
+    (case parseSitemapUrls 4096 10 (TE.encodeUtf8 ("<?xml version=\"1.0\"encoding=\"UTF-8\"?><urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> oxBase <> "</loc></url></urlset>")) of Left _ -> True; Right _ -> False)
+  eDotDotState <- withTempDir "ox0-test-dotdot" $ \tmpDir ->
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") (Just (tmpDir </> "new" </> ".." </> "stage" </> "index.html")) healthyLiveTransport Nothing Nothing
+  assert "runCurateAndStage rejects '..' parent segments in state path"
+    (case eDotDotState of Left _ -> True; Right _ -> False)
+  assert "validatePublicSite rejects <noembed>, <noframes>, and nested markup inside <title>"
+    ((case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> "<noembed><p title=\"</noembed><script>alert(1)</script>\"></noembed>" }) of Left _ -> True; Right _ -> False)
+      && (case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> "<noframes>x</noframes>" }) of Left _ -> True; Right _ -> False)
+      && (case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> "<title><script>alert(1)</script></title>" }) of Left _ -> True; Right _ -> False))
+  assert "validatePublicSite rejects multi-token rel='next stylesheet' and broken <area href='#missing'>"
+    ((case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<link rel=\"next stylesheet\" href=\"https://example.com/extra.css\">") }) of Left _ -> True; Right _ -> False)
+      && (case validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> "<area href=\"#missing\">" }) of Left _ -> True; Right _ -> False))
+  assert "validatePublicSite rejects prefers-reduced-motion inside CSS string literal without @media"
+    (case validatePublicSite pol (art { pasStylesCss = "body::before { content: \"prefers-reduced-motion\"; }" }) of Left _ -> True; Right _ -> False)
+  let queryLangTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | "blog.ox0.uk" `T.isInfixOf` u ->
+            pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
+              [ "<rss><channel>"
+              , "<item><title>Latin Title</title><link>", httpsP, "blog.ox0.uk/article-ko/?ref=feed</link><pubDate>Sat, 19 Dec 2026 03:00:00 GMT</pubDate></item>"
+              , "</channel></rss>"
+              ])))
+          _ -> runHttpRequest hardeningTransport req
+  (bQueryLang, _) <- collectCuratedData pol queryLangTransport Nothing Nothing Nothing Nothing
+  assert "URL query string does not hide -ko/ language suffix on path"
+    (any (\p -> pubUrl p == httpsP <> "blog.ox0.uk/article-ko/?ref=feed" && pubLanguage p == "ko") (csdPublications (ebSiteData bQueryLang)))
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."

@@ -3,6 +3,7 @@
 --   * Duplicate object-key rejection (fail-closed)
 --   * Closed-key objects (unknown keys fail closed)
 --   * Bounded nesting depth and byte length
+--   * Raw exponent overflow rejection before Aeson narrows exponents to Int
 --   * Exact bounded integer extraction (full Integer precision, DoS-safe exponent cap)
 module Ox0.Codec.StrictJson
   ( decodeStrictJson
@@ -26,6 +27,7 @@ import Data.Scientific (Scientific, base10Exponent, coefficient, isInteger, toBo
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Word (Word8)
 
 maxJsonDepth :: Int
 maxJsonDepth = 32
@@ -33,16 +35,74 @@ maxJsonDepth = 32
 maxScientificExponent :: Int
 maxScientificExponent = 100
 
--- | Decode UTF-8 JSON bytes with strict byte cap, duplicate-key rejection, and
--- nesting depth bound enforced before constructing the 'Value' tree.
+-- | Decode UTF-8 JSON bytes with strict byte cap, raw exponent overflow check,
+-- duplicate-key rejection, and nesting depth bound enforced before constructing
+-- the 'Value' tree.
 decodeStrictJson :: FromJSON a => Int -> BS.ByteString -> Either String a
 decodeStrictJson maxBytes raw
   | BS.length raw > maxBytes =
       Left ("JSON payload exceeds byte cap of " <> show maxBytes)
   | otherwise = do
+      checkRawExponents raw
       _ <- validateTokens 0 (bsToTokens raw)
       val <- Aeson.eitherDecodeStrict' raw
       parseEither Aeson.parseJSON val
+
+-- | Reject scientific-notation exponents outside @[-maxScientificExponent, maxScientificExponent]@
+-- on raw bytes outside JSON string literals before Aeson's tokenizer can narrow
+-- an oversized exponent from 'Integer' to machine 'Int'.
+checkRawExponents :: BS.ByteString -> Either String ()
+checkRawExponents bs = go 0
+  where
+    len = BS.length bs
+    isDigitByte w = w >= 48 && w <= 57 -- '0'..'9'
+    isExpByte w   = w == 101 || w == 69 -- 'e' or 'E'
+
+    go i
+      | i >= len = Right ()
+      | otherwise =
+          let b = BS.index bs i
+          in if b == 34 -- '"'
+               then skipString (i + 1)
+               else if isExpByte b
+                 then checkExpAt (i + 1)
+                 else go (i + 1)
+
+    skipString i
+      | i >= len = Right ()
+      | otherwise =
+          let b = BS.index bs i
+          in if b == 92 -- '\\'
+               then skipString (i + 2)
+               else if b == 34 -- '"'
+                 then go (i + 1)
+                 else skipString (i + 1)
+
+    checkExpAt i =
+      let j = if i < len && (BS.index bs i == 43 || BS.index bs i == 45) -- '+' or '-'
+                then i + 1
+                else i
+          (val, nextIdx, hasDigits) = scanExpDigits j 0 False
+      in if not hasDigits
+           then go i
+           else if val > maxScientificExponent
+             then Left "scientific exponent exceeds safe bound"
+             else go nextIdx
+
+    scanExpDigits :: Int -> Int -> Bool -> (Int, Int, Bool)
+    scanExpDigits idx acc seen
+      | idx >= len = (acc, idx, seen)
+      | otherwise =
+          let w :: Word8
+              w = BS.index bs idx
+          in if isDigitByte w
+               then
+                 let d = fromIntegral (w - 48) :: Int
+                     nextAcc = if acc > maxScientificExponent
+                                 then acc
+                                 else acc * 10 + d
+                 in scanExpDigits (idx + 1) nextAcc True
+               else (acc, idx, seen)
 
 validateTokens :: Int -> Tokens k String -> Either String k
 validateTokens depth _
@@ -50,8 +110,12 @@ validateTokens depth _
 validateTokens _ (TkLit _ rest)       = Right rest
 validateTokens _ (TkText _ rest)      = Right rest
 validateTokens _ (TkNumber _ rest)    = Right rest
-validateTokens depth (TkArrayOpen a)  = validateArr (depth + 1) a
-validateTokens depth (TkRecordOpen r) = validateRec (depth + 1) Set.empty r
+validateTokens depth (TkArrayOpen a)
+  | depth + 1 > maxJsonDepth = Left ("JSON nesting depth exceeds limit " <> show maxJsonDepth)
+  | otherwise                = validateArr (depth + 1) a
+validateTokens depth (TkRecordOpen r)
+  | depth + 1 > maxJsonDepth = Left ("JSON nesting depth exceeds limit " <> show maxJsonDepth)
+  | otherwise                = validateRec (depth + 1) Set.empty r
 validateTokens _ (TkErr err)          = Left err
 
 validateArr :: Int -> TkArray k String -> Either String k

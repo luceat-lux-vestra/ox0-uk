@@ -4,12 +4,17 @@
 -- Enforces fail-closed invariants by construction across @index.html@,
 -- @styles.css@, @robots.txt@, and @sitemap.xml@:
 --   * Zero JavaScript, zero inline event handlers, zero @<style>@ / @style=@.
---   * Zero CSS @\@import@ and zero CSS @url(...)@ in @styles.css@.
+--   * Zero rawtext/RCDATA parser-differential elements (@<noembed>@, @<noframes>@,
+--     @<noscript>@, @<xmp>@, @<textarea>@, @<plaintext>@, @<listing>@) and no
+--     nested markup inside @<title>@.
+--   * Zero CSS @\@import@ and zero CSS @url(...)@ in @styles.css@, plus a real
+--     @\@media (... prefers-reduced-motion ...)@ query outside comments/strings.
 --   * Only local @url(#ident)@ fragment references in non-URL SVG/HTML attributes.
 --   * Zero @srcset@ / @imagesrcset@ multi-URL attributes; every URL attribute
 --     validated via @network-uri@ ('parseStrictHttpsUri') or local allowlist.
---   * Zero internal operations host leakage (including HTML entity, CSS escape,
---     percent-encoding, and split-tag obfuscation).
+--   * Zero internal operations host leakage (including HTML5 named/numeric entities
+--     via @tagsoup@, CSS backslash escapes, percent-encoding via @http-types@, and
+--     split-tag obfuscation).
 --   * Strict XML Sitemap validation via @xml-conduit@ ('parseSitemapUrls').
 module Ox0.Site.Contract
   ( PublicArtifactSet (..)
@@ -26,11 +31,13 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import Network.HTTP.Types.URI (urlDecode)
 import Numeric (readHex)
 import Ox0.Codec.StrictXml (parseSitemapUrls)
 import Ox0.Net.Uri (parseStrictHttpsUri)
 import Ox0.Policy (Policy (..), PublicationsConfig (..), RuntimeLimits (..), SitePolicy (..))
 import Text.HTML.TagSoup (Tag (..), parseTags)
+import Text.HTML.TagSoup.Entity (lookupNamedEntity)
 
 data PublicArtifactSet = PublicArtifactSet
   { pasIndexHtml  :: !ByteString
@@ -99,25 +106,55 @@ forbidOpsHosts sp ctx raw = do
     Left (ContractError ("operations host leaked in " <> ctx <> ": " <> T.intercalate ", " leaked))
 
 -- | Strictly forbid CSS @\@import@ and CSS @url(...)@ in @styles.css@, and
--- verify that a @prefers-reduced-motion@ accessibility rule is present.
--- The static site uses zero external fonts, images, or stylesheet imports.
+-- verify that a real @\@media@ rule declaring @prefers-reduced-motion@ is present
+-- outside CSS comments and quoted strings.
 validateCssStrict :: Text -> Either ContractError ()
 validateCssStrict raw = do
-  let stripped = stripCssComments raw
-      decoded  = T.toLower (decodeCssEscapes stripped)
-      compact  = T.filter (\c -> c > '\x20' && c /= '\x7f') decoded
+  let stripped        = stripCssComments raw
+      decoded         = T.toLower (decodeCssEscapes stripped)
+      compact         = T.filter (\c -> c > '\x20' && c /= '\x7f') decoded
+      unquotedDecoded = T.toLower (decodeCssEscapes (stripCssCommentsAndStrings raw))
   when ("@import" `T.isInfixOf` decoded || "@import" `T.isInfixOf` compact) $
     Left (ContractError "CSS @import is forbidden in static styles.css")
   when ("url(" `T.isInfixOf` decoded || "url(" `T.isInfixOf` compact) $
     Left (ContractError "CSS url(...) is forbidden in static styles.css")
-  unless ("prefers-reduced-motion" `T.isInfixOf` decoded) $
+  unless (hasReducedMotionMediaQuery unquotedDecoded) $
     Left (ContractError "styles.css must declare a prefers-reduced-motion media query")
+
+-- | Check for a real @\@media ... prefers-reduced-motion ... {@ block outside
+-- CSS comments and quoted strings.
+hasReducedMotionMediaQuery :: Text -> Bool
+hasReducedMotionMediaQuery = go
+  where
+    go t =
+      let (_, rest) = T.breakOn "@media" t
+      in if T.null rest
+           then False
+           else
+             let afterAt = T.drop 6 rest
+                 (prelude, afterBrace) = T.breakOn "{" afterAt
+             in if T.null afterBrace
+                  then False
+                  else
+                    let cleanPrelude = T.filter (\c -> c > '\x20' && c /= '\x7f') prelude
+                    in if not (";" `T.isInfixOf` prelude)
+                            && "(prefers-reduced-motion" `T.isInfixOf` cleanPrelude
+                         then True
+                         else go afterAt
 
 -- | Linear-time O(n) CSS comment stripper that preserves quoted strings
 -- (@"..."@ and @'...'@ with backslash escapes) so literal @/*@ inside a string
 -- cannot mask subsequent declarations.
 stripCssComments :: Text -> Text
-stripCssComments = T.concat . reverse . go []
+stripCssComments = stripCssImpl True
+
+-- | Linear-time O(n) CSS comment and quoted-string stripper so literal tokens
+-- inside @content: "..."@ cannot satisfy structural @\@media@ checks.
+stripCssCommentsAndStrings :: Text -> Text
+stripCssCommentsAndStrings = stripCssImpl False
+
+stripCssImpl :: Bool -> Text -> Text
+stripCssImpl keepStrings = T.concat . reverse . go []
   where
     go acc t =
       case T.uncons t of
@@ -134,7 +171,9 @@ stripCssComments = T.concat . reverse . go []
             Just (c2, r2) -> go (T.singleton c2 : "\\" : acc) r2
         Just (q, rest) | q == '"' || q == '\'' ->
           let (strChunk, afterQ) = takeCssString q rest
-          in go (strChunk : T.singleton q : acc) afterQ
+          in if keepStrings
+               then go (strChunk : T.singleton q : acc) afterQ
+               else go (" " : acc) afterQ
         Just (c, rest) ->
           let (plain, next) = T.break (\ch -> ch == '/' || ch == '"' || ch == '\'' || ch == '\\') rest
           in go (plain : T.singleton c : acc) next
@@ -159,6 +198,8 @@ validateHtml :: SitePolicy -> Text -> Either ContractError ()
 validateHtml sp htmlTxt = do
   let tags = parseTags htmlTxt
   st <- foldTags tags initState
+  when (stInTitle st) $
+    Left (ContractError "unclosed <title> element")
   forbidOpsHosts sp "combined HTML text" (T.concat (reverse (stTextChunks st)))
   unless (stHasLang st) $
     Left (ContractError "missing <html lang=\"...\"> declaration")
@@ -187,12 +228,23 @@ validateHtml sp htmlTxt = do
     foldTags [] st     = pure st
     foldTags (t:ts) st = stepTag t st >>= foldTags ts
 
+    relTokensOf attrs =
+      case lookup "rel" attrs of
+        Nothing -> []
+        Just r  -> T.words (T.toLower r)
+
     stepTag (TagOpen rawName rawAttrs) st = do
       let tag   = T.toLower rawName
           attrs = [(T.toLower k, v) | (k, v) <- rawAttrs]
+      when (stInTitle st) $
+        Left (ContractError ("nested markup is forbidden inside <title>: <" <> tag <> ">"))
       when (length attrs /= Set.size (Set.fromList (map fst attrs))) $
         Left (ContractError ("duplicate attribute on <" <> tag <> ">"))
-      when (tag `elem` ["script", "noscript", "iframe", "object", "embed", "form", "style", "base", "xmp", "textarea", "set", "animate", "animatetransform", "animatemotion", "animatecolor"]) $
+      when (tag `elem`
+            [ "script", "noscript", "iframe", "object", "embed", "form", "style", "base"
+            , "xmp", "textarea", "noembed", "noframes", "plaintext", "listing"
+            , "set", "animate", "animatetransform", "animatemotion", "animatecolor"
+            ]) $
         Left (ContractError ("forbidden tag in zero-JS static site: <" <> tag <> ">"))
       when (tag == "meta" && fmap (T.toLower . T.strip) (lookup "http-equiv" attrs) == Just "refresh") $
         Left (ContractError "forbidden <meta http-equiv=\"refresh\"> in zero-JS static site")
@@ -208,18 +260,21 @@ validateHtml sp htmlTxt = do
             Left (ContractError ("empty or duplicate id: " <> ident))
           pure (Set.insert ident (stIds st))
 
-      let links' = case (tag, lookup "href" attrs) of
-            ("a", Just href) -> Set.insert href (stLinks st)
-            _                -> stLinks st
-          canon' = case (tag, lookup "rel" attrs, lookup "href" attrs) of
-            ("link", Just "canonical", Just h) -> h : stCanonicals st
-            _                                  -> stCanonicals st
-          css' = case (tag, lookup "rel" attrs, lookup "href" attrs) of
-            ("link", Just "stylesheet", Just h) -> h : stStylesheets st
-            _                                   -> stStylesheets st
-          lang' = stHasLang st || (tag == "html" && maybe False (not . T.null) (lookup "lang" attrs))
-          h1'   = stH1Count st + if tag == "h1" then 1 else 0
-          main' = stMainCount st + if tag == "main" then 1 else 0
+      let relTokens = relTokensOf attrs
+          links' = case (tag, lookup "href" attrs) of
+            ("a", Just href)    -> Set.insert href (stLinks st)
+            ("area", Just href) -> Set.insert href (stLinks st)
+            _                   -> stLinks st
+          canon' = case (tag, "canonical" `elem` relTokens, lookup "href" attrs) of
+            ("link", True, Just h) -> h : stCanonicals st
+            _                      -> stCanonicals st
+          css' = case (tag, "stylesheet" `elem` relTokens, lookup "href" attrs) of
+            ("link", True, Just h) -> h : stStylesheets st
+            _                      -> stStylesheets st
+          lang'  = stHasLang st || (tag == "html" && maybe False (not . T.null) (lookup "lang" attrs))
+          h1'    = stH1Count st + if tag == "h1" then 1 else 0
+          main'  = stMainCount st + if tag == "main" then 1 else 0
+          title' = stInTitle st || tag == "title"
 
       pure st
         { stIds         = ids'
@@ -229,11 +284,22 @@ validateHtml sp htmlTxt = do
         , stHasLang     = lang'
         , stH1Count     = h1'
         , stMainCount   = main'
+        , stInTitle     = title'
         }
+    stepTag (TagClose rawName) st =
+      let tag = T.toLower rawName
+      in if stInTitle st && tag /= "title"
+           then Left (ContractError ("unexpected closing tag inside <title>: </" <> tag <> ">"))
+           else pure st { stInTitle = if tag == "title" then False else stInTitle st }
     stepTag (TagText txt) st = do
+      when (stInTitle st && ("<" `T.isInfixOf` txt || ">" `T.isInfixOf` txt)) $
+        Left (ContractError "raw angle brackets are forbidden inside <title>")
       forbidOpsHosts sp "HTML text" txt
       pure st { stTextChunks = txt : stTextChunks st }
-    stepTag _ st = pure st
+    stepTag _ st =
+      if stInTitle st
+        then Left (ContractError "comment or directive markup is forbidden inside <title>")
+        else pure st
 
 urlAttrs :: [Text]
 urlAttrs =
@@ -275,7 +341,10 @@ validateUrlAttr :: Text -> [(Text, Text)] -> Text -> Text -> Either ContractErro
 validateUrlAttr tag attrs k rawVal
   | rawVal == "./" && tag `elem` ["a", "area"] && k == "href" =
       Right ()
-  | rawVal == "./styles.css" && tag == "link" && k == "href" && lookup "rel" attrs == Just "stylesheet" =
+  | rawVal == "./styles.css"
+  , tag == "link"
+  , k == "href"
+  , fmap (T.words . T.toLower) (lookup "rel" attrs) == Just ["stylesheet"] =
       Right ()
   | Just frag <- T.stripPrefix "#" rawVal
   , not (T.null frag)
@@ -296,11 +365,12 @@ data HtmlState = HtmlState
   , stHasLang     :: !Bool
   , stH1Count     :: !Int
   , stMainCount   :: !Int
+  , stInTitle     :: !Bool
   , stTextChunks  :: ![Text]
   }
 
 initState :: HtmlState
-initState = HtmlState Set.empty Set.empty [] [] False 0 0 []
+initState = HtmlState Set.empty Set.empty [] [] False 0 0 False []
 
 validateSitemap :: Policy -> ByteString -> Either ContractError ()
 validateSitemap pol raw =
@@ -320,6 +390,8 @@ validateRobots sp txt = do
   unless (lines' == [expected]) $
     Left (ContractError ("robots.txt sitemap directive mismatch: expected " <> expected))
 
+-- | Decode HTML5 named entities via @tagsoup@'s WHATWG entity table and numeric
+-- character references (with or without trailing semicolon, bounded to U+10FFFF).
 decodeHtmlEntities :: Text -> Text
 decodeHtmlEntities = T.pack . go . T.unpack
   where
@@ -329,11 +401,14 @@ decodeHtmlEntities = T.pack . go . T.unpack
         Just (ch, after) -> ch : go after
         Nothing          -> '&' : '#' : go rest
     go ('&':rest) =
-      case scanNamedEntity 12 [] rest of
+      case scanNamedEntity 32 [] rest of
         Just (ent, after) | not (null ent) ->
-          case decodeNamedEntity ent of
-            Just ch -> ch : go after
-            Nothing -> '&' : go rest
+          case lookupNamedEntity ent of
+            Just decoded -> decoded <> go after
+            Nothing ->
+              case lookupNamedEntity (T.unpack (T.toLower (T.pack ent))) of
+                Just decoded -> decoded <> go after
+                Nothing      -> '&' : go rest
         _ -> '&' : go rest
     go (c:rest) = c : go rest
 
@@ -366,36 +441,18 @@ decodeHtmlEntities = T.pack . go . T.unpack
     scanNamedEntity _ acc (';':after) = Just (reverse acc, after)
     scanNamedEntity 0 _   _           = Nothing
     scanNamedEntity _ _   []          = Nothing
-    scanNamedEntity n acc (c:cs)      = scanNamedEntity (n - 1) (c : acc) cs
-
-    decodeNamedEntity :: String -> Maybe Char
-    decodeNamedEntity named =
-      case T.toLower (T.pack named) of
-        "period" -> Just '.'
-        "sol"    -> Just '/'
-        "colon"  -> Just ':'
-        "hyphen" -> Just '-'
-        "dash"   -> Just '-'
-        "amp"    -> Just '&'
-        "lt"     -> Just '<'
-        "gt"     -> Just '>'
-        "quot"   -> Just '"'
-        "apos"   -> Just '\''
-        _        -> Nothing
+    scanNamedEntity n acc (c:cs)
+      | isAlphaNum c = scanNamedEntity (n - 1) (c : acc) cs
+      | otherwise    = Nothing
 
     validUnicode :: Int -> Maybe Char
     validUnicode n
       | n > 0 && n <= 0x10FFFF && not (n >= 0xD800 && n <= 0xDFFF) = Just (chr n)
       | otherwise = Nothing
 
+-- | Percent-decode using @http-types@ 'urlDecode'.
 percentDecode :: Text -> Text
-percentDecode = T.pack . go . T.unpack
-  where
-    go [] = []
-    go ('%':a:b:rest)
-      | isHexDigit a && isHexDigit b =
-          chr (digitToInt a * 16 + digitToInt b) : go rest
-    go (c:rest) = c : go rest
+percentDecode = TE.decodeLatin1 . urlDecode False . TE.encodeUtf8
 
 decodeCssEscapes :: Text -> Text
 decodeCssEscapes = T.pack . go . T.unpack
