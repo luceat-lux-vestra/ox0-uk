@@ -115,10 +115,11 @@ instance ToJSON PersistedChallenge where
     ]
 
 data PersistedFocusState = PersistedFocusState
-  { pfsObservedDay  :: !Day
-  , pfsSelected     :: ![Integer]
-  , pfsChallenge    :: !(Maybe PersistedChallenge)
-  , pfsLastFreshUtc :: !(Maybe UTCTime)
+  { pfsObservedDay         :: !Day
+  , pfsSelected            :: ![Integer]
+  , pfsChallenge           :: !(Maybe PersistedChallenge)
+  , pfsLastFreshUtc        :: !(Maybe UTCTime)
+  , pfsLastFreshHtmlSha256 :: !(Maybe Text)
   } deriving (Eq, Show)
 
 instance FromJSON PersistedFocusState where
@@ -128,11 +129,13 @@ instance FromJSON PersistedFocusState where
       <*> o .: "selected"
       <*> o .:? "challenge"
       <*> o .:? "last_fresh_utc"
+      <*> o .:? "last_fresh_html_sha256"
 
 instance ToJSON PersistedFocusState where
   toJSON s = object
-    [ "observed_day"   .= pfsObservedDay s
-    , "selected"       .= pfsSelected s
-    , "challenge"      .= pfsChallenge s
-    , "last_fresh_utc" .= pfsLastFreshUtc s
+    [ "observed_day"           .= pfsObservedDay s
+    , "selected"               .= pfsSelected s
+    , "challenge"              .= pfsChallenge s
+    , "last_fresh_utc"         .= pfsLastFreshUtc s
+    , "last_fresh_html_sha256" .= pfsLastFreshHtmlSha256 s
     ]

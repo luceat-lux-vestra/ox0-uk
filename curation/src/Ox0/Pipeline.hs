@@ -14,6 +14,7 @@ import Control.Exception (IOException, try)
 import Data.Aeson (ToJSON (..), encode, object, (.=))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
+import Data.List (isPrefixOf)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -21,6 +22,7 @@ import qualified Data.Text.Encoding as TE
 import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, parseTimeM)
 import Ox0.Codec.StrictJson (decodeStrictJson)
+import Ox0.Crypto.Sha256 (sha256Hex)
 import Ox0.Evidence.Collectors (collectCuratedData)
 import Ox0.Evidence.Types
   ( CollectionWarning (..)
@@ -45,8 +47,8 @@ import Ox0.Site.Staging
   , publicFileNames
   , stagePublicArtifacts
   )
-import System.Directory (createDirectoryIfMissing, doesFileExist)
-import System.FilePath (takeDirectory)
+import System.Directory (createDirectoryIfMissing, doesFileExist, makeAbsolute)
+import System.FilePath (normalise, splitDirectories, takeDirectory)
 
 data Receipt = Receipt
   { rcMode         :: !Text
@@ -109,6 +111,31 @@ runCurateAndStage
   -> Maybe BS.ByteString -- ^ @EP_READ_TOKEN@
   -> IO (Either String Receipt)
 runCurateAndStage policyPath templatePath cssPath stageDir mStatePath transport mGhToken mEpToken = do
+  eIso <- validateStatePathIsolation stageDir mStatePath
+  case eIso of
+    Left err -> pure (Left err)
+    Right () -> runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath transport mGhToken mEpToken
+
+validateStatePathIsolation :: FilePath -> Maybe FilePath -> IO (Either String ())
+validateStatePathIsolation _ Nothing = pure (Right ())
+validateStatePathIsolation stageDir (Just statePath) = do
+  absStage <- fmap (splitDirectories . normalise) (makeAbsolute stageDir)
+  absState <- fmap (splitDirectories . normalise) (makeAbsolute statePath)
+  if absStage `isPrefixOf` absState
+    then pure (Left ("state file path must be outside staging directory: " <> statePath))
+    else pure (Right ())
+
+runCurateAndStageIsolated
+  :: FilePath
+  -> FilePath
+  -> FilePath
+  -> FilePath
+  -> Maybe FilePath
+  -> HttpTransport
+  -> Maybe BS.ByteString
+  -> Maybe BS.ByteString
+  -> IO (Either String Receipt)
+runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath transport mGhToken mEpToken = do
   ePol <- loadPolicy policyPath
   case ePol of
     Left err -> pure (Left err)
@@ -174,9 +201,11 @@ runCurateAndStage policyPath templatePath cssPath stageDir mStatePath transport 
                   case eMan of
                     Left err -> pure (Left err)
                     Right manifest -> do
-                      -- Persist Focus hysteresis state strictly on fresh, non-degraded runs after staging succeeds.
+                      -- Persist Focus hysteresis state strictly on fresh, non-degraded runs after staging succeeds,
+                      -- cryptographically binding pfsLastFreshUtc to the rendered index.html SHA-256.
+                      let boundState = nextState { pfsLastFreshHtmlSha256 = Just (sha256Hex (pasIndexHtml art)) }
                       eSave <- if pdFresh dec
-                        then savePersistedState mStatePath nextState
+                        then savePersistedState mStatePath boundState
                         else pure (Right ())
                       case eSave of
                         Left err -> pure (Left err)
@@ -307,10 +336,19 @@ computeLiveAgeSeconds now mPrev liveAfter liveBefore maxAgeSec =
         case liveLastModified liveAfter of
           Just ts -> Just ts
           Nothing -> liveLastModified liveBefore
-      mFreshTs = mPrev >>= pfsLastFreshUtc
+      mLiveHtmlSha =
+        case liveIndexHtml liveAfter of
+          Just bs -> Just (sha256Hex bs)
+          Nothing -> fmap sha256Hex (liveIndexHtml liveBefore)
+      -- Trust pfsLastFreshUtc only when cryptographically bound to the live served index.html bytes.
+      mVerifiedFreshTs =
+        case (mPrev, mLiveHtmlSha) of
+          (Just st, Just liveSha)
+            | pfsLastFreshHtmlSha256 st == Just liveSha -> pfsLastFreshUtc st
+          _ -> Nothing
       toAge ts = floor (diffUTCTime now ts) :: Integer
-  in case (fmap toAge mLastModTs, fmap toAge mFreshTs) of
-       (Just a, Just b) -> min a b
+  in case (fmap toAge mLastModTs, fmap toAge mVerifiedFreshTs) of
+       (Just a, Just b)  -> min a b
        (Just a, Nothing) -> a
        (Nothing, Just b) -> b
        -- Fail closed if no observation timestamp can be established.

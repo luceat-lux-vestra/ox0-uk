@@ -153,10 +153,12 @@ validateHtml sp htmlTxt = do
     Left (ContractError ("expected exactly one <h1>, found " <> T.pack (show (stH1Count st))))
   unless (stMainCount st == 1) $
     Left (ContractError ("expected exactly one <main>, found " <> T.pack (show (stMainCount st))))
-  unless (stCanonicals st == [siteCanonicalUrl sp]) $
-    Left (ContractError ("canonical URL mismatch: " <> T.intercalate ", " (stCanonicals st)))
-  unless (stStylesheets st == ["./styles.css"]) $
-    Left (ContractError ("stylesheet contract mismatch: " <> T.intercalate ", " (stStylesheets st)))
+  let canonicals  = reverse (stCanonicals st)
+      stylesheets = reverse (stStylesheets st)
+  unless (canonicals == [siteCanonicalUrl sp]) $
+    Left (ContractError ("canonical URL mismatch: " <> T.intercalate ", " canonicals))
+  unless (stylesheets == ["./styles.css"]) $
+    Left (ContractError ("stylesheet contract mismatch: " <> T.intercalate ", " stylesheets))
   let missingLinks = filter (`Set.notMember` stLinks st) (siteRequiredLinks sp)
   unless (null missingLinks) $
     Left (ContractError ("missing required links: " <> T.intercalate ", " missingLinks))
@@ -177,7 +179,7 @@ validateHtml sp htmlTxt = do
           attrs = [(T.toLower k, v) | (k, v) <- rawAttrs]
       when (length attrs /= Set.size (Set.fromList (map fst attrs))) $
         Left (ContractError ("duplicate attribute on <" <> tag <> ">"))
-      when (tag `elem` ["script", "iframe", "object", "embed", "form", "style", "base"]) $
+      when (tag `elem` ["script", "iframe", "object", "embed", "form", "style", "base", "set", "animate", "animatetransform", "animatemotion", "animatecolor"]) $
         Left (ContractError ("forbidden tag in zero-JS static site: <" <> tag <> ">"))
       when (tag == "meta" && fmap (T.toLower . T.strip) (lookup "http-equiv" attrs) == Just "refresh") $
         Left (ContractError "forbidden <meta http-equiv=\"refresh\"> in zero-JS static site")
@@ -197,10 +199,10 @@ validateHtml sp htmlTxt = do
             ("a", Just href) -> Set.insert href (stLinks st)
             _                -> stLinks st
           canon' = case (tag, lookup "rel" attrs, lookup "href" attrs) of
-            ("link", Just "canonical", Just h) -> stCanonicals st <> [h]
+            ("link", Just "canonical", Just h) -> h : stCanonicals st
             _                                  -> stCanonicals st
           css' = case (tag, lookup "rel" attrs, lookup "href" attrs) of
-            ("link", Just "stylesheet", Just h) -> stStylesheets st <> [h]
+            ("link", Just "stylesheet", Just h) -> h : stStylesheets st
             _                                   -> stStylesheets st
           lang' = stHasLang st || (tag == "html" && maybe False (not . T.null) (lookup "lang" attrs))
           h1'   = stH1Count st + if tag == "h1" then 1 else 0

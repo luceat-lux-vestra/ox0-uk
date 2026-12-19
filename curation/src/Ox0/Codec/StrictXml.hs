@@ -111,9 +111,20 @@ rejectDtdOrEntity = go
                    in if T.null after then Right () else go (T.drop 3 after)
                  else
                    let headLow = T.toLower (T.take 9 rest)
+                       afterLt = T.drop 1 rest
+                       hasInvalidTagWs =
+                         case T.uncons afterLt of
+                           Just (c, _) | isSpace c -> True
+                           Just ('/', afterSlash) ->
+                             case T.uncons afterSlash of
+                               Just (c, _) | isSpace c -> True
+                               _                       -> False
+                           _ -> False
                    in if "<!doctype" `T.isPrefixOf` headLow || "<!entity" `T.isPrefixOf` headLow
                         then Left "XML DTD/ENTITY declarations are forbidden"
-                        else go (T.drop 1 rest)
+                        else if hasInvalidTagWs
+                          then Left "XML whitespace immediately after '<' or '</' is forbidden"
+                          else go afterLt
 
 validateTree :: Int -> Element -> Either String ()
 validateTree d el

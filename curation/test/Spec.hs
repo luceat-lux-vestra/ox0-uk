@@ -715,17 +715,58 @@ main = do
             ("Public activity refresh in progress" `T.isInfixOf` safeHtml
               && "Featured project cards will repopulate" `T.isInfixOf` safeHtml)
 
-  -- 21. Regression: Retention uses fresher pfsLastFreshUtc when live Last-Modified is > 48h old
+  -- 21. Regression: Retention uses fresher pfsLastFreshUtc only when bound to live index.html SHA-256
   eFreshStateRetain <- withTempDir "ox0-test-fresh-state" $ \tmpDir -> do
     let statePath = tmpDir </> "focus-state.json"
         freshTs   = addUTCTime (-(6 * 3600)) now
-        st        = PersistedFocusState (utctDay now) [] Nothing (Just freshTs)
+        st        = PersistedFocusState (utctDay now) [] Nothing (Just freshTs) (Just (sha256Hex (pasIndexHtml art)))
     BS.writeFile statePath (BL.toStrict (Aeson.encode st))
     runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") (Just statePath) staleLiveTransport Nothing Nothing
   case eFreshStateRetain of
     Left err -> putStrLn ("FAIL: fresh-state retention test: " <> err) >> exitFailure
     Right rec ->
-      assert "stale Last-Modified (>48h) with fresh pfsLastFreshUtc (6h) RETAINS instead of degrading"
+      assert "stale Last-Modified (>48h) with matching-hash pfsLastFreshUtc (6h) RETAINS"
         (rcMode rec == "retained" && not (rcDeploy rec))
+
+  -- 22. Regression: Mismatched pfsLastFreshHtmlSha256 (e.g. failed deploy) MUST NOT refresh stale live site
+  eMismatchState <- withTempDir "ox0-test-mismatch-state" $ \tmpDir -> do
+    let statePath = tmpDir </> "focus-state.json"
+        freshTs   = addUTCTime (-(6 * 3600)) now
+        st        = PersistedFocusState (utctDay now) [] Nothing (Just freshTs) (Just "0000000000000000000000000000000000000000000000000000000000000000")
+    BS.writeFile statePath (BL.toStrict (Aeson.encode st))
+    runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage") (Just statePath) staleLiveTransport Nothing Nothing
+  case eMismatchState of
+    Left err -> putStrLn ("FAIL: mismatch-state retention test: " <> err) >> exitFailure
+    Right rec ->
+      assert "stale Last-Modified (>48h) with mismatched-hash pfsLastFreshUtc DEGRADES instead of retaining"
+        (rcMode rec == "degraded" && not (rcDeploy rec))
+
+  -- 23. Regression: State path inside staging directory MUST be rejected fail-closed
+  eBadStatePath <- withTempDir "ox0-test-state-iso" $ \tmpDir ->
+    let stageDir = tmpDir </> "stage"
+    in runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" stageDir (Just (stageDir </> "focus-state.json")) healthyLiveTransport Nothing Nothing
+  assert "runCurateAndStage rejects state file path inside staging directory"
+    (case eBadStatePath of Left _ -> True; Right _ -> False)
+
+  -- 24. Regression: StrictXml rejects whitespace after '<' or '</'
+  let wsOpenSitemap = TE.encodeUtf8 ("< urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> httpsP <> oxHost <> "/</loc></url></urlset>")
+      wsCloseSitemap = TE.encodeUtf8 ("<urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> httpsP <> oxHost <> "/</loc></url></ urlset>")
+  assert "parseSitemapUrls rejects whitespace after '<'"
+    (case parseSitemapUrls 65536 10 wsOpenSitemap of Left _ -> True; Right _ -> False)
+  assert "parseSitemapUrls rejects whitespace after '</'"
+    (case parseSitemapUrls 65536 10 wsCloseSitemap of Left _ -> True; Right _ -> False)
+
+  -- 25. Regression: Contract forbids SVG SMIL animation tags & EP ignores private-item custom fields
+  let svgSetArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 ("<svg><a href=\"" <> httpsP <> oxHost <> "/\"><set attributeName=\"href\" to=\"javascript:alert(1)\"/></a></svg>") }
+  assert "validatePublicSite rejects SVG <set> animation tag"
+    (case validatePublicSite pol svgSetArt of Left _ -> True; Right _ -> False)
+
+  let privEpJson =
+        "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"nodes\":[{\"content\":{\"repository\":{\"name\":\"secret-repo\",\"nameWithOwner\":\"luceat-lux-vestra/secret-repo\",\"isPrivate\":true}},\"fieldValues\":{\"nodes\":[{\"text\":\"luceat-lux-vestra/oxide-batch\",\"field\":{\"name\":\"Source Repository\"}},{\"text\":\"LeakedName\",\"field\":{\"name\":\"Display Name\"}}]}}]}}}}}"
+  case Aeson.eitherDecodeStrict' (TE.encodeUtf8 privEpJson) :: Either String Value of
+    Right privVal ->
+      assert "extractEpPublicRepoMeta ignores custom fields on private-repository EP items"
+        (Map.null (extractEpPublicRepoMeta "luceat-lux-vestra" privVal))
+    Left err -> putStrLn ("FAIL: privEpJson decode: " <> err) >> exitFailure
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."

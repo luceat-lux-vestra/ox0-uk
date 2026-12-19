@@ -247,7 +247,8 @@ data DiscoveredProject = DiscoveredProject
   } deriving (Eq, Show)
 
 data PackageAdoption = PackageAdoption
-  { paDownloads  :: !Integer
+  { paPackageKey :: !Text
+  , paDownloads  :: !Integer
   , paSourceName :: !Text
   , paVersion    :: !(Maybe Text)
   } deriving (Eq, Show)
@@ -478,7 +479,8 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
         , Just p <- [Map.lookup (pmId (frProduct res)) projectById]
         ]
 
-      totalInstalls = sum [max 0 (paDownloads pa) | pa <- Map.elems pkgMap]
+      totalInstalls =
+        sum (Map.elems (Map.fromListWith max [(paPackageKey pa, max 0 (paDownloads pa)) | pa <- Map.elems pkgMap]))
       activeCount   = toInteger (length projects)
       domainCount   = toInteger (length (pubSources (polPublications pol)))
       domainHosts   = formatDomainHosts (map psHost (pubSources (polPublications pol)))
@@ -512,13 +514,14 @@ collectCuratedData pol transport mGhToken mEpToken mPrevState mLiveHtml = do
 
       allWarnings = ghWarns <> epWarns <> visWarns <> evWarns <> pkgWarns <> pubWarns <> impWarns
       nextPersisted = PersistedFocusState
-        { pfsObservedDay  = today
-        , pfsSelected     = fsSelected focusState
-        , pfsChallenge    = fmap toPersistedChallenge (fsChallenge focusState)
-        , pfsLastFreshUtc =
+        { pfsObservedDay         = today
+        , pfsSelected            = fsSelected focusState
+        , pfsChallenge           = fmap toPersistedChallenge (fsChallenge focusState)
+        , pfsLastFreshUtc        =
             if null allWarnings && not visFailure
               then Just now
               else mPrevState >>= pfsLastFreshUtc
+        , pfsLastFreshHtmlSha256 = mPrevState >>= pfsLastFreshHtmlSha256
         }
 
   pure (EvidenceBundle siteData allWarnings evNotices visFailure, nextPersisted)
@@ -850,7 +853,7 @@ fetchEpProjectMetadata pol transport (Just tok) = go (1 :: Int) Nothing Map.empt
     gqlUrl   = httpsScheme <> "api.github.com/graphql"
     queryTxt :: Text
     queryTxt =
-      "query($owner:String!,$num:Int!,$cursor:String){user(login:$owner){projectV2(number:$num){items(first:50,after:$cursor){pageInfo{hasNextPage endCursor}nodes{content{... on Issue{repository{name nameWithOwner isPrivate}}... on PullRequest{repository{name nameWithOwner isPrivate}}}fieldValues(first:20){nodes{... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2FieldCommon{name}}}... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}}}}}}"
+      "query($owner:String!,$num:Int!,$cursor:String){user(login:$owner){projectV2(number:$num){items(first:50,after:$cursor){pageInfo{hasNextPage endCursor}nodes{content{... on Issue{repository{name nameWithOwner isPrivate}}... on PullRequest{repository{name nameWithOwner isPrivate}}}fieldValues(first:50){nodes{... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2FieldCommon{name}}}... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}}}}}}"
 
     go page mCursor acc
       | page > maxPages =
@@ -904,24 +907,26 @@ extractEpPublicRepoMeta owner rootVal =
     _ -> Map.empty
 
 extractNodeRepoMeta :: Text -> Value -> Map.Map Text EpRepoMeta
-extractNodeRepoMeta owner node =
-  let ownerPrefix = T.toLower owner <> "/"
-      fromContent =
-        case lookupPath ["content", "repository"] node of
-          Just (Object o) ->
-            case (KM.lookup "name" o, KM.lookup "nameWithOwner" o, KM.lookup "isPrivate" o) of
-              (Just (String n), Just (String nwo), Just (Bool False))
-                | ownerPrefix `T.isPrefixOf` T.toLower (T.strip nwo) -> [T.toLower (T.strip n)]
+extractNodeRepoMeta owner node
+  | lookupPath ["content", "repository", "isPrivate"] node == Just (Bool True) = Map.empty
+  | otherwise =
+      let ownerPrefix = T.toLower owner <> "/"
+          fromContent =
+            case lookupPath ["content", "repository"] node of
+              Just (Object o) ->
+                case (KM.lookup "name" o, KM.lookup "nameWithOwner" o, KM.lookup "isPrivate" o) of
+                  (Just (String n), Just (String nwo), Just (Bool False))
+                    | ownerPrefix `T.isPrefixOf` T.toLower (T.strip nwo) -> [T.toLower (T.strip n)]
+                  _ -> []
               _ -> []
-          _ -> []
-      fieldNodes =
-        case lookupPath ["fieldValues", "nodes"] node of
-          Just (Array fvs) -> V.toList fvs
-          _                -> []
-      fromFields = mapMaybe (extractSourceRepoField owner) fieldNodes
-      repoNames  = nubOrd (fromContent <> fromFields)
-      meta       = extractItemMeta fieldNodes
-  in Map.fromList [(rn, meta) | rn <- repoNames]
+          fieldNodes =
+            case lookupPath ["fieldValues", "nodes"] node of
+              Just (Array fvs) -> V.toList fvs
+              _                -> []
+          fromFields = mapMaybe (extractSourceRepoField owner) fieldNodes
+          repoNames  = nubOrd (fromContent <> fromFields)
+          meta       = extractItemMeta fieldNodes
+      in Map.fromList [(rn, meta) | rn <- repoNames]
 
 extractItemMeta :: [Value] -> EpRepoMeta
 extractItemMeta fvs =
@@ -1097,7 +1102,7 @@ fetchPackageAdoption pol transport projects = go False projects Map.empty []
             Right resp | hresStatus resp == 200 ->
               case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
                 Right (MpPlugin dls) ->
-                  go cratesQueried ps (Map.insert (dpId p) (PackageAdoption (max 0 dls) "Marketplace" Nothing) acc) warns
+                  go cratesQueried ps (Map.insert (dpId p) (PackageAdoption ("jb:id:" <> T.pack (show mid)) (max 0 dls) "Marketplace" Nothing) acc) warns
                 Left err ->
                   go cratesQueried ps acc (CollectionWarning (mpHost mpCfg) (T.pack err) : warns)
             Right resp ->
@@ -1114,14 +1119,14 @@ fetchPackageAdoption pol transport projects = go False projects Map.empty []
             Right resp | hresStatus resp == 200 ->
               case decodeStrictJson (mpMaxBytes mpCfg) (hresBody resp) of
                 Right (MpPlugin dls) ->
-                  go cratesQueried ps (Map.insert (dpId p) (PackageAdoption (max 0 dls) "Marketplace" Nothing) acc) warns
+                  go cratesQueried ps (Map.insert (dpId p) (PackageAdoption ("jb:xml:" <> T.toLower xmlId) (max 0 dls) "Marketplace" Nothing) acc) warns
                 Left _ -> do
                   (mDls, ws) <- searchXmlIdFallback xmlId
-                  let acc' = maybe acc (\d -> Map.insert (dpId p) (PackageAdoption d "Marketplace" Nothing) acc) mDls
+                  let acc' = maybe acc (\d -> Map.insert (dpId p) (PackageAdoption ("jb:xml:" <> T.toLower xmlId) d "Marketplace" Nothing) acc) mDls
                   go cratesQueried ps acc' (ws <> warns)
             _ -> do
               (mDls, ws) <- searchXmlIdFallback xmlId
-              let acc' = maybe acc (\d -> Map.insert (dpId p) (PackageAdoption d "Marketplace" Nothing) acc) mDls
+              let acc' = maybe acc (\d -> Map.insert (dpId p) (PackageAdoption ("jb:xml:" <> T.toLower xmlId) d "Marketplace" Nothing) acc) mDls
               go cratesQueried ps acc' (ws <> warns)
 
         Nothing
@@ -1140,7 +1145,7 @@ fetchPackageAdoption pol transport projects = go False projects Map.empty []
                               Just rName -> rName == T.toLower (dpName p)
                               Nothing    -> False
                       in if repoMatches
-                           then go True ps (Map.insert (dpId p) (PackageAdoption (max 0 (ciDownloads ci)) (crHost crCfg) (ciMaxStableVersion ci)) acc) warns
+                           then go True ps (Map.insert (dpId p) (PackageAdoption ("crate:" <> T.toLower (dpName p)) (max 0 (ciDownloads ci)) (crHost crCfg) (ciMaxStableVersion ci)) acc) warns
                            else go True ps acc warns
                     Left err ->
                       go True ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)

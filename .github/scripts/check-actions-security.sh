@@ -61,10 +61,8 @@ jobs:
       - run: echo "should fail runner-label check"
 EOF
 
-set +e
-NEG_OUT="$("$ACTIONLINT_BIN" "$NEG_WF" 2>&1)"
-NEG_STATUS=$?
-set -e
+NEG_STATUS=0
+NEG_OUT="$("$ACTIONLINT_BIN" "$NEG_WF" 2>&1)" || NEG_STATUS=$?
 
 if [[ "$NEG_STATUS" -eq 0 ]]; then
   echo "FAIL: actionlint accepted the broken negative-control workflow!" >&2

@@ -67,10 +67,8 @@ if cmp -s "$TMP_DIR/Retention.orig.hs" "$MUTATED"; then
   exit 1
 fi
 
-set +e
-(cd "$TMP_DIR" && cabal build lib:proof-core --flags="+verify-proofs" -j >"$TMP_DIR/mutated.log" 2>&1)
-STATUS=$?
-set -e
+STATUS=0
+(cd "$TMP_DIR" && cabal build lib:proof-core --flags="+verify-proofs" -j >"$TMP_DIR/mutated.log" 2>&1) || STATUS=$?
 
 if [[ "$STATUS" -eq 0 ]]; then
   echo "FAIL: LiquidHaskell accepted a broken Retention proof!" >&2
