@@ -1065,27 +1065,31 @@ main = do
             la <- readIORef liveArtRef
             pure (Right (HttpResponse 200 [] (pasSitemapXml la)))
           u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] twoPhaseReposJson))
-          u | "/repos/luceat-lux-vestra/" `T.isInfixOf` u ->
-            let rName = T.takeWhile (/= '?') (snd (T.breakOnEnd "/repos/luceat-lux-vestra/" u))
-            in pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
-              [ "{\"id\":888,\"name\":\"", rName, "\",\"html_url\":\"", httpsP, ghHost, "luceat-lux-vestra/", rName, "\","
-              , "\"description\":\"Live repo\",\"language\":\"Kotlin\",\"homepage\":null,\"topics\":[],\"stargazers_count\":10,"
-              , "\"pushed_at\":\"", nowIso, "\",\"archived\":false,\"fork\":false,\"private\":false}]"
-              ])))
           u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] commitsJson))
           u | "/readme" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "README"))
           u | "/releases/latest" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] (TE.encodeUtf8 ("{\"tag_name\":\"v2.0.0\",\"draft\":false,\"prerelease\":false,\"published_at\":\"" <> nowIso <> "\"}"))))
+          u | Just rName <- T.stripPrefix (httpsP <> "api.github.com/repos/luceat-lux-vestra/") u
+            , not (T.null rName), not ("/" `T.isInfixOf` rName) ->
+            pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
+              [ "{\"id\":888,\"name\":\"", rName, "\",\"html_url\":\"", httpsP, ghHost, "luceat-lux-vestra/", rName, "\","
+              , "\"description\":\"Live repo\",\"language\":\"Kotlin\",\"homepage\":null,\"topics\":[],\"stargazers_count\":10,"
+              , "\"pushed_at\":\"", nowIso, "\",\"archived\":false,\"fork\":false,\"private\":false}"
+              ])))
           u | "/search/issues" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{\"total_count\":0,\"incomplete_results\":false,\"items\":[]}"))
           _ -> pure (Right (HttpResponse 200 [] "<rss><channel></channel></rss>"))
 
   withTempDir "ox0-test-two-phase-state" $ \tmpDir -> do
-    liveArtRef <- newIORef art
+    -- Published A has the same repository universe as the two-phase fixture.
+    -- The checked-in site snapshot has extra historical repo links whose
+    -- recovery would change B's input inventory, not its publication state.
+    Right publishedA <- pure (renderPublicSite pol tmplTxt cssRaw maliciousData)
+    liveArtRef <- newIORef publishedA
     let stateA = PersistedFocusState
           { pfsObservedDay         = addDays (-1) (utctDay now)
           , pfsSelected            = [101]
           , pfsChallenge           = Just (PersistedChallenge 202 101 1)
           , pfsLastFreshUtc        = Just (addUTCTime (-7200) now)
-          , pfsLastFreshHtmlSha256 = Just (sha256Hex (pasIndexHtml art))
+          , pfsLastFreshHtmlSha256 = Just (sha256Hex (pasIndexHtml publishedA))
           }
         committedPath = tmpDir </> "committed-state.json"
         proposedPath  = tmpDir </> "proposed-state.json"
@@ -1099,7 +1103,7 @@ main = do
     case eRunB of
       Left err -> putStrLn ("FAIL: Task 2 run B: " <> err) >> exitFailure
       Right recB -> do
-        assert "fresh deploy B stages without committing state yet"
+        assert ("fresh deploy B stages without committing state yet: " <> show (rcMode recB, rcWarnings recB))
           (rcMode recB == "fresh" && rcDeploy recB && not (rcStateCommitted recB))
         propEx <- doesFileExist proposedPath
         assert "fresh deploy B writes proposed state file" propEx
@@ -1120,6 +1124,8 @@ main = do
             assert "next run after failed deploy B restores A and stages cleanly"
               (rcMode recC == "fresh" && rcDeploy recC && not (rcStateCommitted recC))
             Right stagedBArt <- loadPublicArtifacts stageCDir
+            Right firstCandidate <- loadPublicArtifacts stageBDir
+            assert "failed publish does not change next staged candidate bytes" (firstCandidate == stagedBArt)
             writeIORef liveArtRef stagedBArt
             eOkVerify <- runVerifyLiveAndCommit "../config/curation.json" stageCDir (Just proposedPath) (Just committedPath) noSleepEnv
             assert "live read-back matching all 4 files promotes proposed state" (eOkVerify == Right ())
@@ -1133,7 +1139,7 @@ main = do
             case eNoop of
               Left err -> putStrLn ("FAIL: Task 2 exact-match no-op: " <> err) >> exitFailure
               Right recN ->
-                assert "exact-match fresh no-op skips deploy and commits state directly"
+                assert ("exact-match fresh no-op skips deploy and commits state directly: " <> show (rcMode recN, rcDeploy recN, rcExactMatch recN, rcWarnings recN))
                   (rcMode recN == "fresh" && not (rcDeploy recN) && rcExactMatch recN && rcStateCommitted recN)
 
   -- 36. Regression (Task 3): Fake-clock end-to-end collection budget across slow multi-repo collection
@@ -1187,7 +1193,12 @@ main = do
           u | u == oxBase <> "robots.txt" -> pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
           u | u == oxBase <> "sitemap.xml" -> pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
           u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] fiveRustReposJson))
-          u | "/repos/luceat-lux-vestra/vanished-repo" `T.isInfixOf` u -> pure (Right (HttpResponse 404 [] "Not Found"))
+          u | u == httpsP <> "api.github.com/repos/luceat-lux-vestra/vanished-repo" ->
+            pure (Right (HttpResponse 404 [] "Not Found"))
+          u | Just rName <- T.stripPrefix (httpsP <> "api.github.com/repos/luceat-lux-vestra/") u
+            , not (T.null rName), not ("/" `T.isInfixOf` rName) ->
+            -- These are live-link confirmation reads, not enrichment.
+            pure (Right (HttpResponse 503 [] "temporarily unavailable"))
           _ -> writeIORef enrichCalledRef True >> pure (Left "enrichment should be skipped on confirmed loss")
       slowVisEnv = RuntimeEnv slowVisLossTransport (readIORef fakeClockRef) (\us -> advanceFake (fromIntegral us / 1000000.0))
   eSlowLoss <- withTempDir "ox0-test-slow-visloss" $ \tmpDir ->

@@ -3,7 +3,7 @@
 #   1. Ensures pinned actionlint v1.7.12 (SHA-256 verified) is available.
 #   2. Lints all .github/workflows/*.yml files.
 #   3. Executes a negative-control fixture to prove actionlint rejects invalid workflows.
-#   4. Enforces strict 40-hex-character commit-SHA pinning on all external `uses:` entries.
+#   4. Enforces immutable external Actions SHAs against the release tags recorded beside them.
 set -euo pipefail
 
 ACTIONLINT_VERSION="1.7.12"
@@ -75,11 +75,13 @@ if ! printf '%s\n' "$NEG_OUT" | grep -qi 'runner-label'; then
 fi
 echo "PASS: Negative control rejected as expected (runner-label)."
 
-echo "Step 3/3: Verifying strict 40-char commit-SHA pinning on all external uses: entries..."
+echo "Step 3/3: Verifying external Action pins against their upstream release tags..."
 python3 - "${WORKFLOWS[@]}" <<'PY'
-import re, sys
+from concurrent.futures import ThreadPoolExecutor
+import re, subprocess, sys
 
-sha_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+sha_re = re.compile(r"^([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)(?:/[a-z0-9_./-]+)?@([0-9a-f]{40})$", re.I)
+version_re = re.compile(r"^#\s+(v[0-9]+(?:\.[0-9]+){2}(?:-[a-z0-9.-]+)?)\s*$", re.I)
 docker_digest_re = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
 uses_re = re.compile(r'(?:^|[\s{,])uses\s*:\s*([^,}\n]+)')
 
@@ -104,6 +106,7 @@ def strip_yaml_comment(line: str) -> str:
     return line
 
 unpinned = False
+pins = []
 for wf in sys.argv[1:]:
     with open(wf, "r", encoding="utf-8") as f:
         for lineno, raw in enumerate(f, 1):
@@ -114,11 +117,46 @@ for wf in sys.argv[1:]:
                     continue
                 if docker_digest_re.match(ref):
                     continue
-                if not sha_re.match(ref):
+                match = sha_re.fullmatch(ref)
+                if not match:
                     print(f"FAIL: Unpinned action reference in {wf}:{lineno}: {ref}", file=sys.stderr)
                     unpinned = True
+                    continue
+                tag = version_re.fullmatch(raw[len(code):].strip())
+                if not tag:
+                    print(f"FAIL: Missing exact release tag annotation at {wf}:{lineno}", file=sys.stderr)
+                    unpinned = True
+                    continue
+                pins.append((wf, lineno, match[1], tag[1], match[2]))
 
 if unpinned:
     sys.exit(1)
+
+def resolve_tag(pair):
+    repo, tag = pair
+    ref = f"refs/tags/{tag}"
+    peeled = ref + "^{}"
+    try:
+        got = subprocess.run(
+            ["git", "-c", "credential.helper=", "ls-remote", "--exit-code",
+             f"https://github.com/{repo}.git", ref, peeled],
+            capture_output=True, text=True, timeout=20, check=True,
+        )
+        values = dict((line.split()[1], line.split()[0]) for line in got.stdout.splitlines())
+        return pair, values.get(peeled, values.get(ref))
+    except (subprocess.SubprocessError, OSError, IndexError):
+        return pair, None
+
+with ThreadPoolExecutor(max_workers=4) as pool:
+    resolved = dict(pool.map(resolve_tag, sorted({(repo, tag) for _, _, repo, tag, _ in pins})))
+
+failed = False
+for wf, lineno, repo, tag, sha in pins:
+    actual = resolved[(repo, tag)]
+    if sha != actual:
+        print(f"FAIL: {wf}:{lineno}: {repo}@{tag} expected {actual or 'an available upstream tag'}, pinned {sha}", file=sys.stderr)
+        failed = True
+if failed:
+    sys.exit(1)
+print(f"PASS: {len(pins)} external pins match {len(resolved)} upstream releases.")
 PY
-echo "PASS: All external GitHub Actions are pinned to full 40-character commit SHAs."

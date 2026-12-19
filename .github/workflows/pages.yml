@@ -196,6 +196,10 @@ jobs:
           set -euo pipefail
           exe="$RUNNER_TEMP/ox0-binary/ox0-curation"
           stage="$RUNNER_TEMP/ox0-public"
+          if [[ -z "${EP_READ_TOKEN//[[:space:]]/}" ]]; then
+            echo "::error::EP_READ_TOKEN is required for production curation."
+            exit 1
+          fi
           state_file="$RUNNER_TEMP/ox0-state/focus-state.json"
           proposed_file="$RUNNER_TEMP/ox0-proposed/focus-state.json"
           receipt="$("$exe" curate config/curation.json templates/index.html site/styles.css "$stage" --state "$state_file" --proposed-state "$proposed_file")"
@@ -269,9 +273,24 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify GitHub Pages serves the policy's canonical domain
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          canonical="$(jq -er '.site.canonical_url' config/curation.json)"
+          host="${canonical#https://}"
+          host="${host%/}"
+          actual="$(gh api "repos/$GH_REPO/pages" --jq '.cname // ""')"
+          if [[ "$actual" != "$host" ]]; then
+            echo "::error::Set the GitHub Pages custom domain to the canonical domain from config/curation.json before publishing."
+            exit 1
+          fi
+
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d4e4342629a3f51346 # v5.0.1
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         with:
           artifact_name: ${{ needs.curate-and-stage.outputs.pages_artifact }}
 

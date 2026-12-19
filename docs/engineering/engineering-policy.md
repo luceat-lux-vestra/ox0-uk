@@ -9,7 +9,7 @@ Every managed dependency or toolchain in `ox0-uk` is explicitly classified:
 
 | Component | Classification | Mechanism & Cadence | Notes |
 | :--- | :--- | :--- | :--- |
-| GitHub Actions (`uses:`) | `DEPENDABOT` | Native `.github/dependabot.yml` (`github-actions`, weekly, grouped minor/patch, `cooldown: 7d`) | Every Action pinned to immutable 40-char commit SHA + version comment. Security updates bypass cooldown automatically. |
+| GitHub Actions (`uses:`) | `DEPENDABOT` | Native `.github/dependabot.yml` (`github-actions`, weekly, grouped minor/patch, `cooldown: 7d`) | Every Action pinned to an immutable 40-character commit SHA and exact upstream release tag. CI resolves each tag (including annotated tags) and rejects mismatches. Dependabot opens update PRs; release tags are never runtime references. Security updates bypass cooldown automatically. |
 | CI Runner OS | `CHANNEL` | `ubuntu-latest` | Standard GitHub-hosted Linux runner. |
 | GHC + LiquidHaskell + Haskell Packages | `CHANNEL` | Stackage latest LTS resolved via `.github/scripts/resolve-stackage-lts.sh` | Automatically tracks the latest Stackage LTS snapshot that includes `liquidhaskell` in `ci.yml` when its path gate enables the Haskell build, and on every `pages.yml` run. Reuses tiered caches keyed by resolved GHC version, GHC major series, LTS snapshot, and `curation/` hashes so minor LTS bumps reuse compiled GHC store and static-tool caches. If a brand-new LTS major temporarily lacks `liquidhaskell`, fails safely back to the last verified LTS snapshot (`lts-24.73`, GHC `9.10.3`). |
 | Cabal (`cabal-install`) | `CHANNEL` | `haskell-actions/setup` (`cabal-version: latest`) | Tracks the latest stable `cabal-install` release matching the resolved GHC toolchain. |
@@ -38,9 +38,9 @@ No Renovate configuration or bespoke auto-update bots are permitted.
   - Triggered on `main` push, scheduled refresh, `repository_dispatch`
     (`blog-publication`, `knowledge-publication`, `research-publication`), and
     `workflow_dispatch`.
-  - Runs `prove-and-test` → `curate-and-stage` (with optional `EP_READ_TOKEN`
+  - Runs `prove-and-test` → `curate-and-stage` (with required `EP_READ_TOKEN`
     and fail-closed retention gate) → `deploy` (`github-pages` environment) →
-    `verify-live` (exact 4-file byte read-back against `https://ox0.uk/`).
+    `verify-live` (exact 4-file byte read-back against `https://ox0.uk/`). Before publishing, the deployment job checks that the repository's Pages custom domain matches the canonical host in policy. Configure the custom domain in GitHub Pages settings, not in a fifth staged file.
   - Reuses cached GHCup toolchain, Cabal store/Hackage index, and
     `curation/dist-newstyle` artifacts keyed by Stackage LTS and `curation/`
     hashes while verifying LiquidHaskell proofs, tests, and producer-bound

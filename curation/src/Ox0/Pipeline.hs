@@ -286,7 +286,6 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
               mPrevState
               (liveIndexHtml liveBefore)
 
-          nowAfterCollection <- reGetTime env
           let siteData = ebSiteData bundle
               visFailure = ebVisibilityFailure bundle
               visUncertain = ebVisibilityUncertain bundle
@@ -323,7 +322,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
                       _                                  -> False
                     maxAgeSec = rtRetainMaxAgeHrs (polRuntime pol) * 3600
                     ageSec = computeLiveAgeSeconds nowAfter mPrevState liveAfter liveBefore maxAgeSec
-                    elapsedSec = floor (diffUTCTime nowAfter nowAfterCollection) :: Integer
+                    elapsedSec = floor (diffUTCTime nowAfter startedAt) :: Integer
                     withinDeadline =
                       elapsedSec >= 0 && elapsedSec <= rtRetainDeadlineSec (polRuntime pol)
                     retIn = RetentionInput

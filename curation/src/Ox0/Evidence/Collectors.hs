@@ -981,7 +981,10 @@ confirmMissingLiveRepos pol ctx mToken names =
             Right resp ->
               go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns) uncertain
             Left err ->
-              go ns lost rec (CollectionWarning url (T.pack err) : warns) True
+              -- Transport errors degrade this observation, but do not imply
+              -- that an unchanged recent live site lost repository visibility.
+              -- Budget exhaustion still marks the unchecked remainder uncertain.
+              go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
 
 -- | Query GitHub Project v2 (EP #2) via GraphQL when @EP_READ_TOKEN@ is
 -- provided, reading both public repository enrollment and optional native
