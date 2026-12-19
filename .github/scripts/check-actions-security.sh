@@ -76,85 +76,69 @@ fi
 echo "PASS: Negative control rejected as expected (runner-label)."
 
 echo "Step 3/3: Verifying external Action pins against their upstream release tags..."
-python3 - "${WORKFLOWS[@]}" <<'PY'
+PIN_FIXTURE="$TMP_DIR/pin-parser-control.yml"
+cat > "$PIN_FIXTURE" <<'EOF'
+name: Release tag parser control
+on: push
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    steps:
+      - "uses": example/action@0123456789abcdef0123456789abcdef01234567 # v1.2.3
+      - run: echo "uses here is only step script text"
+EOF
+parsed="$(ruby "$SCRIPT_DIR/read-action-pins.rb" "$PIN_FIXTURE")"
+[[ "$parsed" == "$(printf '%s\t7\texample/action\tv1.2.3\t0123456789abcdef0123456789abcdef01234567' "$PIN_FIXTURE")" ]]
+sed 's/ # v1.2.3$//' "$PIN_FIXTURE" > "$PIN_FIXTURE.missing"
+if ruby "$SCRIPT_DIR/read-action-pins.rb" "$PIN_FIXTURE.missing" > "$PIN_FIXTURE.log" 2>&1; then
+  echo "FAIL: a quoted external pin without a release annotation was accepted" >&2
+  exit 1
+fi
+grep -Fq 'missing exact release tag annotation' "$PIN_FIXTURE.log"
+
+PINS_FILE="$TMP_DIR/action-pins.tsv"
+ruby "$SCRIPT_DIR/read-action-pins.rb" "${WORKFLOWS[@]}" > "$PINS_FILE"
+python3 - "$PINS_FILE" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
-import re, subprocess, sys
+import re, subprocess, sys, time
 
-sha_re = re.compile(r"^([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)(?:/[a-z0-9_./-]+)?@([0-9a-f]{40})$", re.I)
-version_re = re.compile(r"^#\s+(v[0-9]+(?:\.[0-9]+){2}(?:-[a-z0-9.-]+)?)\s*$", re.I)
-docker_digest_re = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
-uses_re = re.compile(r'(?:^|[\s{,])uses\s*:\s*([^,}\n]+)')
-
-def strip_yaml_comment(line: str) -> str:
-    in_single = False
-    in_double = False
-    escaped = False
-    for i, ch in enumerate(line):
-        if escaped:
-            escaped = False
-            continue
-        if in_double and ch == "\\":
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
-            if i == 0 or line[i - 1].isspace():
-                return line[:i]
-    return line
-
-unpinned = False
-pins = []
-for wf in sys.argv[1:]:
-    with open(wf, "r", encoding="utf-8") as f:
-        for lineno, raw in enumerate(f, 1):
-            code = strip_yaml_comment(raw)
-            for m in uses_re.finditer(code):
-                ref = m.group(1).strip().strip("\"'")
-                if ref.startswith("./"):
-                    continue
-                if docker_digest_re.match(ref):
-                    continue
-                match = sha_re.fullmatch(ref)
-                if not match:
-                    print(f"FAIL: Unpinned action reference in {wf}:{lineno}: {ref}", file=sys.stderr)
-                    unpinned = True
-                    continue
-                tag = version_re.fullmatch(raw[len(code):].strip())
-                if not tag:
-                    print(f"FAIL: Missing exact release tag annotation at {wf}:{lineno}", file=sys.stderr)
-                    unpinned = True
-                    continue
-                pins.append((wf, lineno, match[1], tag[1], match[2]))
-
-if unpinned:
-    sys.exit(1)
+with open(sys.argv[1], "r", encoding="utf-8") as pins_file:
+    pins = [tuple(line.rstrip("\n").split("\t")) for line in pins_file]
 
 def resolve_tag(pair):
     repo, tag = pair
     ref = f"refs/tags/{tag}"
     peeled = ref + "^{}"
-    try:
-        got = subprocess.run(
-            ["git", "-c", "credential.helper=", "ls-remote", "--exit-code",
-             f"https://github.com/{repo}.git", ref, peeled],
-            capture_output=True, text=True, timeout=20, check=True,
-        )
-        values = dict((line.split()[1], line.split()[0]) for line in got.stdout.splitlines())
-        return pair, values.get(peeled, values.get(ref))
-    except (subprocess.SubprocessError, OSError, IndexError):
-        return pair, None
+    for attempt in range(3):
+        try:
+            got = subprocess.run(
+                ["git", "-c", "credential.helper=", "ls-remote", "--exit-code",
+                 f"https://github.com/{repo}.git", ref, peeled],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            if got.returncode == 2:
+                return pair, (None, "upstream tag not found")
+            if got.returncode == 0:
+                values = {}
+                for line in got.stdout.splitlines():
+                    fields = line.split()
+                    if len(fields) == 2 and fields[1] in {ref, peeled} and re.fullmatch(r"[0-9a-f]{40}", fields[0]):
+                        values[fields[1]] = fields[0]
+                return pair, (values.get(peeled, values.get(ref)), "no valid upstream tag response")
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        if attempt < 2:
+            time.sleep(attempt + 1)
+    return pair, (None, "upstream git lookup failed after three attempts")
 
 with ThreadPoolExecutor(max_workers=4) as pool:
     resolved = dict(pool.map(resolve_tag, sorted({(repo, tag) for _, _, repo, tag, _ in pins})))
 
 failed = False
 for wf, lineno, repo, tag, sha in pins:
-    actual = resolved[(repo, tag)]
-    if sha != actual:
-        print(f"FAIL: {wf}:{lineno}: {repo}@{tag} expected {actual or 'an available upstream tag'}, pinned {sha}", file=sys.stderr)
+    actual, reason = resolved[(repo, tag)]
+    if sha.lower() != actual:
+        print(f"FAIL: {wf}:{lineno}: {repo}@{tag} pinned {sha}; {f'upstream is {actual}' if actual else reason}", file=sys.stderr)
         failed = True
 if failed:
     sys.exit(1)

@@ -31,9 +31,10 @@ No Renovate configuration or bespoke auto-update bots are permitted.
     PRs, and multi-layer caching (GHCup toolchain, Cabal store + Hackage index
     saved even on failure, and local `dist-newstyle`) keyed on the resolved
     Stackage LTS snapshot ID and `.cabal` file hash.
-  - Passes `--skip-baseline` to `negative-proof.sh` after the baseline
-    `lib:proof-core` proof step succeeds and builds with `-j` across all runner
-    vCPUs.
+  - The proof harness builds the pristine and deliberately broken proof core
+    in separate fresh build directories. The global dependency store stays
+    cached; local proof objects are never reused as proof evidence. The job
+    summary records the resolved snapshot, tool versions, and input hashes.
 - **Main & Scheduled Publication (`.github/workflows/pages.yml`)**:
   - Triggered on `main` push, scheduled refresh, `repository_dispatch`
     (`blog-publication`, `knowledge-publication`, `research-publication`), and
@@ -43,8 +44,9 @@ No Renovate configuration or bespoke auto-update bots are permitted.
     `verify-live` (exact 4-file byte read-back against `https://ox0.uk/`). Before publishing, the deployment job checks that the repository's Pages custom domain matches the canonical host in policy. Configure the custom domain in GitHub Pages settings, not in a fifth staged file.
   - Reuses cached GHCup toolchain, Cabal store/Hackage index, and
     `curation/dist-newstyle` artifacts keyed by Stackage LTS and `curation/`
-    hashes while verifying LiquidHaskell proofs, tests, and producer-bound
-    binary checksums on every run.
+    hashes for the ordinary build. Runs separate fresh baseline and negative
+    proofs; includes the exact freeze file and checksummed build input record
+    in the producer-bound binary artifact.
 - No custom merge-gate workflows, polling loops, or exact-HEAD replay
   certificate scripts.
 
@@ -59,7 +61,7 @@ Verification covers six independent dimensions:
    adoption, bilingual blog filtering, and upstream impact verification.
 4. **Security**: Zero-JS / zero-`<script>` / zero-forbidden-ops-host checks
    (including percent-encoding, HTML entity, and split-tag obfuscation),
-   zero-C-FFI `.cabal`, zero-XXE XML parser, and `zizmor`/`actionlint`.
+   no direct project FFI, zero-XXE XML parser, and `zizmor`/`actionlint`.
 5. **Visual & Accessibility**:
    - *Automated (`validatePublicSite`)*: `prefers-reduced-motion` media query in
      `styles.css`, `<html lang="...">`, single `<h1>`/`<main>`, unique IDs,

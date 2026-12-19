@@ -1097,7 +1097,23 @@ main = do
         stageCDir     = tmpDir </> "stage-c"
         stageNoopDir  = tmpDir </> "stage-noop"
         noSleepEnv    = RuntimeEnv (mkLiveRefTransport liveArtRef) (pure now) (const (pure ()))
-    BS.writeFile committedPath (BL.toStrict (Aeson.encode stateA))
+    let stateBytes = BL.toStrict (Aeson.encode stateA)
+        aliasPath = tmpDir </> "proposed-alias.json"
+    BS.writeFile committedPath stateBytes
+    createFileLink committedPath aliasPath
+    eAlias <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" stageBDir (Just committedPath) (Just aliasPath) noSleepEnv Nothing Nothing
+    assert "curation refuses a proposed state alias before staging or changing committed bytes"
+      (case eAlias of Left err -> "must be distinct" `T.isInfixOf` T.pack err; Right _ -> False)
+    aliasReadback <- BS.readFile committedPath
+    aliasStageExists <- doesDirectoryExist stageBDir
+    assert "alias rejection preserves committed state without creating an artifact"
+      (aliasReadback == stateBytes && not aliasStageExists)
+    eVerifyAlias <- runVerifyLiveAndCommit "../config/curation.json" stageBDir (Just aliasPath) (Just committedPath) noSleepEnv
+    assert "verify-live rejects aliased state outputs"
+      (case eVerifyAlias of Left err -> "must be distinct" `T.isInfixOf` T.pack err; Right _ -> False)
+    eMissing <- runVerifyLiveAndCommit "../config/curation.json" stageBDir (Just proposedPath) (Just committedPath) noSleepEnv
+    assert "verify-live with an explicit but missing proposal fails before live reads"
+      (case eMissing of Left err -> "proposed Focus state is missing" `T.isInfixOf` T.pack err; Right _ -> False)
 
     eRunB <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" stageBDir (Just committedPath) (Just proposedPath) noSleepEnv Nothing Nothing
     case eRunB of
@@ -1141,6 +1157,18 @@ main = do
               Right recN ->
                 assert ("exact-match fresh no-op skips deploy and commits state directly: " <> show ((rcMode recN, rcDeploy recN, rcExactMatch recN), rcWarnings recN))
                   (rcMode recN == "fresh" && not (rcDeploy recN) && rcExactMatch recN && rcStateCommitted recN)
+            -- Compare the stateless candidate against itself, independent of
+            -- the committed Focus selection used by the previous assertions.
+            let statelessStage = tmpDir </> "stage-stateless"
+            Right statelessCandidate <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" statelessStage Nothing Nothing noSleepEnv Nothing Nothing
+            assert "stateless candidate is fresh" (rcMode statelessCandidate == "fresh")
+            Right statelessArtifact <- loadPublicArtifacts statelessStage
+            writeIORef liveArtRef statelessArtifact
+            eStateless <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage-stateless-noop") Nothing Nothing noSleepEnv Nothing Nothing
+            assert "stateless exact-match curation does not claim to persist Focus state"
+              (case eStateless of
+                Right recS -> rcMode recS == "fresh" && rcExactMatch recS && not (rcStateCommitted recS)
+                Left _ -> False)
 
   -- 36. Regression (Task 3): Fake-clock end-to-end collection budget across slow multi-repo collection
   --     and crates.io pacing delays; plus confirmed-loss short-circuit reaching staging before timeout.
@@ -1232,6 +1260,16 @@ main = do
     Right rec ->
       assert "confirmed visibility loss short-circuits enrichment and stages SafeShell well within budget"
         (rcMode rec == "safe_shell" && rcDeploy rec && not enrichWasCalled && finalFakeTime < addUTCTime 30 now)
+
+  let missingFromListing = HttpTransport $ \req ->
+        if "/repos?type=owner" `T.isInfixOf` hreqUrl req
+          then pure (Right (HttpResponse 200 [] "[]"))
+          else pure (Left "no enrichment should run on confirmed visibility loss")
+      currentFocus = PersistedFocusState (utctDay now) [101] Nothing Nothing Nothing
+  (bMissingFocus, _) <- collectCuratedData pol missingFromListing Nothing Nothing (Just currentFocus) Nothing
+  assert "confirmed Focus visibility loss with no transport warnings is not complete evidence"
+    (ebVisibilityFailure bMissingFocus && null (ebWarnings bMissingFocus)
+      && ebCollectionStatus bMissingFocus == CollectionIncomplete)
 
   -- 37. Regression: CodeRabbit #6424458398 findings
   assert "decodeStrictJson rejects 1e18446744073709551616 exponent overflow"

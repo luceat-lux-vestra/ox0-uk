@@ -18,6 +18,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.List (isPrefixOf)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -191,7 +192,19 @@ validateAllStatePaths stageDir mStatePath mProposedPath = do
   e1 <- validateStatePathIsolation stageDir mStatePath
   case e1 of
     Left err -> pure (Left err)
-    Right () -> validateStatePathIsolation stageDir mProposedPath
+    Right () -> do
+      e2 <- validateStatePathIsolation stageDir mProposedPath
+      case (e2, mStatePath, mProposedPath) of
+        (Right (), Just committed, Just proposed) -> do
+          committedPath <- resolvePathAliases 32 committed
+          proposedPath <- resolvePathAliases 32 proposed
+          pure $ do
+            c <- committedPath
+            p <- proposedPath
+            if c == p
+              then Left "committed and proposed Focus state paths must be distinct"
+              else Right ()
+        _ -> pure e2
 
 validateStatePathIsolation :: FilePath -> Maybe FilePath -> IO (Either String ())
 validateStatePathIsolation _ Nothing = pure (Right ())
@@ -406,7 +419,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
                               then do
                                 eCommit <- savePersistedState mStatePath boundState
                                 removeStaleFile mProposedPath
-                                pure (fmap (const True) eCommit)
+                                pure (fmap (const (isJust mStatePath)) eCommit)
                               else do
                                 eProp <- savePersistedState mProposedPath boundState
                                 pure (fmap (const False) eProp)
@@ -595,7 +608,16 @@ runVerifyLiveAndCommit
   -> RuntimeEnv
   -> IO (Either String ())
 runVerifyLiveAndCommit policyPath stagedDir mProposedPath mCommitPath env = do
-  eIso <- validateAllStatePaths stagedDir mCommitPath mProposedPath
+  eIso <- case (mProposedPath, mCommitPath) of
+    (Nothing, Nothing) -> pure (Right ())
+    (Just proposed, Just _) -> do
+      ePaths <- validateAllStatePaths stagedDir mCommitPath mProposedPath
+      case ePaths of
+        Left err -> pure (Left err)
+        Right () -> do
+          exists <- doesFileExist proposed
+          pure (if exists then Right () else Left "requested proposed Focus state is missing")
+    _ -> pure (Left "verify-live requires both proposed and committed Focus state paths")
   case eIso of
     Left err -> pure (Left err)
     Right () -> do
@@ -651,18 +673,14 @@ promoteProposedState
 promoteProposedState _ _ Nothing _ = pure (Right ())
 promoteProposedState _ _ _ Nothing = pure (Right ())
 promoteProposedState pol stagedArt (Just proposedPath) (Just commitPath) = do
-  ex <- doesFileExist proposedPath
-  if not ex
-    then pure (Right ())
-    else do
-      eRaw <- try (BS.readFile proposedPath) :: IO (Either IOException BS.ByteString)
-      case eRaw of
-        Left exErr -> pure (Left ("failed to read proposed Focus state: " <> show exErr))
-        Right raw ->
-          case decodeStrictJson (rtMaxStateBytes (polRuntime pol)) raw :: Either String PersistedFocusState of
-            Left err -> pure (Left ("invalid proposed Focus state: " <> err))
-            Right proposed ->
-              let expectedHash = Just (sha256Hex (pasIndexHtml stagedArt))
-              in if pfsLastFreshHtmlSha256 proposed /= expectedHash
-                   then pure (Left "proposed Focus state hash does not match verified live index.html")
-                   else savePersistedState (Just commitPath) proposed
+  eRaw <- try (BS.readFile proposedPath) :: IO (Either IOException BS.ByteString)
+  case eRaw of
+    Left exErr -> pure (Left ("failed to read proposed Focus state: " <> show exErr))
+    Right raw ->
+      case decodeStrictJson (rtMaxStateBytes (polRuntime pol)) raw :: Either String PersistedFocusState of
+        Left err -> pure (Left ("invalid proposed Focus state: " <> err))
+        Right proposed ->
+          let expectedHash = Just (sha256Hex (pasIndexHtml stagedArt))
+          in if pfsLastFreshHtmlSha256 proposed /= expectedHash
+               then pure (Left "proposed Focus state hash does not match verified live index.html")
+               else savePersistedState (Just commitPath) proposed

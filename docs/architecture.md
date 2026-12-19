@@ -39,9 +39,11 @@ resolved Stackage LTS toolchain. Depends strictly on `base` and `containers`:
 1. **`Ox0.Proof.Selection`**: Bounded Top-N distinct selection proving
    cardinality (`len v <= n`), subset soundness, strict descending order, and
    dual-key uniqueness (`sourceKey`, `urlKey`).
-2. **`Ox0.Proof.Focus`**: Fixed-point milli-point daily cap, integer half-life
+2. **`Ox0.Proof.Focus`**: Fixed-point aggregate Focus score cap, integer half-life
    decay, basis-point switch margin, and hysteresis challenge state machine
-   where illegal challenge states are unrepresentable.
+   where illegal challenge states are unrepresentable. The legacy setting
+   daily_cap_mp caps the aggregate project score for the lookback before one
+   decay based on last push age; it does not cap and decay each day independently.
 3. **`Ox0.Proof.Featured`**: Bounded adoption bands, minimum score threshold
    soundness, eligibility gating, slot bounds, and strict descending sort order.
 4. **`Ox0.Proof.Impact`**: Bounded outcomes and reports with proved repository
@@ -50,13 +52,13 @@ resolved Stackage LTS toolchain. Depends strictly on `base` and `containers`:
    decision core proving visibility-failure override, expiration guard, and
    TOCTOU revalidation safety.
 
-### Layer 2 — Zero-FFI Pure Haskell Shell (`curation/src/Ox0/`)
+### Layer 2 — Haskell Curation Shell (`curation/src/Ox0/`)
 
-Zero C FFI bindings (`no libpcre2`, `no libexpat`, `no cryptohash-sha256`,
-`no .hsc`):
+No direct project FFI bindings or native regex/XML parser dependencies.
+Transitive dependencies can use bundled native code.
 
-- `Ox0.Crypto.Sha256`: FIPS 180-4 SHA-256 backed by the audited `crypton` and
-  `memory` packages (zero external OS C libraries or `.hsc` bindings).
+- `Ox0.Crypto.Sha256`: FIPS 180-4 SHA-256 backed by the established `crypton` and
+  `memory` packages; crypton builds bundled native code.
 - `Ox0.Codec.StrictJson`: Closed-key strict JSON parser (`config/curation.json`)
   with duplicate-key, nesting-depth, and raw-exponent overflow rejection plus
   exact arbitrary-precision integer bounds.

@@ -106,7 +106,7 @@ lenList :: [a] -> Integer
 lenList []     = 0
 lenList (_:xs) = 1 + lenList xs
 
--- | Enforce daily milli-point cap: output is non-negative and bounded by both cap and raw.
+-- | Bound milli-points by both cap and raw input. Production applies this to the aggregate Focus score.
 {-@ applyDailyCap :: cap:NonNeg -> raw:NonNeg -> {v:Integer | 0 <= v && v <= cap && v <= raw} @-}
 applyDailyCap :: Integer -> Integer -> Integer
 applyDailyCap cap raw

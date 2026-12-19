@@ -635,7 +635,7 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
   budgetHit <- readIORef budgetHitRef
   let colStatus
         | budgetHit              = CollectionBudgetExhausted
-        | not (null allWarnings) = CollectionIncomplete
+        | visFailure || visUncertain || not (null allWarnings) = CollectionIncomplete
         | otherwise              = CollectionComplete
       nextPersisted = PersistedFocusState
         { pfsObservedDay         = today

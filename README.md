@@ -7,16 +7,16 @@
 1. **Layer 1 — LiquidHaskell Proof Core (`curation/src-proof/Ox0/Proof/`)**
    Verified at compile time with Z3 SMT against the latest Stackage LTS toolchain (`--reflection --ple`):
    - `Ox0.Proof.Selection` — Bounded Top-N selection proving cardinality (`len v <= n`), subset soundness, strict descending order, and dual-key uniqueness.
-   - `Ox0.Proof.Focus` — Fixed-point milli-point daily cap, integer half-life decay, basis-point switch margin, and hysteresis challenge state machine.
+   - `Ox0.Proof.Focus` — Fixed-point aggregate Focus score cap, integer half-life decay, basis-point switch margin, and hysteresis challenge state machine.
    - `Ox0.Proof.Featured` — Adoption band bounds, minimum score threshold soundness, slot bounds, and strict descending sort order.
    - `Ox0.Proof.Impact` — Bounded outcomes & reports with proved repository and URL disjointness (`outcomes ∩ reports = ∅`) and `not_planned` exclusion.
    - `Ox0.Proof.Retention` — Pure fail-closed retention & publication decision core with explicit visibility-failure, expiration, and TOCTOU safety theorems.
 
-2. **Layer 2 — Zero-FFI Pure Haskell Shell (`curation/src/Ox0/`)**
-   Zero C FFI bindings (`no libpcre2`, `no libexpat`, `no cryptohash-sha256`, `no .hsc`):
+2. **Layer 2 — Haskell Curation Shell (`curation/src/Ox0/`)**
+   Project code has no direct C FFI bindings or native regex/XML parser dependencies; some packages use bundled native code.
    - Closed-key strict JSON policy parser (`config/curation.json`) with **zero hardcoded project catalogs**
    - Dynamic Engineering Portfolio Project #2 discovery via `EP_READ_TOKEN` (with public GitHub owner-repo fallback) and automatic `crates.io` / JetBrains Marketplace adoption discovery
-   - Pure-Haskell FIPS 180-4 SHA-256, linear-time deterministic classifier, zero-DTD bounded XML/RSS/Atom/Sitemap parser, and bounded HTTPS-only transport
+   - FIPS 180-4 SHA-256 via the established crypton library, linear-time deterministic classifier, zero-DTD bounded XML/RSS/Atom/Sitemap parser, and bounded HTTPS-only transport
    - Single-pass static template renderer, 4-file contract validator, and SHA-256 staging
 
 3. **Layer 3 — Zero-JS 4-File Public Site (`site/` + `templates/index.html`)**
@@ -32,7 +32,6 @@ bash .github/scripts/resolve-stackage-lts.sh
 
 # 2. Verify LiquidHaskell proofs + negative proof check
 cd curation
-cabal build lib:proof-core --flags="+verify-proofs"
 bash test/negative-proof.sh
 
 # 3. Build and run full test suite

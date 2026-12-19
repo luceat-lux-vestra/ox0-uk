@@ -61,7 +61,7 @@ jobs:
             exit 0
           fi
           changed_files="$(git diff --no-renames --name-only "${BASE_SHA}...HEAD")"
-          if grep -Eq '^(curation/|config/|site/|templates/|\.github/workflows/ci\.yml$|\.github/scripts/resolve-stackage-lts\.sh$)' \
+          if grep -Eq '^(curation/|config/|site/|templates/|\.github/workflows/(ci|pages)\.yml$|\.github/scripts/resolve-stackage-lts\.sh$)' \
             <<<"$changed_files"; then
             echo "run_haskell=true" >> "$GITHUB_OUTPUT"
           else
@@ -97,7 +97,7 @@ jobs:
           path: ~/.ghcup/ghc
           key: ghcup-v2-${{ runner.os }}-${{ steps.lts.outputs.ghc_version }}
 
-      - name: Install Z3 SMT solver (zero C FFI libraries required)
+      - name: Install Z3 SMT solver
         if: steps.changes.outputs.run_haskell == 'true'
         run: |
           sudo apt-get update
@@ -135,12 +135,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: curation/dist-newstyle
-          key: cabal-dist-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project', 'curation/src-proof/**', 'curation/src/**') }}
+          key: cabal-dist-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project', 'curation/cabal.project.freeze', 'curation/src-proof/**', 'curation/src/**') }}
           restore-keys: |
-            cabal-dist-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-
-            cabal-dist-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-
+            cabal-dist-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-
+            cabal-dist-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-
 
-      - name: Verify LiquidHaskell proof-core
+      - name: Prepare package index for fresh proof builds
         if: steps.changes.outputs.run_haskell == 'true'
         working-directory: curation
         env:
@@ -150,11 +150,10 @@ jobs:
           if [[ "$CABAL_STORE_CACHE_HIT" != "true" || ! -f "$HOME/.cabal/packages/hackage.haskell.org/01-index.tar" ]]; then
             cabal update
           fi
-          cabal build lib:proof-core --flags="+verify-proofs" --ghc-options="-Werror" -j
 
-      - name: Run negative proof verification
+      - name: Verify LiquidHaskell baseline and reject broken proof
         if: steps.changes.outputs.run_haskell == 'true'
-        run: bash curation/test/negative-proof.sh --skip-baseline
+        run: bash curation/test/negative-proof.sh
 
       - name: Build, test, and validate policy & static site contract
         if: steps.changes.outputs.run_haskell == 'true'
@@ -166,6 +165,13 @@ jobs:
           exe="$(cabal list-bin exe:ox0-curation)"
           "$exe" check-policy ../config/curation.json
           "$exe" validate-site ../config/curation.json ../site
+
+      - name: Record resolved build inputs
+        if: steps.changes.outputs.run_haskell == 'true'
+        env:
+          STK_SNAPSHOT: ${{ steps.lts.outputs.snapshot }}
+          STK_FALLBACK: ${{ steps.lts.outputs.used_fallback }}
+        run: bash .github/scripts/record-build-inputs.sh >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run static analysis (HLint, Weeder, Stan)
         if: steps.changes.outputs.run_haskell == 'true'

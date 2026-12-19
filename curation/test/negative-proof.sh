@@ -1,30 +1,12 @@
 #!/usr/bin/env bash
-# Negative proof verification harness:
-#   1. Unless --skip-baseline is passed (e.g. in CI immediately after lib:proof-core
-#      passed verification), confirms an UNMODIFIED build of lib:proof-core passes
-#      LiquidHaskell inside the isolated temp workspace.
-#   2. Mutates Retention.hs to violate the fail-closed visibility invariant and
-#      verifies that LiquidHaskell specifically rejects the broken proof
-#      (UNSAFE / Liquid Type Mismatch), rather than passing on an unrelated
-#      compiler or configuration failure.
-#
-# Usage:
-#   bash curation/test/negative-proof.sh [--skip-baseline]
+# Prove pristine sources first, then reject one intentionally broken
+# retention invariant using a separate, empty build directory. Cabal's global
+# store is still shared, but no previous in-project proof objects can be reused.
 set -euo pipefail
-
-SKIP_BASELINE=0
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --skip-baseline)
-      SKIP_BASELINE=1
-      shift
-      ;;
-    *)
-      echo "ERROR: Unknown argument: $1" >&2
-      exit 1
-      ;;
-  esac
-done
+if [[ $# -ne 0 ]]; then
+  echo "Usage: bash curation/test/negative-proof.sh" >&2
+  exit 1
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CURATION_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -45,16 +27,8 @@ for opt in cabal.project.freeze cabal.project.local; do
   fi
 done
 
-if [[ "$SKIP_BASELINE" -eq 0 ]]; then
-  echo "Step 1/2: Verifying unmodified baseline proof-core succeeds in temp workspace..."
-  if ! (cd "$TMP_DIR" && cabal build lib:proof-core --flags="+verify-proofs" -j >"$TMP_DIR/baseline.log" 2>&1); then
-    echo "FAIL: Unmodified baseline proof-core failed to build in negative-proof harness!" >&2
-    cat "$TMP_DIR/baseline.log" >&2
-    exit 1
-  fi
-else
-  echo "Step 1/2: Skipped baseline proof-core build (--skip-baseline; already verified in prior CI step)."
-fi
+echo "Step 1/2: Verify the unmodified proof core in a fresh build directory..."
+(cd "$TMP_DIR" && cabal build lib:proof-core --builddir="$TMP_DIR/baseline-build" --flags="+verify-proofs" --ghc-options="-Werror" -j)
 
 echo "Step 2/2: Injecting Retention fail-closed violation and checking for LiquidHaskell rejection..."
 MUTATED="$TMP_DIR/src-proof/Ox0/Proof/Retention.hs"
@@ -68,7 +42,7 @@ if cmp -s "$TMP_DIR/Retention.orig.hs" "$MUTATED"; then
 fi
 
 STATUS=0
-(cd "$TMP_DIR" && cabal build lib:proof-core --flags="+verify-proofs" -j >"$TMP_DIR/mutated.log" 2>&1) || STATUS=$?
+(cd "$TMP_DIR" && cabal build lib:proof-core --builddir="$TMP_DIR/negative-build" --flags="+verify-proofs" --ghc-options="-Werror" -j >"$TMP_DIR/mutated.log" 2>&1) || STATUS=$?
 
 if [[ "$STATUS" -eq 0 ]]; then
   echo "FAIL: LiquidHaskell accepted a broken Retention proof!" >&2

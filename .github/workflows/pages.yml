@@ -60,7 +60,7 @@ jobs:
           path: ~/.ghcup/ghc
           key: ghcup-v2-${{ runner.os }}-${{ steps.lts.outputs.ghc_version }}
 
-      - name: Install Z3 SMT solver (zero C FFI libraries required)
+      - name: Install Z3 SMT solver
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y z3
@@ -85,12 +85,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: curation/dist-newstyle
-          key: cabal-dist-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project', 'curation/src-proof/**', 'curation/src/**') }}
+          key: cabal-dist-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project', 'curation/cabal.project.freeze', 'curation/src-proof/**', 'curation/src/**') }}
           restore-keys: |
-            cabal-dist-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-
-            cabal-dist-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-
+            cabal-dist-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-
+            cabal-dist-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-
 
-      - name: Verify LiquidHaskell proof-core
+      - name: Prepare package index for fresh proof builds
         working-directory: curation
         env:
           CABAL_STORE_CACHE_HIT: ${{ steps.cabal-store-cache.outputs.cache-hit }}
@@ -99,13 +99,15 @@ jobs:
           if [[ "$CABAL_STORE_CACHE_HIT" != "true" || ! -f "$HOME/.cabal/packages/hackage.haskell.org/01-index.tar" ]]; then
             cabal update
           fi
-          cabal build lib:proof-core --flags="+verify-proofs" --ghc-options="-Werror" -j
 
-      - name: Run negative proof verification
-        run: bash curation/test/negative-proof.sh --skip-baseline
+      - name: Verify LiquidHaskell baseline and reject broken proof
+        run: bash curation/test/negative-proof.sh
 
       - name: Build, test, and validate policy & static site contract
         id: bind
+        env:
+          STK_SNAPSHOT: ${{ steps.lts.outputs.snapshot }}
+          STK_FALLBACK: ${{ steps.lts.outputs.used_fallback }}
         run: |
           set -euo pipefail
           ( cd curation
@@ -117,11 +119,13 @@ jobs:
           "$exe" validate-site config/curation.json site
           mkdir -p "$RUNNER_TEMP/ox0-binary"
           cp "$exe" "$RUNNER_TEMP/ox0-binary/ox0-curation"
+          cp curation/cabal.project.freeze "$RUNNER_TEMP/ox0-binary/cabal.project.freeze"
+          bash .github/scripts/record-build-inputs.sh | tee "$RUNNER_TEMP/ox0-binary/build-inputs.txt" >> "$GITHUB_STEP_SUMMARY"
           rev="${GITHUB_SHA}:${GITHUB_RUN_ATTEMPT}"
           art="ox0-binary-${GITHUB_RUN_ATTEMPT}"
           ( cd "$RUNNER_TEMP/ox0-binary"
             printf '%s\n' "$rev" > revision
-            sha256sum ox0-curation revision > SHA256SUMS
+            sha256sum ox0-curation revision cabal.project.freeze build-inputs.txt > SHA256SUMS
           )
           printf 'binary_artifact=%s\n' "$art" >> "$GITHUB_OUTPUT"
           printf 'producer_revision=%s\n' "$rev" >> "$GITHUB_OUTPUT"
@@ -212,6 +216,13 @@ jobs:
           if [[ -f "$proposed_file" ]]; then
             has_proposed="true"
           fi
+          if [[ "$mode:$should_deploy:$state_committed:$has_proposed" == "fresh:true:false:true" ||
+                "$mode:$should_deploy:$state_committed:$has_proposed" == "fresh:false:true:false" ]]; then
+            :
+          elif [[ "$mode" == "fresh" || "$state_committed" != "false" || "$has_proposed" != "false" ]]; then
+            echo "::error::Curation receipt and proposed Focus state disagree."
+            exit 1
+          fi
           printf 'Curation decision: mode=%s deploy=%s state_committed=%s has_proposed=%s\n' "$mode" "$should_deploy" "$state_committed" "$has_proposed"
           {
             printf 'should_deploy=%s\n' "$should_deploy"
@@ -280,10 +291,13 @@ jobs:
         run: |
           set -euo pipefail
           canonical="$(jq -er '.site.canonical_url' config/curation.json)"
-          host="${canonical#https://}"
+          host="${canonical#*://}"
           host="${host%/}"
-          actual="$(gh api "repos/$GH_REPO/pages" --jq '.cname // ""')"
-          if [[ "$actual" != "$host" ]]; then
+          if ! actual="$(gh api "repos/$GH_REPO/pages" --jq '.cname // ""')"; then
+            echo "::error::Could not verify the GitHub Pages custom domain through the repository Pages API."
+            exit 1
+          fi
+          if [[ "${actual,,}" != "${host,,}" ]]; then
             echo "::error::Set the GitHub Pages custom domain to the canonical domain from config/curation.json before publishing."
             exit 1
           fi

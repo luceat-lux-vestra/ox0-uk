@@ -55,7 +55,7 @@ library proof-core
       -fplugin-opt=LiquidHaskell:--ple
 
 -- | Layer 2: Pure Haskell effect, strict parsing, rendering, and contract shell.
--- Zero C FFI (pure Haskell SHA-256, xml-conduit, network-uri, aeson, linear matchers).
+-- No direct project FFI bindings; dependencies can use bundled native code.
 -- Exact versions are resolved automatically from Stackage latest LTS via cabal.project.freeze.
 library
   import:          warnings
