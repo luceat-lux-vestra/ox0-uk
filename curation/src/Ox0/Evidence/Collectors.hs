@@ -1157,11 +1157,17 @@ lookupPath [] v = Just v
 lookupPath (k:ks) (Object o) = KM.lookup k o >>= lookupPath ks
 lookupPath _ _ = Nothing
 
+data CommitCountConfidence = ExactCommitCount | CommitCountLowerBound
+  deriving (Eq)
+
+data CommitPageOutcome = CommitPageCapReached | CommitPageCapNotReached
+  deriving (Eq)
+
 data CommitActivityResult = CommitActivityResult
-  !(Maybe Integer, Integer, Bool)
+  !(Maybe Integer, Integer, CommitCountConfidence)
   !(Maybe (UTCTime, Text))
   ![CollectionWarning]
-  !Bool
+  !CommitPageOutcome
 
 data RepoEvResult = RepoEvResult !Integer !ProjectEvidence ![CollectionWarning] ![CollectionWarning]
 
@@ -1191,10 +1197,11 @@ fetchProjectEvidence pol now ctx mToken projects = do
           pure (RepoEvResult (dpId p) emptyEvidence [CollectionWarning (dpName p) "collection time budget exhausted before project evidence"] [])
         else do
           let baseRepoUrl = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> dpName p
-          CommitActivityResult (mCommitsN, activeDaysN, isLowerBound) mChange w1 wasCapped <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
+          CommitActivityResult (mCommitsN, activeDaysN, confidence) mChange w1 pageOutcome <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
           (hasDoc,   w2) <- fetchHasReadme (baseRepoUrl <> "/readme")
           (mRel,     w3) <- fetchStableRelease (baseRepoUrl <> "/releases/latest")
-          let ev = ProjectEvidence mCommitsN mChange activeDaysN isLowerBound wasCapped hasDoc mRel
+          let ev = ProjectEvidence mCommitsN mChange activeDaysN (confidence == CommitCountLowerBound)
+                (pageOutcome == CommitPageCapReached) hasDoc mRel
           pure (RepoEvResult (dpId p) ev (w1 <> w2 <> w3) [])
 
     extractCommitTime val =
@@ -1221,12 +1228,12 @@ fetchProjectEvidence pol now ctx mToken projects = do
         maxCommitPages = 5
         partialResult hasAny countAcc daysAcc =
           if hasAny
-            then (Just countAcc, toInteger (Set.size daysAcc), True)
-            else (Nothing, 0, False)
+            then (Just countAcc, toInteger (Set.size daysAcc), CommitCountLowerBound)
+            else (Nothing, 0, ExactCommitCount)
 
         goPage page hasAny countAcc daysAcc seenAcc changeAcc warnsAcc
           | page > maxCommitPages =
-              pure (CommitActivityResult (Just countAcc, toInteger (Set.size daysAcc), True) changeAcc (reverse warnsAcc) True)
+              pure (CommitActivityResult (Just countAcc, toInteger (Set.size daysAcc), CommitCountLowerBound) changeAcc (reverse warnsAcc) CommitPageCapReached)
           | otherwise = do
               let url = baseUrl <> "&page=" <> T.pack (show page)
               res <- budgetedRequest ctx (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
@@ -1249,14 +1256,14 @@ fetchProjectEvidence pol now ctx mToken projects = do
                           exhausted    = length arr < 100
                           saturated    = nextCount >= minCompleted && toInteger (Set.size nextDays) >= maxUsefulDays
                       in if exhausted
-                           then pure (CommitActivityResult (Just nextCount, toInteger (Set.size nextDays), not (null nextWarns)) nextChange (reverse nextWarns) False)
+                           then pure (CommitActivityResult (Just nextCount, toInteger (Set.size nextDays), if null nextWarns then ExactCommitCount else CommitCountLowerBound) nextChange (reverse nextWarns) CommitPageCapNotReached)
                            else if saturated
-                             then pure (CommitActivityResult (Just nextCount, toInteger (Set.size nextDays), True) nextChange (reverse nextWarns) False)
+                             then pure (CommitActivityResult (Just nextCount, toInteger (Set.size nextDays), CommitCountLowerBound) nextChange (reverse nextWarns) CommitPageCapNotReached)
                              else goPage (page + 1) nextHasAny nextCount nextDays nextSeen nextChange nextWarns
-                    Left err -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) False)
-                Right resp | hresStatus resp == 409 && page == 1 -> pure (CommitActivityResult (Just 0, 0, False) changeAcc (reverse warnsAcc) False)
-                Right resp -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc)) False)
-                Left err   -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) False)
+                    Left err -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) CommitPageCapNotReached)
+                Right resp | hresStatus resp == 409 && page == 1 -> pure (CommitActivityResult (Just 0, 0, ExactCommitCount) changeAcc (reverse warnsAcc) CommitPageCapNotReached)
+                Right resp -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc)) CommitPageCapNotReached)
+                Left err   -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) CommitPageCapNotReached)
 
     -- Moving offset pages can repeat an already observed default-branch commit.
     -- Fixtures or degraded responses without an ID retain the date-only semantics;
