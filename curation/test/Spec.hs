@@ -17,7 +17,7 @@ import Data.Maybe (isJust, isNothing)
 import Data.Scientific (scientific)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Data.Time (UTCTime (..), addDays, addUTCTime, getCurrentTime)
+import Data.Time (UTCTime (..), addDays, addUTCTime, fromGregorian, getCurrentTime, secondsToDiffTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Ox0.Codec.StrictJson (decodeStrictJson, requireExactInteger, requireStrictlyAscending)
@@ -1474,7 +1474,7 @@ main = do
   -- The Impact search currently has 105 real results. Exercise two pages,
   -- with a moving-search overlap and useful candidates only on page two.
   observedSearchPages <- newIORef ([] :: [Int])
-  let observed = read "2026-12-19 04:00:00 UTC" :: UTCTime
+  let observed = UTCTime (fromGregorian 2026 12 19) (secondsToDiffTime (4 * 3600))
       iso ts = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" ts)
       impactMerged :: Int -> UTCTime -> Aeson.Value
       impactMerged n merged = Aeson.object
