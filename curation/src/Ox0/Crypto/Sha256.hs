@@ -1,12 +1,21 @@
--- | FIPS 180-4 SHA-256 hashing backed by the audited @crypton@ and @memory@ libraries.
+{-# LANGUAGE CPP #-}
+{-# LANGUAGE PackageImports #-}
+-- | FIPS 180-4 SHA-256 hashing backed by @crypton@.
 module Ox0.Crypto.Sha256
   ( sha256
   , sha256Hex
   ) where
 
 import Crypto.Hash (Digest, SHA256 (..), hashWith)
-import Data.ByteArray (convert)
-import Data.ByteArray.Encoding (Base (Base16), convertToBase)
+-- Both packages expose the same modules but their typeclasses are distinct.
+-- Match the provider used by the selected crypton version.
+#ifdef OX0_CRYPTON_RAM
+import "ram" Data.ByteArray (convert)
+import "ram" Data.ByteArray.Encoding (Base (Base16), convertToBase)
+#else
+import "memory" Data.ByteArray (convert)
+import "memory" Data.ByteArray.Encoding (Base (Base16), convertToBase)
+#endif
 import Data.ByteString (ByteString)
 import Data.Text (Text)
 import qualified Data.Text.Encoding as TE

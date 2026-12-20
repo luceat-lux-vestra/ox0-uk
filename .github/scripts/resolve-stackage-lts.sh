@@ -8,9 +8,11 @@
 set -euo pipefail
 
 FALLBACK_SNAPSHOT="lts-24.73"
+FALLBACK_GHC_VERSION="9.10.3"
 # Admit a new GHC series only after the full baseline, negative control and
-# native checks pass on that series. LTS 25.0 failed the baseline on 9.12.5.
-VERIFIED_GHC_SERIES="9.10"
+# native/static checks pass on that series. LTS 25.0 / 9.12.5 validated
+# the reflected predicates and both Cabal byte-array providers.
+VERIFIED_GHC_SERIES="9.12"
 LTS_URL="https://www.stackage.org/lts/cabal.config"
 FALLBACK_URL="https://www.stackage.org/${FALLBACK_SNAPSHOT}/cabal.config"
 
@@ -48,6 +50,7 @@ fetch_snapshot() {
 }
 
 read_compatible_snapshot() {
+  local expected_series="$1"
   SNAPSHOT="$(sed -nE 's|^-- Stackage snapshot from: https?://www\.stackage\.org/snapshot/([a-zA-Z0-9._-]+).*|\1|p' "$TMP_CFG" | head -n 1)"
   GHC_VERSION="$(sed -nE 's|^with-compiler:[[:space:]]*ghc-([0-9]+\.[0-9]+\.[0-9]+).*|\1|p' "$TMP_CFG" | head -n 1)"
   GHC_MAJOR="${GHC_VERSION%.*}"
@@ -55,8 +58,8 @@ read_compatible_snapshot() {
   if [[ -z "$SNAPSHOT" || -z "$GHC_VERSION" ]]; then
     echo "Could not parse the snapshot or GHC version."
     return 1
-  elif [[ "$GHC_MAJOR" != "$VERIFIED_GHC_SERIES" ]]; then
-    echo "$SNAPSHOT uses GHC $GHC_VERSION outside verified series $VERIFIED_GHC_SERIES."
+  elif [[ "$GHC_MAJOR" != "$expected_series" ]]; then
+    echo "$SNAPSHOT uses GHC $GHC_VERSION outside verified series $expected_series."
     return 1
   elif ! grep -Eq '(^|[[:space:],])liquidhaskell[[:space:]]*==' "$TMP_CFG"; then
     echo "$SNAPSHOT does not include LiquidHaskell."
@@ -67,7 +70,7 @@ read_compatible_snapshot() {
 USED_FALLBACK=0
 if ! fetch_snapshot "$LTS_URL"; then
   FALLBACK_REASON="Failed to fetch $LTS_URL."
-elif ! read_compatible_snapshot >&2; then
+elif ! read_compatible_snapshot "$VERIFIED_GHC_SERIES" >&2; then
   FALLBACK_REASON="Latest Stackage LTS has no verified proof toolchain."
 else
   FALLBACK_REASON=""
@@ -76,7 +79,8 @@ fi
 if [[ -n "$FALLBACK_REASON" ]]; then
   echo "::warning::$FALLBACK_REASON Falling back to verified $FALLBACK_SNAPSHOT." >&2
   fetch_snapshot "$FALLBACK_URL"
-  if ! read_compatible_snapshot >&2 || [[ "$SNAPSHOT" != "$FALLBACK_SNAPSHOT" ]]; then
+  if ! read_compatible_snapshot "${FALLBACK_GHC_VERSION%.*}" >&2 ||
+     [[ "$SNAPSHOT" != "$FALLBACK_SNAPSHOT" || "$GHC_VERSION" != "$FALLBACK_GHC_VERSION" ]]; then
     echo "ERROR: Could not resolve the expected verified fallback $FALLBACK_SNAPSHOT." >&2
     exit 1
   fi

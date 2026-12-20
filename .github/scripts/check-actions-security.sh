@@ -344,13 +344,13 @@ stackage_fixture() {
   export MOCK_STACKAGE="$TMP_DIR/mock-stackage"
   export PATH="$MOCK_STACKAGE:$PATH"
   export GITHUB_OUTPUT="$MOCK_STACKAGE/outputs"
-  stackage_fixture lts-24.74 9.10.4 "$MOCK_STACKAGE/latest"
+  stackage_fixture lts-25.0 9.12.5 "$MOCK_STACKAGE/latest"
   stackage_fixture lts-24.73 9.10.3 "$MOCK_STACKAGE/fallback"
   bash "$SCRIPT_DIR/resolve-stackage-lts.sh" --output "$MOCK_STACKAGE/selected"
-  grep -Fxq 'snapshot=lts-24.74' "$GITHUB_OUTPUT"
+  grep -Fxq 'snapshot=lts-25.0' "$GITHUB_OUTPUT"
   grep -Fxq 'used_fallback=0' "$GITHUB_OUTPUT"
 
-  stackage_fixture lts-25.0 9.12.5 "$MOCK_STACKAGE/latest"
+  stackage_fixture lts-26.0 9.14.1 "$MOCK_STACKAGE/latest"
   : > "$GITHUB_OUTPUT"
   bash "$SCRIPT_DIR/resolve-stackage-lts.sh" --output "$MOCK_STACKAGE/selected"
   grep -Fxq 'snapshot=lts-24.73' "$GITHUB_OUTPUT"
@@ -367,10 +367,18 @@ stackage_fixture() {
   grep -Fxq 'snapshot=lts-24.73' "$GITHUB_OUTPUT"
   grep -Fxq 'used_fallback=1' "$GITHUB_OUTPUT"
 
-  stackage_fixture lts-25.0 9.12.5 "$MOCK_STACKAGE/latest"
+  stackage_fixture lts-26.0 9.14.1 "$MOCK_STACKAGE/latest"
   stackage_fixture lts-24.74 9.10.4 "$MOCK_STACKAGE/fallback"
   if bash "$SCRIPT_DIR/resolve-stackage-lts.sh" --output "$MOCK_STACKAGE/invalid" > "$MOCK_STACKAGE/error" 2>&1; then
     echo "FAIL: expected fallback identity mismatch to be rejected" >&2
+    exit 1
+  fi
+  grep -Fq 'Could not resolve the expected verified fallback' "$MOCK_STACKAGE/error"
+  test ! -e "$MOCK_STACKAGE/invalid"
+
+  stackage_fixture lts-24.73 9.10.4 "$MOCK_STACKAGE/fallback"
+  if bash "$SCRIPT_DIR/resolve-stackage-lts.sh" --output "$MOCK_STACKAGE/invalid" > "$MOCK_STACKAGE/error" 2>&1; then
+    echo "FAIL: expected fallback compiler mismatch to be rejected" >&2
     exit 1
   fi
   grep -Fq 'Could not resolve the expected verified fallback' "$MOCK_STACKAGE/error"

@@ -41,17 +41,17 @@ data SelectItem = SelectItem
       , siUrlKey    :: Integer
       } @-}
 
-{-@ measure itemSet @-}
+{-@ reflect itemSet @-}
 itemSet :: [SelectItem] -> Set.Set SelectItem
 itemSet []     = Set.empty
 itemSet (x:xs) = Set.singleton x `Set.union` itemSet xs
 
-{-@ measure sourceKeys @-}
+{-@ reflect sourceKeys @-}
 sourceKeys :: [SelectItem] -> Set.Set Integer
 sourceKeys []     = Set.empty
 sourceKeys (x:xs) = Set.singleton (siSourceKey x) `Set.union` sourceKeys xs
 
-{-@ measure urlKeys @-}
+{-@ reflect urlKeys @-}
 urlKeys :: [SelectItem] -> Set.Set Integer
 urlKeys []     = Set.empty
 urlKeys (x:xs) = Set.singleton (siUrlKey x) `Set.union` urlKeys xs
