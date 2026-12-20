@@ -11,7 +11,7 @@ module Ox0.Text.Matcher
   ) where
 
 import Data.Char (isAlphaNum, isDigit)
-import Data.List (isPrefixOf, stripPrefix)
+import Data.List (intercalate, isPrefixOf, stripPrefix)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -29,14 +29,17 @@ data ImpactSignalKey
 -- | Linear-time detection of evidence quality signals in an upstream issue/PR body.
 detectImpactSignals :: Text -> [ImpactSignalKey]
 detectImpactSignals body =
-  let clauses = map tokenize (T.split (`elem` (".;!?\n\r" :: String)) body)
-      matches phrase = any (hasAffirmativePhrase (tokenize phrase)) clauses
+  let clauses = map tokenizeClause (T.split (`elem` (".;!?\n\r" :: String)) body)
+      tokenizeClause = intercalate [":"] . map tokenize . T.splitOn ":"
+      matches phrases =
+        let needles = map tokenize phrases
+        in any (hasAffirmativePhrase needles) clauses
   in concat
-    [ [SigReproduction      | any matches ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]]
-    , [SigExpectedActual    | hasExpectedActual (concat clauses)]
-    , [SigTechnicalAnalysis | any matches ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]]
-    , [SigEnvironment       | any matches ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]]
-    , [SigEmpirical         | any matches ["benchmark", "measurement", "controlled experiment", "measured latency", "measured throughput", "measured memory"]]
+    [ [SigReproduction      | matches ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]]
+    , [SigExpectedActual    | hasExpectedActual (concatMap (filter (/= ":")) clauses)]
+    , [SigTechnicalAnalysis | matches ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]]
+    , [SigEnvironment       | matches ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]]
+    , [SigEmpirical         | matches ["benchmark", "measurement", "controlled experiment", "measured latency", "measured throughput", "measured memory"]]
     , [SigCodeBlock         | "```" `T.isInfixOf` body]
     , [SigMeasurement       | hasNumericMeasurement body]
     ]
@@ -44,23 +47,40 @@ detectImpactSignals body =
 -- Recognize direct denials and pending evidence in the same short clause.
 -- This is deliberately a local deterministic heuristic, not a prose classifier:
 -- an explicitly absent occurrence must not hide a separate, affirmative one.
-hasAffirmativePhrase :: [Text] -> [Text] -> Bool
-hasAffirmativePhrase needle = go []
+hasAffirmativePhrase :: [[Text]] -> [Text] -> Bool
+hasAffirmativePhrase needles = go []
   where
     go _ [] = False
-    go previous wordsHere@(word:rest) =
+    go previous wordsHere@(word:rest)
+      | any (affirmativeAt previous wordsHere) needles = True
+      | otherwise = go (word : take 7 previous) rest
+
+    affirmativeAt previous wordsHere needle =
       case stripPrefix needle wordsHere of
-        Just after | not (negativeBefore previous || negativeAfter after) -> True
-        _ -> go (word : take 2 previous) rest
+        Just after -> not (negativeBefore previous || negativeAfter needle after)
+        Nothing    -> False
 
     negativeBefore reversed =
       any (`isPrefixOf` reversed)
         [ ["no"], ["without"], ["not"]
         , ["reliable", "no"], ["known", "no"], ["available", "no"]
-        ]
+        ] || coordinatedDenial reversed
 
-    negativeAfter =
-      startsNegative . dropWhile (`elem` auxiliary) . take 6
+    -- A preceding coordinated member must itself be an evidence term in the
+    -- same category and under a direct denial; never cross an arbitrary word.
+    coordinatedDenial (conjunction:rest) | conjunction `elem` ["or", "nor"] =
+      any (maybe False negativeBefore . (`stripPrefix` rest) . reverse) needles
+    coordinatedDenial _ = False
+
+    -- A colon heading can introduce what is absent in the system, rather than
+    -- deny the existence of the diagnosis. Status-only denials still apply.
+    negativeAfter ["root", "cause"] (":":absent:detail:_)
+      | absent `elem` ["missing", "no", "absent"]
+      , detail `notElem` ["currently", "yet", "now", "today", "here"] = False
+    negativeAfter _ (":":rest) = negativeStatus rest
+    negativeAfter _ rest = negativeStatus rest
+
+    negativeStatus = startsNegative . dropWhile (`elem` auxiliary) . take 6
     auxiliary = ["is", "are", "was", "were", "has", "have", "had", "been", "yet", "still", "remains"]
     -- A leading negator is already evidence of denial; the following verb can
     -- vary. Temporal "no longer occurs" describes a known problem, but "no

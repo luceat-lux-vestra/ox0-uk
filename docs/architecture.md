@@ -65,7 +65,9 @@ Transitive dependencies can use bundled native code.
   with duplicate-key, nesting-depth, and raw-exponent overflow rejection plus
   exact arbitrary-precision integer bounds.
 - `Ox0.Codec.StrictXml`: Zero-DTD / zero-ENTITY bounded XML, RSS, Atom, and
-  Sitemap parser backed by `xml-conduit`.
+  Sitemap parser backed by `xml-conduit`. Atom article paths and inherited
+  bases map standard Unicode IRI characters to UTF-8 URI escapes before
+  resolution; the publication source's HTTPS and exact-host checks remain.
 - `Ox0.Net.Http`: Bounded HTTPS-only `http-client-tls` client supporting GET
   and JSON POST (GraphQL), `redirectCount = 0`, end-to-end async-safe timeouts,
   chunked byte cap, and case-insensitive header deduplication.

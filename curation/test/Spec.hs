@@ -437,6 +437,24 @@ main = do
            && not (isEligibleFeedEntry blogHost external)
        _ -> False)
 
+  let unicodeAtom = TE.encodeUtf8 $ T.concat
+        [ "<feed xmlns=\"", atomNs, "\" xml:base=\"/한글/\">"
+        , "<entry><title>Localized article</title><link href=\"café/v%20one/\"/></entry>"
+        , "<entry><title>Absolute localized article</title><link href=\"", httpsP, blogHost
+        , "/기사/\"/></entry>"
+        , "<entry><title>Invalid article reference</title><link href=\"unescaped space/\"/></entry>"
+        , "</feed>"
+        ]
+      relativeUnicodeUrl = httpsP <> blogHost <> "/%ED%95%9C%EA%B8%80/caf%C3%A9/v%20one/"
+      absoluteUnicodeUrl = httpsP <> blogHost <> "/%EA%B8%B0%EC%82%AC/"
+  assert "Atom maps Unicode paths and inherited bases to UTF-8 URI escapes without loosening URI syntax"
+    (case parseFeedEntriesFrom (httpsP <> blogHost <> "/feed.atom") 65536 10 unicodeAtom of
+       Right [relativeEntry, absoluteEntry, invalidEntry] ->
+         map feLink [relativeEntry, absoluteEntry] == [relativeUnicodeUrl, absoluteUnicodeUrl]
+           && all (isEligibleFeedEntry blogHost) [relativeEntry, absoluteEntry]
+           && not (isEligibleFeedEntry blogHost invalidEntry)
+       _ -> False)
+
   let rssWithAtomExt = TE.encodeUtf8 ("<rss xmlns:atom=\"" <> atomNs <> "\"><channel><item><atom:link href=\"" <> httpsP <> blogHost <> "/self.xml\"/><title>Core Title</title><link>" <> realUrl <> "</link><pubDate>2026-12-18</pubDate></item></channel></rss>")
   assert "parseFeedEntries ignores namespaced atom:link when reading RSS core link"
     (case parseFeedEntries 65536 10 rssWithAtomExt of
@@ -582,6 +600,17 @@ main = do
     (all (\(signal, report) -> signal `notElem` detectImpactSignals report) directNegationCases)
   assert "temporal resolution and additive phrasing can still describe affirmative evidence"
     (all (\(signal, report) -> signal `elem` detectImpactSignals report) affirmativeLanguage)
+
+  let scoreWithExtra evidence = fst (scoreImpactBody impactConfig (hookReport <> " " <> evidence))
+  assert "a diagnosis of a missing component can qualify as technical evidence"
+    (all ((>= impMinScore impactConfig) . scoreWithExtra)
+      ["Root cause: missing null check.", "Root cause: no synchronization between workers."]
+      && scoreWithExtra "Root cause is missing." < impMinScore impactConfig
+      && scoreWithExtra "Root cause: unknown." < impMinScore impactConfig)
+  assert "a coordinated denial is not empirical evidence but separate affirmative evidence is"
+    (scoreWithExtra "No benchmark or measurement was performed." < impMinScore impactConfig
+      && scoreWithExtra "No measurement or benchmark was performed. A later benchmark was recorded."
+        >= impMinScore impactConfig)
 
   -- 12. Single-pass template slot substitution (no re-scanning inserted content)
   tmplRaw <- BS.readFile "../templates/index.html"
@@ -1235,6 +1264,16 @@ main = do
   assert "raw feed scan bounds admitted entries before locale pairing and one-card-per-source ranking"
     (writingAtOne == [httpsP <> "blog.ox0.uk/post-ko/"]
       && writingAtTwo == [httpsP <> "blog.ox0.uk/post-en/"])
+
+  let unicodeWritingTransport = HttpTransport $ \req ->
+        if (httpsP <> blogHost <> "/rss/") == hreqUrl req
+          then pure (Right (HttpResponse 200 [] unicodeAtom))
+          else runHttpRequest hardeningTransport req
+  (bUnicodePub, _) <- collectCuratedData pol unicodeWritingTransport Nothing Nothing Nothing Nothing
+  assert "collector admits the canonical URI of an ordinary localized Atom article"
+    (case [pubUrl card | card <- csdPublications (ebSiteData bUnicodePub), pubHost card == blogHost] of
+       [u] -> u `elem` [relativeUnicodeUrl, absoluteUnicodeUrl]
+       _   -> False)
 
   let directFeedEntry link = FeedEntry "Fixture title" link ""
       exactPaths = [httpsP <> "ek.ox0.uk/api", httpsP <> "ek.ox0.uk/api/", httpsP <> "ek.ox0.uk/API"]

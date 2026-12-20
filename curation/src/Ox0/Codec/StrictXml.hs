@@ -21,7 +21,7 @@ module Ox0.Codec.StrictXml
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.Char (isSpace, ord)
+import Data.Char (isAscii, isSpace, ord)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Text (Text)
@@ -29,7 +29,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Lazy as TL
 import Data.XML.Types (Name (..))
-import Network.URI (URI, parseURI, parseURIReference, relativeTo)
+import Network.URI (URI, escapeURIString, parseURI, parseURIReference, relativeTo)
 import Text.XML
   ( Document (..)
   , Element (..)
@@ -358,8 +358,27 @@ atomBase prior el =
     Just b  -> resolveAtomUrl prior (T.strip b)
 
 resolveAtomUrl :: Maybe URI -> Text -> Maybe URI
-resolveAtomUrl Nothing raw = parseURI (T.unpack raw)
-resolveAtomUrl (Just base) raw = fmap (`relativeTo` base) (parseURIReference (T.unpack raw))
+resolveAtomUrl base raw
+  | T.all isAtomIriChar raw =
+      let ascii = escapeURIString isAscii (T.unpack raw)
+      in case base of
+           Nothing -> parseURI ascii
+           Just u  -> fmap (`relativeTo` u) (parseURIReference ascii)
+  | otherwise = Nothing
+
+-- RFC 4287 link references may contain RFC 3987 ucschar characters. Map
+-- those to UTF-8 escapes without rewriting existing ASCII escapes or URI
+-- delimiters; URI syntax and the downstream HTTPS/host policy still apply.
+-- Private-use IRI characters are deliberately not part of public feed links.
+isAtomIriChar :: Char -> Bool
+isAtomIriChar c =
+  let n = ord c
+  in isAscii c
+     || (n >= 0xA0 && n <= 0xD7FF)
+     || (n >= 0xF900 && n <= 0xFDCF)
+     || (n >= 0xFDF0 && n <= 0xFFEF)
+     || (n >= 0x10000 && n <= 0xDFFFD && n `mod` 0x10000 <= 0xFFFD)
+     || (n >= 0xE1000 && n <= 0xEFFFD)
 
 extractRss2Item :: Element -> FeedEntry
 extractRss2Item el =
