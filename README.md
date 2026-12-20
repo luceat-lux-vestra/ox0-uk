@@ -67,13 +67,13 @@ manifest or incomplete/wrong schema fails closed. The plan emits only
 create/update/noop actions; no existing private values, page IDs, human-owned
 fields, or deletion instructions. This is not a Notion client and never writes.
 
-The isolated one-shot Hub workflow runs only on first creation of
-`experiment/ox0-notion-read` by the repository owner, never from PRs, re-runs,
-or subsequent pushes. Before creating the ref, configure the dedicated
+The isolated Hub retry runs only on the first attempt of a non-forced owner
+push advancing `experiment/ox0-notion-read` from the original approved
+revision, never on branch creation, PRs or re-runs. Before the push, verify the dedicated
 `notion-catalog-read` GitHub environment to allow only that exact branch, require
 approval by the repository owner, and disallow protection-rule bypass. Set
 `OX0_PRIVATE_HUB_READ_ON=true` and `OX0_PRIVATE_HUB_APPROVED_SHA` to the reviewed
-commit in the environment, and store the actual Hub ID and read-only token as
+commit in the environment, and keep the actual Hub ID and read-only token as
 environment secrets only. Do not reuse the GitHub Pages environment. Confirm
 the expected SHA before approving the single run. Remove or disable the
 pilot credentials after the check. The separate read command only

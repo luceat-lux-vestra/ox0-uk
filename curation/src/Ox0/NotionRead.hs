@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Narrow, read-only adapter. POST is used only for Notion's query endpoint.
-module Ox0.NotionRead (readNotionSnapshot) where
+module Ox0.NotionRead (NotionReadCode, notionReadCode, readNotionSnapshot) where
 
 import Control.Monad (unless, when)
 import Data.Aeson (Value, encode, object, withObject, (.:), (.=))
@@ -94,41 +94,76 @@ parseBatch source fields = withObject "Notion pagination" $ \o -> do
   items <- traverse (decodePage source fields) rows
   (,,) items <$> o .: "has_more" <*> o .: "next_cursor"
 
-readNotionSnapshot :: HttpTransport -> Text -> BS.ByteString -> IO (Either String Value)
+-- The constructor is private: callers can render only allowlisted diagnostics.
+newtype NotionReadCode = NotionReadCode { notionReadCode :: String }
+  deriving (Eq)
+
+data Phase = Schema | Query
+
+phaseCode :: Phase -> String -> NotionReadCode
+phaseCode Schema suffix = NotionReadCode ("notion_schema_" <> suffix)
+phaseCode Query suffix = NotionReadCode ("notion_query_" <> suffix)
+
+statusCode :: Int -> String
+statusCode status = case status of
+  400 -> "bad_request"
+  401 -> "unauthorized"
+  403 -> "forbidden"
+  404 -> "not_found"
+  409 -> "conflict"
+  429 -> "rate_limited"
+  500 -> "server_error"
+  502 -> "server_error"
+  503 -> "server_error"
+  504 -> "server_error"
+  529 -> "server_error"
+  _ -> "unexpected_status"
+
+readNotionSnapshot :: HttpTransport -> Text -> BS.ByteString -> IO (Either NotionReadCode Value)
 readNotionSnapshot transport source token
-  | not (validId source) = pure (Left "invalid Notion data-source ID")
+  | not (validId source) = pure (Left (NotionReadCode "notion_config_invalid_source"))
   | BS.null token || BS.length token > 512 || BS.any (\b -> b <= 32 || b >= 127) token =
-      pure (Left "invalid Notion read credential")
+      pure (Left (NotionReadCode "notion_config_invalid_credential"))
   | otherwise = do
-      meta <- request (mkGetRequest endpoint headers maxBytes timeout)
-      case meta >>= parseEither (parseSchema source) of
-        Left _ -> pure (Left "Notion source schema not available or mismatched")
-        Right fields -> pages fields 1 Set.empty Nothing []
+      meta <- request Schema (mkGetRequest endpoint headers maxBytes timeout)
+      case meta of
+        Left code -> pure (Left code)
+        Right value -> case parseEither (parseSchema source) value of
+          Left _ -> pure (Left (phaseCode Schema "mismatch"))
+          Right fields -> pages fields 1 Set.empty Nothing []
   where
     endpoint = "https://api.notion.com/v1/data_sources/" <> source
     headers = [("Authorization", "Bearer " <> token), ("Notion-Version", "2026-12-01")]
     timeout = 8000000
     maxBytes = 524288
-    request req = do
+    request phase req = do
       res <- runHttpRequest transport req
       pure $ case res of
-        Right response | hresStatus response == 200 -> decodeStrictJson maxBytes (hresBody response)
-        _ -> Left "Notion read did not succeed"
-    pages :: [(Text, Text, Text)] -> Int -> Set Text -> Maybe Text -> [Value] -> IO (Either String Value)
+        Left _ -> Left (phaseCode phase "transport")
+        Right response
+          | hresStatus response /= 200 -> Left (phaseCode phase (statusCode (hresStatus response)))
+          | otherwise -> case decodeStrictJson maxBytes (hresBody response) of
+              Left _ -> Left (phaseCode phase "invalid_json")
+              Right value -> Right value
+    pages :: [(Text, Text, Text)] -> Int -> Set Text -> Maybe Text -> [Value] -> IO (Either NotionReadCode Value)
     pages fields n seen cursor old = do
       let params = T.intercalate "&" ["filter_properties=" <> urlEncodeSegment pid | (_, _, pid) <- fields]
           managedOnly =
             [ "filter" .= object ["property" .= pid,
                  "rich_text" .= object ["starts_with" .= ("github-repository:" :: Text)]]
             | (name, _, pid) <- fields, name == "Source ID" ]
-          body = object (["page_size" .= (100 :: Int)] <> managedOnly <> ["start_cursor" .= c | Just c <- [cursor]])
-      res <- request (mkPostJsonRequest (endpoint <> "/query?" <> params) headers (BL.toStrict (encode body)) maxBytes timeout)
-      case res >>= parseEither (parseBatch source fields) of
-        Right (rows, False, Nothing) ->
-          pure (Right (object ["schema" .= ("ox0-notion-managed-v1" :: Text), "complete" .= True,
-            "properties" .= object [Key.fromText name .= typ | (name, typ) <- managed],
-            "rows" .= (old <> catMaybes rows)]))
-        Right (rows, True, Just next)
-          | n < 5 && sensible next && Set.notMember next seen ->
-              pages fields (n+1) (Set.insert next seen) (Just next) (old <> catMaybes rows)
-        _ -> pure (Left "Notion query incomplete or returned invalid managed rows")
+          body = object (["page_size" .= (100 :: Int), "result_type" .= ("page" :: Text)] <> managedOnly
+            <> ["start_cursor" .= c | Just c <- [cursor]])
+      res <- request Query (mkPostJsonRequest (endpoint <> "/query?" <> params) headers (BL.toStrict (encode body)) maxBytes timeout)
+      case res of
+        Left code -> pure (Left code)
+        Right value -> case parseEither (parseBatch source fields) value of
+          Left _ -> pure (Left (phaseCode Query "invalid_response"))
+          Right (rows, False, Nothing) ->
+            pure (Right (object ["schema" .= ("ox0-notion-managed-v1" :: Text), "complete" .= True,
+              "properties" .= object [Key.fromText name .= typ | (name, typ) <- managed],
+              "rows" .= (old <> catMaybes rows)]))
+          Right (rows, True, Just next)
+            | n < 5 && sensible next && Set.notMember next seen ->
+                pages fields (n+1) (Set.insert next seen) (Just next) (old <> catMaybes rows)
+          _ -> pure (Left (phaseCode Query "pagination"))

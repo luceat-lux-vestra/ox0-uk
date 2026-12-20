@@ -13,7 +13,7 @@ import Ox0.Evidence.Collectors (collectPublicCatalog)
 import Ox0.Evidence.Types (defaultRuntimeEnv)
 import Ox0.Net.Http (liveHttpsTransport)
 import Ox0.NotionPlan (catalogPlan)
-import Ox0.NotionRead (readNotionSnapshot)
+import Ox0.NotionRead (notionReadCode, readNotionSnapshot)
 import Ox0.Pipeline
   ( runCheckPolicy
   , runCurateAndStageWithState
@@ -137,7 +137,7 @@ main = do
       trusted <- lookupEnv "GITHUB_REPOSITORY"
       allowed <- lookupEnv "OX0_PRIVATE_HUB_READ_ON"
       if trusted /= Just "luceat-lux-vestra/ox0-uk" || allowed /= Just "true"
-        then failWith "Notion Hub read is not enabled in the trusted repository"
+        then failWith "notion_config_disabled"
         else do
           source <- lookupEnv "NOTION_HUB_SOURCE_ID"
           credential <- lookupEnv "NOTION_HUB_READ_TOKEN"
@@ -145,17 +145,17 @@ main = do
             (Just sourceId, Just token) -> do
               policy <- loadPolicy policyPath
               case policy of
-                Left _ -> failWith "catalog policy unavailable"
+                Left _ -> failWith "notion_config_policy_unavailable"
                 Right (digest, pol) -> do
                   now <- getCurrentTime
                   catalog <- readPlanInput manifestPath
                   transport <- liveHttpsTransport
                   result <- readNotionSnapshot transport (T.pack sourceId) (TE.encodeUtf8 (T.pack token))
                   case result of
-                    Left _ -> failWith "Notion Hub read or schema validation failed"
-                    Right snapshot -> either (const (failWith "catalog or target contract validation failed"))
+                    Left code -> failWith (notionReadCode code)
+                    Right snapshot -> either (const (failWith "notion_plan_contract_invalid"))
                       (BLC.putStrLn . encode) (catalogPlan now pol digest catalog (BLC.toStrict (encode snapshot)))
-            _ -> failWith "Notion Hub read configuration is missing"
+            _ -> failWith "notion_config_missing"
 
     ["validate-site", policyPath, siteDir] -> do
       res <- runValidateSiteDir policyPath siteDir

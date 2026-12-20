@@ -61,7 +61,7 @@ import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), me
 import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runValidateProposedState, runVerifyLiveAndCommit)
 import Ox0.Net.Uri (validateCanonicalUrl, validateHostOnly)
 import Ox0.NotionPlan (catalogPlan)
-import Ox0.NotionRead (readNotionSnapshot)
+import Ox0.NotionRead (notionReadCode, readNotionSnapshot)
 import Ox0.Policy
   ( ImpactConfig (impMinScore)
   , Policy (..)
@@ -1311,7 +1311,7 @@ main = do
           else if hreqMethod req == "POST" && ("/" <> notionSource <> "/query?filter_properties=title&filter_properties=rep&filter_properties=src&filter_properties=lang") `T.isSuffixOf` hreqUrl req
                && lookup "Notion-Version" (hreqHeaders req) == Just "2026-12-01"
                && lookup "Authorization" (hreqHeaders req) == Just "Bearer fixture-token"
-               && maybe False (BS.isInfixOf "github-repository:") (hreqBody req)
+               && maybe False (\b -> "github-repository:" `BS.isInfixOf` b && "\"result_type\":\"page\"" `BS.isInfixOf` b) (hreqBody req)
             then pure (notionReply (if maybe False (BS.isInfixOf "start_cursor") (hreqBody req) then next else first))
             else unexpectedCatalogRequest "Notion fixture attempted an unapproved API request"
       emptyNotion = apiPage False Nothing []
@@ -1330,6 +1330,30 @@ main = do
     ]
   assert "Notion read refuses mismatched source IDs/types, missing or repeating cursors and wrong row ownership"
     (all isRejected invalidSources)
+
+  let observedCode = either notionReadCode (const "success")
+      fixedResponse status = HttpTransport (const (pure (Right (HttpResponse status [] "fixture-private-body"))))
+  codes <- traverse (fmap observedCode . readMock)
+    [ fixedResponse 401, fixedResponse 403, fixedResponse 200
+    , HttpTransport (const (pure (Left "fixture-private-transport")))
+    , HttpTransport (\req -> if hreqMethod req == "GET"
+        then pure (notionReply (sourceMeta notionSource "url"))
+        else pure (Right (HttpResponse 404 [] "fixture-private-body")))
+    ]
+  assert "Notion diagnostics expose fixed phases and never return response or transport text"
+    (codes == ["notion_schema_unauthorized", "notion_schema_forbidden", "notion_schema_invalid_json",
+      "notion_schema_transport", "notion_query_not_found"]
+      && map observedCode invalidSources == ["notion_schema_mismatch", "notion_schema_mismatch",
+        "notion_query_pagination", "notion_query_pagination", "notion_query_invalid_response"])
+
+  invalidConfig <- readNotionSnapshot
+    (HttpTransport (const (unexpectedCatalogRequest "invalid Notion configuration reached transport")))
+    "fixture-invalid-id" "fixture-token"
+  assert "Notion invalid source is distinguished before external transport"
+    (observedCode invalidConfig == "notion_config_invalid_source")
+  positivePlan <- readMock mockedNotion
+  assert "Notion fixture emits one equal no-op intent and excludes the manually owned row"
+    (either (const False) (\snapshot -> plan wanted snapshot == Right (canonicalPlan "noop" [])) positivePlan)
 
   (bSourceOnly, _) <- collectCuratedData pol (epTransport [remappedItem]) Nothing (Just "fake-ep-token") Nothing Nothing
   assert "EP explicit source alone enrolls only that project and binds its Featured labels"
