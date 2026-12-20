@@ -18,6 +18,13 @@ flag verify-proofs
   default:     True
   manual:      True
 
+-- The frozen crypton version determines which public byte-array API is in
+-- its digest instance. Let Cabal select a coherent pair; never expose both.
+flag crypton-ram
+  description: Use crypton 2.x with its ram byte-array provider
+  default:     True
+  manual:      False
+
 common warnings
   ghc-options:
     -Wall
@@ -81,16 +88,13 @@ library
     , bytestring
     , case-insensitive
     , containers
-    , crypton >=1
     , directory
     , filepath
     , http-client
     , http-client-tls
     , http-types
-    , memory
     , network-uri
     , ox0-curation:proof-core
-    , ram >=0.20.1 && <0.23
     , scientific
     , tagsoup
     , text
@@ -99,6 +103,16 @@ library
     , vector
     , xml-conduit
     , xml-types
+
+  if flag(crypton-ram)
+    cpp-options: -DOX0_CRYPTON_RAM
+    build-depends:
+      , crypton >=2 && <3
+      , ram >=0.20.1 && <0.23
+  else
+    build-depends:
+      , crypton >=1 && <2
+      , memory >=0.14.18 && <0.19
 
 executable ox0-curation
   import:          warnings

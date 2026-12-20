@@ -78,6 +78,40 @@ jobs:
 
           if [[ "$CACHE_HIT" != true ]]; then cabal update; fi
 
+      - name: Verify automatic byte-array provider selection
+        working-directory: curation
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/provider-plan"
+          cabal build all --dry-run --builddir="$build" --flags="+verify-proofs"
+          python3 - "$build/cache/plan.json" "$SNAPSHOT" <<'PY_PLAN'
+          import json
+          import sys
+          from pathlib import Path
+
+          plan_path, snapshot = sys.argv[1:]
+          entries = json.loads(Path(plan_path).read_text())["install-plan"]
+          by_id = {entry["id"]: entry for entry in entries}
+          runtime, = (
+              entry for entry in entries
+              if entry.get("pkg-name") == "ox0-curation"
+              and entry.get("component-name") == "lib"
+          )
+          bound = {
+              by_id[key]["pkg-name"]: by_id[key]["pkg-version"]
+              for key in runtime["depends"]
+              if by_id[key]["pkg-name"] in {"crypton", "memory", "ram"}
+          }
+          expected = {
+              "lts-24.73": (False, {"crypton": "1.0.6", "memory": "0.18.0"}),
+              "lts-25.0": (True, {"crypton": "2.3.4", "ram": "0.22.1"}),
+          }[snapshot]
+          actual = runtime["flags"]["crypton-ram"], bound
+          if actual != expected:
+              raise SystemExit(f"unexpected provider plan: {actual!r}; expected {expected!r}")
+          print(f"PASS: {snapshot} selected crypton and exactly one matching provider: {bound}")
+          PY_PLAN
+
       - name: Verify proof baseline, rejection control and runtime contracts
         working-directory: curation
         run: |

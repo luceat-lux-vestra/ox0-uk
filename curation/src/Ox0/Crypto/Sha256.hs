@@ -9,7 +9,7 @@ module Ox0.Crypto.Sha256
 import Crypto.Hash (Digest, SHA256 (..), hashWith)
 -- Both packages expose the same modules but their typeclasses are distinct.
 -- Match the provider used by the selected crypton version.
-#if MIN_VERSION_crypton(2,0,0)
+#ifdef OX0_CRYPTON_RAM
 import "ram" Data.ByteArray (convert)
 import "ram" Data.ByteArray.Encoding (Base (Base16), convertToBase)
 #else
