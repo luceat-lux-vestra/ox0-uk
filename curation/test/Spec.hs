@@ -1305,8 +1305,13 @@ main = do
         [ "object" Aeson..= ("list" :: T.Text), "has_more" Aeson..= (more :: Bool)
         , "next_cursor" Aeson..= (cursor :: Maybe T.Text), "results" Aeson..= (rows :: [Value]) ]
       notionReply value = Right (HttpResponse 200 [] (toBytes value))
+      notionSchemaRequest req =
+        hreqMethod req == "GET"
+          && hreqUrl req == "https://api.notion.com/v1/data_sources/" <> notionSource
+          && hreqBody req == Nothing
+          && hreqHeaders req == [("Authorization", "Bearer fixture-token"), ("Notion-Version", "2026-12-01")]
       notionApi meta first next = HttpTransport $ \req ->
-        if hreqMethod req == "GET" && hreqUrl req == "https://api.notion.com/v1/data_sources/" <> notionSource
+        if notionSchemaRequest req
           then pure (notionReply meta)
           else if hreqMethod req == "POST" && ("/" <> notionSource <> "/query?filter_properties=title&filter_properties=rep&filter_properties=src&filter_properties=lang") `T.isSuffixOf` hreqUrl req
                && lookup "Notion-Version" (hreqHeaders req) == Just "2026-12-01"
@@ -1333,8 +1338,12 @@ main = do
 
   let observedCode = either notionReadCode (const "success")
       fixedResponse status = HttpTransport (const (pure (Right (HttpResponse status [] "fixture-private-body"))))
+      unauthorizedSchemaRequest = HttpTransport $ \req ->
+        if notionSchemaRequest req
+          then pure (Right (HttpResponse 401 [] "fixture-private-body"))
+          else unexpectedCatalogRequest "Notion schema 401 must not query or change the source"
   codes <- traverse (fmap observedCode . readMock)
-    [ fixedResponse 401, fixedResponse 403, fixedResponse 200
+    [ unauthorizedSchemaRequest, fixedResponse 403, fixedResponse 200
     , HttpTransport (const (pure (Left "fixture-private-transport")))
     , HttpTransport (\req -> if hreqMethod req == "GET"
         then pure (notionReply (sourceMeta notionSource "url"))

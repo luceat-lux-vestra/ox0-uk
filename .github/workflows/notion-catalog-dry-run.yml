@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   dry-run:
-    # One successor to the original approved revision, first attempt only. The
+    # One successor to the previous approved revision, first attempt only. The
     # protected environment must require owner approval and allow only this branch.
     if: >-
       github.repository == 'luceat-lux-vestra/ox0-uk' &&
@@ -23,7 +23,7 @@ jobs:
       github.event_name == 'push' &&
       github.ref == 'refs/heads/experiment/ox0-notion-read' &&
       github.event.created == false &&
-      github.event.before == '34f35b98f84426fa6a961a158bd70e2f382d5ff8' &&
+      github.event.before == 'b034b378a096e22f34748a1a565a6a772c65f2d2' &&
       github.event.deleted == false &&
       github.event.forced == false &&
       github.run_attempt == '1'
@@ -61,6 +61,9 @@ jobs:
           sudo apt-get install --no-install-recommends -y z3
           cabal build exe:ox0-curation --ghc-options=-Werror -j2
           cabal list-bin exe:ox0-curation > "$RUNNER_TEMP/ox0-notion-executable"
+      - name: Verify the read-only Notion request contract before any secret-backed step
+        working-directory: curation
+        run: cabal test ox0-curation-test --ghc-options=-Werror -j2
       - name: Scope complete public catalog
         working-directory: curation
         env:
