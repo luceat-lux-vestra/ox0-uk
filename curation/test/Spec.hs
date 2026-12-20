@@ -88,6 +88,7 @@ import Ox0.Proof.Focus
 import Ox0.Proof.Impact
   ( ImpactItem (..)
   , ImpactKind (..)
+  , ImpactPolicy (..)
   , ImpactSelection (..)
   , StateReason (..)
   , isDescImpact
@@ -239,6 +240,23 @@ main = do
     (map icRepoKey (isReports impSel) == [30])
   assert "selectImpact preserves strict descending order (isDescImpact)"
     (isDescImpact (isOutcomes impSel) && isDescImpact (isReports impSel))
+
+  let sharedPathPolicy = ImpactPolicy 1 3 8 True
+      sharedPathItems =
+        [ ImpactItem KindOutcome ReasonNotPlanned 10 100 2 1
+        , ImpactItem KindReport ReasonCompleted 20 100 13 2 -- outcome URL occupied
+        , ImpactItem KindReport ReasonNotPlanned 30 101 12 3
+        , ImpactItem KindReport ReasonCompleted 40 102 7 4
+        , ImpactItem KindReport ReasonCompleted 50 103 8 5
+        ]
+      strictSelection = selectImpact sharedPathPolicy sharedPathItems
+      relaxedSelection =
+        selectImpact (sharedPathPolicy { ipExcludeNotPlanned = False }) sharedPathItems
+  assert "selectImpact applies eligibility only to reports in its shared selection path"
+    (map icRepoKey (isOutcomes strictSelection) == [10]
+      && map icRepoKey (isOutcomes relaxedSelection) == [10]
+      && map icRepoKey (isReports strictSelection) == [50]
+      && map icRepoKey (isReports relaxedSelection) == [30, 50])
 
   -- 6. Proof.Retention fail-closed tests
   let healthy = RetentionInput False True True 3600 (48 * 3600) True True True
