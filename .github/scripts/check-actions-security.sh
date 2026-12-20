@@ -217,7 +217,19 @@ chmod +x "$MOCK_BIN/gh"
 EXPECTED_SHA=0123456789abcdef0123456789abcdef01234567
 (
   export PATH="$MOCK_BIN:$PATH" GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=fixture/ox0-uk GITHUB_SHA="$EXPECTED_SHA"
-  export MOCK_GH_SHA="$EXPECTED_SHA"
+  export MOCK_GH_SHA="$EXPECTED_SHA" GITHUB_RUN_ATTEMPT=2 EXPECTED_REV="$EXPECTED_SHA:2"
+  export PAGES_ARTIFACT=ox0-pages-2 STAGED_ARTIFACT=ox0-staged-2 PROPOSED_ARTIFACT=ox0-proposed-state-2
+  bash "$SCRIPT_DIR/require-current-main.sh" --verify-artifacts
+  if EXPECTED_REV="$EXPECTED_SHA:1" bash "$SCRIPT_DIR/require-current-main.sh" > "$TMP_DIR/partial-binary.log" 2>&1; then
+    echo "FAIL: a previous attempt's binary passed the Pages guard" >&2
+    exit 1
+  fi
+  grep -Fq 'Pages binary does not belong to this workflow attempt' "$TMP_DIR/partial-binary.log"
+  if STAGED_ARTIFACT=ox0-staged-1 bash "$SCRIPT_DIR/require-current-main.sh" --verify-artifacts > "$TMP_DIR/partial-stage.log" 2>&1; then
+    echo "FAIL: a previous attempt's staged artifact passed the Pages guard" >&2
+    exit 1
+  fi
+  grep -Fq 'Pages stage does not belong to this workflow attempt' "$TMP_DIR/partial-stage.log"
   bash "$SCRIPT_DIR/require-current-main.sh"
   if MOCK_GH_SHA=abcdef0123456789abcdef0123456789abcdef01 bash "$SCRIPT_DIR/require-current-main.sh" > "$TMP_DIR/stale-main.log" 2>&1; then
     echo "FAIL: a stale main workflow passed the Pages revision check" >&2

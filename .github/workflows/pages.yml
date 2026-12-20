@@ -171,6 +171,7 @@ jobs:
       - name: Require current main before staging
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_REV: ${{ needs.prove-and-test.outputs.producer_revision }}
         run: bash .github/scripts/require-current-main.sh
 
       - name: Download verified binary (producer attempt identity)
@@ -256,6 +257,7 @@ jobs:
         if: steps.curate.outputs.state_committed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_REV: ${{ needs.prove-and-test.outputs.producer_revision }}
         run: bash .github/scripts/require-current-main.sh
 
       - name: Save committed Focus state on exact-match no-op fresh run
@@ -376,7 +378,11 @@ jobs:
       - name: Require current main immediately before publishing
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/require-current-main.sh
+          EXPECTED_REV: ${{ needs.prove-and-test.outputs.producer_revision }}
+          PAGES_ARTIFACT: ${{ needs.curate-and-stage.outputs.pages_artifact }}
+          STAGED_ARTIFACT: ${{ needs.curate-and-stage.outputs.staged_artifact }}
+          PROPOSED_ARTIFACT: ${{ needs.curate-and-stage.outputs.proposed_state_artifact }}
+        run: bash .github/scripts/require-current-main.sh --verify-artifacts
 
       - name: Deploy to GitHub Pages
         id: deployment
@@ -403,9 +409,13 @@ jobs:
         if: needs.curate-and-stage.outputs.has_proposed_state == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_REV: ${{ needs.prove-and-test.outputs.producer_revision }}
+          PAGES_ARTIFACT: ${{ needs.curate-and-stage.outputs.pages_artifact }}
+          STAGED_ARTIFACT: ${{ needs.curate-and-stage.outputs.staged_artifact }}
+          PROPOSED_ARTIFACT: ${{ needs.curate-and-stage.outputs.proposed_state_artifact }}
         run: |
           set -euo pipefail
-          bash .github/scripts/require-current-main.sh
+          bash .github/scripts/require-current-main.sh --verify-artifacts
           install -d "$RUNNER_TEMP/ox0-state"
           install -m 600 "$RUNNER_TEMP/verify/read-back-state/focus-state.json" "$RUNNER_TEMP/ox0-state/focus-state.json"
 

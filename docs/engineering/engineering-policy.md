@@ -92,7 +92,10 @@ Verification covers six independent dimensions:
 - **Current revision only:** Don't rerun a Pages attempt for an older revision.
   For a temporary deployment failure on an older run, start a new workflow
   from current main. Pages checks the live branch tip just before publication
-  and again before saving verified Focus state. If main moves after the site
+  and again before saving verified Focus state. Only artifacts produced in the
+  current run attempt may publish or advance state; partial job reruns that
+  reuse old producer outputs fail, even at the same commit SHA. A complete
+  rerun at current main creates new artifacts, or dispatch a fresh workflow. If main moves after the site
   has already changed, the older run cannot persist its new state past the
   check; the next current-main run must reconcile what is live. This is not
   an atomic compare-and-swap with Pages.
