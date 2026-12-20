@@ -120,7 +120,8 @@ Transitive dependencies can use bundled native code.
   before publishing. After publication, `verify-live` checks all four files
   and rereads the index to detect a revision change during those reads before
   promoting state. This is not an atomic CDN snapshot. Exact fresh no-op runs
-  instead confirm the staged bytes again before committing state in place.
+  reread the live four-file bundle and require it to still match the candidate
+  before committing state in place.
   Failed uploads, deployments, or live read-backs leave committed state intact.
   A run checks that its revision still equals current main before publishing
   and before persisting state (including the no-op path); these are fresh ref
