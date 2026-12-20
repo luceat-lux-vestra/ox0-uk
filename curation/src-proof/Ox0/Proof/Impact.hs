@@ -91,12 +91,12 @@ data ImpactSelection = ImpactSelection
       , isReports  :: [ImpactItem]
       } @-}
 
-{-@ measure impactRepos @-}
+{-@ reflect impactRepos @-}
 impactRepos :: [ImpactItem] -> Set.Set Integer
 impactRepos []     = Set.empty
 impactRepos (x:xs) = Set.singleton (icRepoKey x) `Set.union` impactRepos xs
 
-{-@ measure impactUrls @-}
+{-@ reflect impactUrls @-}
 impactUrls :: [ImpactItem] -> Set.Set Integer
 impactUrls []     = Set.empty
 impactUrls (x:xs) = Set.singleton (icUrlKey x) `Set.union` impactUrls xs

@@ -22,7 +22,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Ox0.Codec.StrictJson (decodeStrictJson, requireExactInteger, requireStrictlyAscending)
 import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries, parseFeedEntriesFrom, parseSitemapUrls)
-import Ox0.Crypto.Sha256 (sha256Hex)
+import Ox0.Crypto.Sha256 (sha256, sha256Hex)
 import qualified Data.Map.Strict as Map
 import Ox0.Evidence.Collectors
   ( EpRepoMeta (..)
@@ -127,7 +127,7 @@ main :: IO ()
 main = do
   putStrLn "Running ox0-curation PwTP & contract test suite..."
 
-  -- 1. Pure-Haskell FIPS 180-4 SHA-256 NIST vectors
+  -- 1. FIPS 180-4 SHA-256 NIST vectors through the library adapter
   assert "sha256Hex matches NIST empty-string vector"
     (sha256Hex "" == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
   assert "sha256Hex matches NIST 'abc' vector"
@@ -135,6 +135,14 @@ main = do
   assert "sha256Hex matches NIST 2-block vector"
     (sha256Hex "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
       == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+
+  assert "sha256 emits the 32 raw NIST abc digest bytes"
+    (sha256 "abc" == BS.pack
+      [ 0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea
+      , 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23
+      , 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c
+      , 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad
+      ])
 
   -- 2. Proof.Selection tests (including strict antisymmetry)
   let items =

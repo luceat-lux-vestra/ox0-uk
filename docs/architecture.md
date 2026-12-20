@@ -57,8 +57,10 @@ resolved Stackage LTS toolchain. Depends strictly on `base` and `containers`:
 No direct project FFI bindings or native regex/XML parser dependencies.
 Transitive dependencies can use bundled native code.
 
-- `Ox0.Crypto.Sha256`: FIPS 180-4 SHA-256 backed by the established `crypton` and
-  `memory` packages; crypton builds bundled native code.
+- `Ox0.Crypto.Sha256`: FIPS 180-4 SHA-256 backed by the established `crypton` package, which builds
+  bundled native code. The adapter uses the public byte-array provider matching
+  the resolved crypton major (`memory` for 1.x, `ram` for 2.x) and preserves raw
+  digest bytes and lowercase Base16 output.
 - `Ox0.Codec.StrictJson`: Closed-key strict JSON parser (`config/curation.json`)
   with duplicate-key, nesting-depth, and raw-exponent overflow rejection plus
   exact arbitrary-precision integer bounds.

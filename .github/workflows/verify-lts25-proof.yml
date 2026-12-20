@@ -9,9 +9,23 @@ permissions:
 
 jobs:
   isolate-proof-elaboration:
-    name: Reproduce and evaluate LTS 25 proof elaboration
+    name: Verify proofs and contracts (${{ matrix.snapshot }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - snapshot: lts-24.73
+            ghc: '9.10.3'
+            liquidhaskell: '0.9.10.1.2'
+          - snapshot: lts-25.0
+            ghc: '9.12.5'
+            liquidhaskell: '0.9.12.2.1'
+    env:
+      SNAPSHOT: ${{ matrix.snapshot }}
+      GHC_VERSION: ${{ matrix.ghc }}
+      LIQUID_VERSION: ${{ matrix.liquidhaskell }}
     steps:
       - name: Check out diagnostic branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -21,7 +35,7 @@ jobs:
       - name: Set up the investigation toolchain
         uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
         with:
-          ghc-version: '9.12.5'
+          ghc-version: '${{ matrix.ghc }}'
           cabal-version: '3.16.1.0'
           cabal-update: false
 
@@ -32,8 +46,8 @@ jobs:
           path: |
             ~/.cabal/store
             ~/.cabal/packages
-          key: cabal-store-v4-${{ runner.os }}-ghc-9.12.5-lts-25.0-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}
-          restore-keys: cabal-store-v4-${{ runner.os }}-ghc-9.12.5-lts-25.0-
+          key: cabal-store-v4-${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ matrix.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}
+          restore-keys: cabal-store-v4-${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ matrix.snapshot }}-
 
       - name: Resolve exact snapshot and solver
         working-directory: curation
@@ -41,14 +55,16 @@ jobs:
           CACHE_HIT: ${{ steps.cabal-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          cfg="$RUNNER_TEMP/lts-25.0.config"
-          curl -fsSL --max-time 60 --retry 2 https://www.stackage.org/lts-25.0/cabal.config -o "$cfg"
-          grep -Eq '^-- Stackage snapshot from: https?://www\.stackage\.org/snapshot/lts-25\.0$' "$cfg"
-          grep -Fxq 'with-compiler: ghc-9.12.5' "$cfg"
-          grep -Eq '(^|[[:space:],])liquidhaskell[[:space:]]*==0\.9\.12\.2\.1([,[:space:]]|$)' "$cfg"
+          cfg="$RUNNER_TEMP/stackage.config"
+          curl -fsSL --max-time 60 --retry 2 "https://www.stackage.org/$SNAPSHOT/cabal.config" -o "$cfg"
+          snapshot="$(sed -nE 's|^-- Stackage snapshot from: https?://www\.stackage\.org/snapshot/([a-zA-Z0-9._-]+).*|\1|p' "$cfg" | head -n 1)"
+          test "$snapshot" = "$SNAPSHOT"
+          grep -Fxq "with-compiler: ghc-$GHC_VERSION" "$cfg"
+          liquid="$(sed -nE 's/^[[:space:]]*,?[[:space:]]*liquidhaskell[[:space:]]*==([0-9.]+).*$/\1/p' "$cfg")"
+          test "$liquid" = "$LIQUID_VERSION"
           sed '/^with-compiler:/d' "$cfg" > cabal.project.freeze
 
-          case "$(ghc --numeric-version)" in 9.12.5) ;; *) exit 1 ;; esac
+          test "$(ghc --numeric-version)" = "$GHC_VERSION"
           cabal --version
           sha256sum "$cfg"
           solver="$RUNNER_TEMP/z3.zip"
@@ -62,46 +78,6 @@ jobs:
 
           if [[ "$CACHE_HIT" != true ]]; then cabal update; fi
 
-      - name: Record pristine proof baseline before attempting any variant
-        id: baseline
-        working-directory: curation
-        run: |
-          set -euo pipefail
-          baseline="$RUNNER_TEMP/lts25-baseline.log"
-          if cabal build lib:proof-core --builddir="$RUNNER_TEMP/lts25-baseline" \
-            --flags="+verify-proofs" --ghc-options="-Werror" -j5 > "$baseline" 2>&1; then
-            cat "$baseline"
-            test "$(grep -c 'LIQUID: SAFE' "$baseline")" -eq 5
-            echo 'result=pass' >> "$GITHUB_OUTPUT"
-          else
-            tail -100 "$baseline"
-            grep -Fq 'Cannot unify Ox0.Proof.Impact.ImpactItem with GHC.Types.KindRep' "$baseline"
-            grep -Fq 'Cannot unify Ox0.Proof.Selection.SelectItem with GHC.Types.KindRep' "$baseline"
-            echo 'result=kindrep-reproduced' >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Try definition reflection without changing theorems or Haskell functions
-        if: steps.baseline.outputs.result == 'kindrep-reproduced'
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-
-          for module, definitions in (
-              ("Selection", ("itemSet", "sourceKeys", "urlKeys")),
-              ("Impact", ("impactRepos", "impactUrls")),
-          ):
-              path = Path(f"curation/src-proof/Ox0/Proof/{module}.hs")
-              source = path.read_text()
-              for name in definitions:
-                  old = "{-@ measure " + name + " @-}"
-                  assert source.count(old) == 1, old
-                  source = source.replace(old, "{-@ reflect " + name + " @-}", 1)
-              path.write_text(source)
-          PY
-          git diff --check
-          git diff -- curation/src-proof
-
       - name: Verify proof baseline, rejection control and runtime contracts
         working-directory: curation
         run: |
@@ -109,5 +85,68 @@ jobs:
           bash test/negative-proof.sh | tee "$RUNNER_TEMP/lts25-proofs.log"
           test "$(grep -c 'LIQUID: SAFE' "$RUNNER_TEMP/lts25-proofs.log")" -eq 5
           grep -Fq 'PASS: LiquidHaskell explicitly rejected the broken Retention invariant.' "$RUNNER_TEMP/lts25-proofs.log"
-          cabal test all --builddir="$RUNNER_TEMP/lts25-runtime" \
-            --flags="+verify-proofs" --ghc-options="-Werror" --test-show-details=direct -j5
+          native="$RUNNER_TEMP/lts-native"
+          cabal build all --builddir="$native" \
+            --flags="+verify-proofs" --ghc-options="-fwrite-ide-info -Werror" -j5
+          cabal test all --builddir="$native" \
+            --flags="+verify-proofs" --ghc-options="-fwrite-ide-info -Werror" --test-show-details=direct -j5
+          exe="$(cabal list-bin --builddir="$native" exe:ox0-curation)"
+          "$exe" check-policy ../config/curation.json
+          "$exe" validate-site ../config/curation.json ../site
+
+      - name: Require Selection and Impact bounds to reject independent source mutations
+        working-directory: curation
+        run: |
+          set -euo pipefail
+          for module in Selection Impact; do
+            trial="$(mktemp -d "$RUNNER_TEMP/lts-proof-mutation.XXXXXXXX")"
+            cp -R ox0-curation.cabal cabal.project cabal.project.freeze src-proof src app test "$trial/"
+            python3 - "$trial" "$module" <<'PY_MUTATION'
+          from pathlib import Path
+          import sys
+
+          root, module = sys.argv[1:]
+          path = Path(root) / "src-proof" / "Ox0" / "Proof" / (module + ".hs")
+          old, new = {
+              "Selection": ("pickDistinctVerified n Set.empty Set.empty (sortDesc xs)",
+                            "pickDistinctVerified (n + 1) Set.empty Set.empty (sortDesc xs)"),
+              "Impact": ("(ipReportSlots pol)", "(ipReportSlots pol + 1)"),
+          }[module]
+          source = path.read_text()
+          assert source.count(old) == 1, old
+          path.write_text(source.replace(old, new, 1))
+          PY_MUTATION
+            if (cd "$trial" && cabal build lib:proof-core --flags="+verify-proofs" --ghc-options="-Werror" -j5) > "$trial/check.log" 2>&1; then
+              echo "FAIL: LiquidHaskell accepted the deliberately wrong $module bound"
+              exit 1
+            fi
+            if ! grep -Eq "/$module\.hs:[0-9]+" "$trial/check.log" \
+              || ! grep -Eiq 'LIQUID: UNSAFE|Liquid Type Mismatch' "$trial/check.log"; then
+              cat "$trial/check.log"
+              echo "FAIL: $module mutation did not produce a targeted LiquidHaskell rejection"
+              exit 1
+            fi
+            grep -E "/$module\.hs:[0-9]+|LIQUID: UNSAFE|Liquid Type Mismatch" "$trial/check.log"
+            echo "PASS: LiquidHaskell explicitly rejected the broken $module bound"
+            rm -rf "$trial"
+          done
+
+      - name: Run the native static analysis gates
+        working-directory: curation
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/lts-static-tools"
+          native="$RUNNER_TEMP/lts-native"
+          mkdir -p "$tools"
+          cabal install --install-method=copy --installdir="$tools" hlint weeder stan -j5
+          "$tools/hlint" --version
+          "$tools/weeder" --version
+          "$tools/stan" --version
+          "$tools/hlint" src-proof src app test
+          "$tools/weeder" --hie-directory "$native"
+          "$tools/stan" --hiedir "$native" --cabal-file-path ox0-curation.cabal -s > "$RUNNER_TEMP/stan.log"
+          cat "$RUNNER_TEMP/stan.log"
+          if grep -Eq 'OBS-STAN-' "$RUNNER_TEMP/stan.log" || ! grep -Fq 'All clean!' "$RUNNER_TEMP/stan.log"; then
+            echo "ERROR: Stan reported observations." >&2
+            exit 1
+          fi
