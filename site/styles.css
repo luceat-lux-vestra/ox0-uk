@@ -612,12 +612,26 @@ p {
     width: calc(100% - 32px);
   }
 
+  html {
+    scroll-padding-top: 1rem;
+  }
+
+  .site-header {
+    position: static;
+  }
+
   .header-inner {
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding-block: 10px;
   }
 
   .top-nav {
-    display: none;
+    flex: 1 0 100%;
+    order: 1;
+    flex-wrap: wrap;
+    column-gap: 16px;
+    row-gap: 2px;
   }
 
   .hero {

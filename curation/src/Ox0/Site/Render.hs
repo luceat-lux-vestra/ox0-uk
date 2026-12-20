@@ -115,7 +115,7 @@ renderSafeShellOverview pol =
        , "            <dd class=\"metric-note\">Public sync pending</dd>"
        , "          </div>"
        , "          <div class=\"metric-cell\">"
-       , "            <dt>Package &amp; Plugin Installs</dt>"
+       , "            <dt>Package &amp; Plugin Downloads</dt>"
        , "            <dd class=\"num\">—</dd>"
        , "            <dd class=\"metric-note\">Public sync pending</dd>"
        , "          </div>"
@@ -197,7 +197,7 @@ renderOverviewMetrics om =
     , "            <dd class=\"metric-note\">" <> escapeHtml (omProjectsNote om) <> "</dd>"
     , "          </div>"
     , "          <div class=\"metric-cell\">"
-    , "            <dt>Package &amp; Plugin Installs</dt>"
+    , "            <dt>Package &amp; Plugin Downloads</dt>"
     , "            <dd class=\"num\">" <> escapeHtml (formatCountPlus (omTotalInstalls om)) <> "</dd>"
     , "            <dd class=\"metric-note\">" <> escapeHtml (omInstallsNote om) <> "</dd>"
     , "          </div>"
@@ -267,9 +267,8 @@ renderFeaturedCards _ cards = T.intercalate "\n" (map renderOne cards)
             if featDownloads c > 0
               then
                 let label = case featPackageSource c of
-                      Just src | "crates" `T.isInfixOf` T.toLower src -> escapeHtml src <> " downloads"
-                      Just src | not (T.null src)                     -> escapeHtml src <> " installs"
-                      _                                               -> "package installs"
+                      Just src | not (T.null src) -> escapeHtml src <> " downloads"
+                      _                           -> "package downloads"
                 in "<span class=\"num\">" <> escapeHtml (formatCountPlus (featDownloads c)) <> "</span> " <> label
               else "<span class=\"num\">" <> escapeHtml (formatWithCommas (featStars c)) <> "</span> GitHub stars"
           metaLine =
