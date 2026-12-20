@@ -3,7 +3,7 @@
 module Main (main) where
 
 import Control.Exception (IOException, finally, try)
-import Control.Monad (unless, when)
+import Control.Monad (forM_, unless, when)
 import Data.Aeson (Value (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
@@ -13,7 +13,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (isJust, isNothing, maybeToList)
 import Data.Scientific (scientific)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -497,7 +497,7 @@ main = do
     (formatDomainHosts ["ek.example.org", "r2a.example.org", "blog.example.org"] == "ek · r2a · blog.example.org"
       && formatDomainHosts ["a.one.org", "b.two.net"] == "a.one.org · b.two.net")
   let epJson =
-        "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"nodes\":[{\"content\":{\"repository\":{\"name\":\"oxide-batch\",\"nameWithOwner\":\"luceat-lux-vestra/oxide-batch\",\"isPrivate\":false}},\"fieldValues\":{\"nodes\":[{\"text\":\"OxideBatch\",\"field\":{\"name\":\"Display Name\"}},{\"name\":\"Systems\",\"field\":{\"name\":\"Category\"}}]}}]}}}}}"
+        "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"nodes\":[{\"content\":{\"repository\":{\"name\":\"oxide-batch\",\"nameWithOwner\":\"luceat-lux-vestra/oxide-batch\",\"isPrivate\":false}},\"fieldValues\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[{\"text\":\"OxideBatch\",\"field\":{\"name\":\"Display Name\"}},{\"name\":\"Systems\",\"field\":{\"name\":\"Category\"}}]}}]}}}}}"
   case Aeson.eitherDecodeStrict' (TE.encodeUtf8 epJson) :: Either String Value of
     Right epVal ->
       assert "extractEpPublicRepoMeta reads Display Name and SingleSelect Category"
@@ -853,7 +853,7 @@ main = do
     (case validatePublicSite pol svgSetArt of Left _ -> True; Right _ -> False)
 
   let privEpJson =
-        "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"nodes\":[{\"content\":{\"repository\":{\"name\":\"secret-repo\",\"nameWithOwner\":\"luceat-lux-vestra/secret-repo\",\"isPrivate\":true}},\"fieldValues\":{\"nodes\":[{\"text\":\"luceat-lux-vestra/oxide-batch\",\"field\":{\"name\":\"Source Repository\"}},{\"text\":\"LeakedName\",\"field\":{\"name\":\"Display Name\"}}]}}]}}}}}"
+        "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"nodes\":[{\"content\":{\"repository\":{\"name\":\"secret-repo\",\"nameWithOwner\":\"luceat-lux-vestra/secret-repo\",\"isPrivate\":true}},\"fieldValues\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[{\"text\":\"luceat-lux-vestra/oxide-batch\",\"field\":{\"name\":\"Source Repository\"}},{\"text\":\"LeakedName\",\"field\":{\"name\":\"Display Name\"}}]}}]}}}}}"
   case Aeson.eitherDecodeStrict' (TE.encodeUtf8 privEpJson) :: Either String Value of
     Right privVal ->
       assert "extractEpPublicRepoMeta ignores custom fields on private-repository EP items"
@@ -964,7 +964,7 @@ main = do
         [ "field" Aeson..= Aeson.object ["name" Aeson..= (fieldName :: T.Text)]
         , "text" Aeson..= (value :: T.Text)
         ]
-      epItem fields = Aeson.object
+      epItemWithPage mMore fields = Aeson.object
         [ "content" Aeson..= Aeson.object
             [ "repository" Aeson..= Aeson.object
                 [ "name" Aeson..= ("alpha-tool" :: T.Text)
@@ -972,8 +972,11 @@ main = do
                 , "isPrivate" Aeson..= False
                 ]
             ]
-        , "fieldValues" Aeson..= Aeson.object ["nodes" Aeson..= (fields :: [Value])]
+        , "fieldValues" Aeson..= Aeson.object
+            (["nodes" Aeson..= (fields :: [Value])]
+              <> ["pageInfo" Aeson..= Aeson.object ["hasNextPage" Aeson..= more] | more <- maybeToList (mMore :: Maybe Bool)])
         ]
+      epItem = epItemWithPage (Just False)
       remappedItem = epItem
         [ epTextField "Source Repository" "luceat-lux-vestra/alpha-alias"
         , epTextField "Display Name" "Alias project"
@@ -993,7 +996,9 @@ main = do
             ]
       epTransport epItems = HttpTransport $ \req ->
         if "/graphql" `T.isInfixOf` hreqUrl req
-          then pure (Right (HttpResponse 200 [] (epResponse epItems)))
+          then pure $ if maybe False (BS.isInfixOf "fieldValues(first:50){pageInfo{hasNextPage}") (hreqBody req)
+            then Right (HttpResponse 200 [] (epResponse epItems))
+            else Left "EP query did not request nested completeness metadata"
           else runHttpRequest mockCollectorTransport req
       featuredIdentity bundle =
         [ (featRepoUrl card, featName card, featCategory card)
@@ -1009,6 +1014,16 @@ main = do
     (omActiveProjects (csdOverview (ebSiteData bSourceAndFallback)) == 2
       && aliasCard `elem` featuredIdentity bSourceAndFallback
       && toolCard `elem` featuredIdentity bSourceAndFallback)
+
+  forM_ [Just True, Nothing] $ \innerPageInfo -> do
+    let incompleteItem = epItemWithPage innerPageInfo [epTextField "Display Name" "Unconfirmed project"]
+    (bPartialEp, _) <- collectCuratedData pol (epTransport [remappedItem, incompleteItem])
+      Nothing (Just "fake-ep-token") Nothing Nothing
+    assert "incomplete EP field values cannot create a fallback enrollment or a complete receipt"
+      (omActiveProjects (csdOverview (ebSiteData bPartialEp)) == 1
+        && featuredIdentity bPartialEp == [aliasCard]
+        && ebCollectionStatus bPartialEp == CollectionIncomplete
+        && any ((== "EP item field values were incomplete") . cwReason) (ebWarnings bPartialEp))
 
   -- 30. Regression: Confirmed visibility loss without warnings routes to safe_shell instead of fresh
   let liveHtmlWithVanished = TE.encodeUtf8 ("<a href=\"" <> httpsP <> ghHost <> "luceat-lux-vestra/vanished-repo\">Vanished</a>")
@@ -1221,7 +1236,7 @@ main = do
     (not (capUnresolved cappedWithRelease) && capUnresolved cappedWithoutRelease
       && any (T.isInfixOf "500+ commits") (focusEvidence cappedWithRelease))
 
-  let badCursorEpResp = TE.encodeUtf8 "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"pageInfo\":{\"hasNextPage\":true,\"endCursor\":null},\"nodes\":[{\"content\":{\"repository\":{\"name\":\"alpha-tool\",\"nameWithOwner\":\"luceat-lux-vestra/alpha-tool\",\"isPrivate\":false}},\"fieldValues\":{\"nodes\":[]}}]}}}}}"
+  let badCursorEpResp = TE.encodeUtf8 "{\"data\":{\"user\":{\"projectV2\":{\"items\":{\"pageInfo\":{\"hasNextPage\":true,\"endCursor\":null},\"nodes\":[{\"content\":{\"repository\":{\"name\":\"alpha-tool\",\"nameWithOwner\":\"luceat-lux-vestra/alpha-tool\",\"isPrivate\":false}},\"fieldValues\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]}}]}}}}}"
       badCursorTransport = HttpTransport $ \req ->
         if "/graphql" `T.isInfixOf` hreqUrl req
           then pure (Right (HttpResponse 200 [] badCursorEpResp))

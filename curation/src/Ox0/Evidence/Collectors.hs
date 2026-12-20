@@ -1026,7 +1026,7 @@ fetchEpProjectMetadata
   -> IO (EpDiscoveryScope, [CollectionWarning])
 fetchEpProjectMetadata _ _ Nothing = pure (EpUnconfigured, [])
 fetchEpProjectMetadata _ _ (Just tok) | BS.null tok = pure (EpUnconfigured, [])
-fetchEpProjectMetadata pol ctx (Just tok) = go (1 :: Int) Nothing Map.empty
+fetchEpProjectMetadata pol ctx (Just tok) = go (1 :: Int) Nothing Map.empty False
   where
     owner    = polOwner pol
     pnum     = dcPortfolioProjectNumber (polDiscovery pol)
@@ -1034,11 +1034,14 @@ fetchEpProjectMetadata pol ctx (Just tok) = go (1 :: Int) Nothing Map.empty
     gqlUrl   = httpsScheme <> "api.github.com/graphql"
     queryTxt :: Text
     queryTxt =
-      "query($owner:String!,$num:Int!,$cursor:String){user(login:$owner){projectV2(number:$num){items(first:50,after:$cursor){pageInfo{hasNextPage endCursor}nodes{content{... on Issue{repository{name nameWithOwner isPrivate}}... on PullRequest{repository{name nameWithOwner isPrivate}}}fieldValues(first:50){nodes{... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2FieldCommon{name}}}... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}}}}}}"
+      "query($owner:String!,$num:Int!,$cursor:String){user(login:$owner){projectV2(number:$num){items(first:50,after:$cursor){pageInfo{hasNextPage endCursor}nodes{content{... on Issue{repository{name nameWithOwner isPrivate}}... on PullRequest{repository{name nameWithOwner isPrivate}}}fieldValues(first:50){pageInfo{hasNextPage} nodes{... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2FieldCommon{name}}}... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}}}}}}"
 
-    go page mCursor acc
+    finish acc incomplete warnings =
+      pure (EpScoped acc, warnings <> [CollectionWarning "github.com/graphql/ep" "EP item field values were incomplete" | incomplete])
+
+    go page mCursor acc incomplete
       | page > maxPages =
-          pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" "EP project pagination reached 5-page cap"])
+          finish acc incomplete [CollectionWarning "github.com/graphql/ep" "EP project pagination reached 5-page cap"]
       | otherwise = do
           let vars = case mCursor of
                 Just c  -> object ["owner" .= owner, "num" .= pnum, "cursor" .= c]
@@ -1048,36 +1051,37 @@ fetchEpProjectMetadata pol ctx (Just tok) = go (1 :: Int) Nothing Map.empty
           res <- budgetedRequest ctx req
           case res of
             Left err ->
-              pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" (T.pack err)])
+              finish acc incomplete [CollectionWarning "github.com/graphql/ep" (T.pack err)]
             Right resp | hresStatus resp /= 200 ->
-              pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" ("HTTP " <> T.pack (show (hresStatus resp)))])
+              finish acc incomplete [CollectionWarning "github.com/graphql/ep" ("HTTP " <> T.pack (show (hresStatus resp)))]
             Right resp ->
               case decodeStrictJson (1024 * 1024) (hresBody resp) :: Either String Value of
                 Left err ->
-                  pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" (T.pack err)])
+                  finish acc incomplete [CollectionWarning "github.com/graphql/ep" (T.pack err)]
                 Right val ->
                   if hasGraphQlErrors val
-                    then pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" "GraphQL response contained errors"])
+                    then finish acc incomplete [CollectionWarning "github.com/graphql/ep" "GraphQL response contained errors"]
                     else
                       case lookupPath ["data", "user", "projectV2", "items", "nodes"] val of
-                        Just (Array _) ->
-                          let pageMeta = extractEpPublicRepoMeta owner val
+                        Just (Array nodes) ->
+                          let incompleteNow = incomplete || V.any incompleteEpNode nodes
+                              pageMeta = extractEpPublicRepoMeta owner val
                               merged   = Map.unionWith mergeEpMeta acc pageMeta
                           in case lookupPath ["data", "user", "projectV2", "items", "pageInfo", "hasNextPage"] val of
                                Just (Bool True) ->
                                  case lookupPath ["data", "user", "projectV2", "items", "pageInfo", "endCursor"] val of
                                    Just (String c) | not (T.null c) ->
-                                     go (page + 1) (Just c) merged
+                                     go (page + 1) (Just c) merged incompleteNow
                                    _ ->
-                                     pure (EpScoped merged, [CollectionWarning "github.com/graphql/ep" "EP pagination reported hasNextPage=true without a valid endCursor"])
+                                     finish merged incompleteNow [CollectionWarning "github.com/graphql/ep" "EP pagination reported hasNextPage=true without a valid endCursor"]
                                Just (Bool False) ->
                                  if Map.null merged
-                                   then pure (EpScoped Map.empty, [CollectionWarning "github.com/graphql/ep" "no public repositories resolved from EP project"])
-                                   else pure (EpScoped merged, [])
+                                   then finish merged incompleteNow [CollectionWarning "github.com/graphql/ep" "no public repositories resolved from EP project"]
+                                   else finish merged incompleteNow []
                                _ ->
-                                 pure (EpScoped merged, [CollectionWarning "github.com/graphql/ep" "EP pagination metadata missing Boolean hasNextPage"])
+                                 finish merged incompleteNow [CollectionWarning "github.com/graphql/ep" "EP pagination metadata missing Boolean hasNextPage"]
                         _ ->
-                          pure (EpScoped acc, [CollectionWarning "github.com/graphql/ep" "GraphQL response missing projectV2 items"])
+                          finish acc incomplete [CollectionWarning "github.com/graphql/ep" "GraphQL response missing projectV2 items"]
 
 hasGraphQlErrors :: Value -> Bool
 hasGraphQlErrors (Object o) =
@@ -1095,9 +1099,23 @@ extractEpPublicRepoMeta owner rootVal =
       L.foldl' (Map.unionWith mergeEpMeta) Map.empty (map (extractNodeRepoMeta owner) (V.toList nodes))
     _ -> Map.empty
 
+-- A truncated connection might hide the explicit Source Repository. Do not
+-- infer a fallback enrollment or attach partial labels from that item.
+incompleteEpNode :: Value -> Bool
+incompleteEpNode node =
+  not (isPrivateEpNode node) &&
+    case (lookupPath ["fieldValues", "pageInfo", "hasNextPage"] node,
+          lookupPath ["fieldValues", "nodes"] node) of
+      (Just (Bool False), Just (Array _)) -> False
+      _                                 -> True
+
+isPrivateEpNode :: Value -> Bool
+isPrivateEpNode node =
+  lookupPath ["content", "repository", "isPrivate"] node == Just (Bool True)
+
 extractNodeRepoMeta :: Text -> Value -> Map.Map Text EpRepoMeta
 extractNodeRepoMeta owner node
-  | lookupPath ["content", "repository", "isPrivate"] node == Just (Bool True) = Map.empty
+  | isPrivateEpNode node || incompleteEpNode node = Map.empty
   | otherwise =
       let ownerPrefix = T.toLower owner <> "/"
           fromContent =
