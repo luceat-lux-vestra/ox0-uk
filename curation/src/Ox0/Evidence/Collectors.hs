@@ -25,7 +25,7 @@ import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAlphaNum, isDigit, toLower)
+import Data.Char (isAlphaNum, isDigit, isHexDigit, toLower)
 import Data.Containers.ListUtils (nubOrd)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (sort, sortBy)
@@ -1215,7 +1215,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
            then 0
            else (unfilled + w - 1) `div` w
 
-    fetchCommitActivity baseUrl = goPage (1 :: Int) False 0 Set.empty Nothing []
+    fetchCommitActivity baseUrl = goPage (1 :: Int) False 0 Set.empty Set.empty Nothing []
       where
         maxCommitPages = 5
         partialResult hasAny countAcc daysAcc =
@@ -1223,7 +1223,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
             then (Just countAcc, toInteger (Set.size daysAcc), True)
             else (Nothing, 0, False)
 
-        goPage page hasAny countAcc daysAcc changeAcc warnsAcc
+        goPage page hasAny countAcc daysAcc seenAcc changeAcc warnsAcc
           | page > maxCommitPages =
               pure (CommitActivityResult (Just countAcc, toInteger (Set.size daysAcc), True) changeAcc (reverse warnsAcc) True)
           | otherwise = do
@@ -1233,13 +1233,14 @@ fetchProjectEvidence pol now ctx mToken projects = do
                 Right resp | hresStatus resp == 200 ->
                   case decodeStrictJson (2 * 1024 * 1024) (hresBody resp) :: Either String [Value] of
                     Right arr ->
-                      let validTimes   = mapMaybe extractCommitTime arr
-                          malformed    = length validTimes /= length arr
-                          inWindow     = filter (\ts -> ts >= lookbackStart && ts <= now) validTimes
-                          nextChange   = foldl' max changeAcc (map recentChange arr)
-                          nextCount    = countAcc + toInteger (length inWindow)
-                          nextDays     = Set.union daysAcc (Set.fromList (map utctDay inWindow))
-                          nextHasAny   = hasAny || not (null validTimes)
+                      let dated        = mapMaybe (\v -> fmap (v,) (extractCommitTime v)) arr
+                          malformed    = length dated /= length arr
+                          inWindow     = filter (\(_, ts) -> ts >= lookbackStart && ts <= now) dated
+                          (nextSeen, unique) = foldl' recordCommit (seenAcc, []) inWindow
+                          nextChange   = foldl' max changeAcc (map (recentChange . fst) unique)
+                          nextCount    = countAcc + toInteger (length unique)
+                          nextDays     = Set.union daysAcc (Set.fromList (map (utctDay . snd) unique))
+                          nextHasAny   = hasAny || not (null dated)
                           nextWarns    =
                             if malformed
                               then CollectionWarning url "malformed commit record(s) missing valid commit date" : warnsAcc
@@ -1250,11 +1251,24 @@ fetchProjectEvidence pol now ctx mToken projects = do
                            then pure (CommitActivityResult (Just nextCount, toInteger (Set.size nextDays), not (null nextWarns)) nextChange (reverse nextWarns) False)
                            else if saturated
                              then pure (CommitActivityResult (Just nextCount, toInteger (Set.size nextDays), True) nextChange (reverse nextWarns) False)
-                             else goPage (page + 1) nextHasAny nextCount nextDays nextChange nextWarns
+                             else goPage (page + 1) nextHasAny nextCount nextDays nextSeen nextChange nextWarns
                     Left err -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) False)
                 Right resp | hresStatus resp == 409 && page == 1 -> pure (CommitActivityResult (Just 0, 0, False) changeAcc (reverse warnsAcc) False)
                 Right resp -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc)) False)
                 Left err   -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) False)
+
+    -- Moving offset pages can repeat an already observed default-branch commit.
+    -- Fixtures or degraded responses without an ID retain the date-only semantics;
+    -- distinct commits with the same timestamp must not be collapsed.
+    recordCommit (seen, unique) entry =
+      case lookupPath ["sha"] (fst entry) of
+        Just (String raw)
+          | T.length raw == 40 && T.all isHexDigit raw ->
+              let key = T.toLower raw
+              in if Set.member key seen
+                   then (seen, unique)
+                   else (Set.insert key seen, entry : unique)
+        _ -> (seen, entry : unique)
 
     recentChange val = do
       ts <- extractCommitTime val

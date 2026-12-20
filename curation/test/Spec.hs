@@ -1028,6 +1028,32 @@ main = do
       && all (T.isInfixOf "100+ commits in the last") (focusEvidence saturatedCommits)
       && not (any (T.isInfixOf "unexpected further page" . cwReason) (ebWarnings saturatedCommits)))
 
+  let recentEntry :: Int -> UTCTime -> T.Text -> Aeson.Value
+      recentEntry i ts msg = Aeson.object
+        [ "sha" Aeson..= T.justifyRight 40 '0' (T.pack (show i))
+        , "commit" Aeson..= Aeson.object
+            [ "author" Aeson..= Aeson.object ["date" Aeson..= ts]
+            , "message" Aeson..= msg
+            ]
+        ]
+      overlap = recentEntry 1 (addUTCTime (-10) now) "Safe public work"
+      firstPage = recentEntry 100 now "Change at stats.ox0.uk" :
+        map (\i -> recentEntry i (addUTCTime (-10) now) "Safe public work") [1 .. 99]
+      secondPage = [overlap, recentEntry 101 (addUTCTime (-20) now) "Earlier public work"]
+      overlapTransport = HttpTransport $ \req -> case hreqUrl req of
+        u | "/commits?" `T.isInfixOf` u && "&page=1" `T.isSuffixOf` u ->
+            pure (Right (HttpResponse 200 [] (BL.toStrict (Aeson.encode firstPage))))
+        u | "/commits?" `T.isInfixOf` u && "&page=2" `T.isSuffixOf` u ->
+            pure (Right (HttpResponse 200 [] (BL.toStrict (Aeson.encode secondPage))))
+        _ -> runHttpRequest mockCollectorTransport req
+      overlapEnv = RuntimeEnv overlapTransport (pure now) (const (pure ()))
+  (overlappingCommits, _) <- collectCuratedDataWithEnv pol overlapEnv (addUTCTime 60 now) Nothing Nothing Nothing Nothing
+  assert "Focus counts one commit once across adjacent pages, without collapsing shared timestamps"
+    (not (null (focusEvidence overlappingCommits))
+      && all (T.isInfixOf "101 commits in the last") (focusEvidence overlappingCommits))
+  assert "Focus skips a forbidden recent subject and keeps earlier safe activity"
+    (all ((== "Safe public work") . fcardRecentChange) (csdFocus (ebSiteData overlappingCommits)))
+
   let capPage = concatMap (\day -> replicate day (addUTCTime (negate (fromIntegral (day `mod` 10)) * 86400) now)) [1, 2, 97 :: Int]
       collectCapped withRelease =
         let transport = HttpTransport $ \req -> case hreqUrl req of
