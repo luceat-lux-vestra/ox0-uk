@@ -131,7 +131,8 @@ Transitive dependencies can use bundled native code.
   A degraded run does not publish a replacement. The CDN may continue serving
   the last successfully deployed files after the window expires. A definite
   visibility loss still takes priority and curates the static SafeShell.
-- **Cold Bootstrap**: When `https://ox0.uk/` has no prior healthy deployment
-  (e.g. HTTP 404 on initial launch), retention evaluates `False` and a clean
-  fresh run deploys directly (or deploys the dedicated SafeShell if upstream
-  evidence is unavailable).
+- **Cold Bootstrap**: Four definitive HTTP 404s establish that the public
+  bundle is absent. If upstream evidence is unavailable, that permits the
+  dedicated SafeShell. A lone index 404 with present or unreachable companion
+  files is not confirmed absence and does not authorize a degraded deployment.
+  A clean fresh run may deploy its validated bundle directly.

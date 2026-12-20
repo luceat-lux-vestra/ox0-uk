@@ -666,6 +666,19 @@ main = do
       assert "cold bootstrap (live 404) enters safe_shell and deploys"
         (rcMode rec == "safe_shell" && rcDeploy rec)
 
+  let mixedColdTransport css = HttpTransport $ \req ->
+        if hreqUrl req == "https://ox0.uk/styles.css"
+          then pure css
+          else runHttpRequest coldBootTransport req
+      runMixedCold css = withTempDir "ox0-test-mixed-cold" $ \tmpDir ->
+        runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css"
+          (tmpDir </> "stage") Nothing (mixedColdTransport css) Nothing Nothing
+      preservedOnMixed = either (const False) (\rec -> rcMode rec == "degraded" && not (rcDeploy rec))
+  mixedUnavailable <- runMixedCold (Right (HttpResponse 503 [] "temporarily unavailable"))
+  mixedStillPresent <- runMixedCold (Right (HttpResponse 200 [] (pasStylesCss art)))
+  assert "degraded cold bootstrap requires four definitive 404s, not an isolated index 404"
+    (preservedOnMixed mixedUnavailable && preservedOnMixed mixedStillPresent)
+
   -- 16. Stale live site (> 48h) during upstream outage without visibility failure enters ModeDegraded and does NOT deploy
   let oxBase = "https:" <> "//ox0.uk/"
       staleHttpDate = TE.encodeUtf8 (T.pack (formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT" (addUTCTime (-(60 * 3600)) now)))
@@ -690,20 +703,20 @@ main = do
         (rcMode rec == "degraded" && not (rcDeploy rec))
 
   -- 17. Live site transitions from Absent to Healthy during degraded run MUST NOT enter ModeSafeShell
-  seenFirstLive <- newIORef False
-  let appearLiveTransport = HttpTransport $ \req ->
+  seenFirstLive <- newIORef (0 :: Int)
+  let duringRevalidation bytes = do
+        seen <- readIORef seenFirstLive
+        pure (Right (if seen <= 1 then HttpResponse 404 [] "Not found" else HttpResponse 200 [] bytes))
+      appearLiveTransport = HttpTransport $ \req ->
         case hreqUrl req of
           u | u == oxBase -> do
-            seen <- readIORef seenFirstLive
-            if not seen
-              then writeIORef seenFirstLive True >> pure (Right (HttpResponse 404 [] "Not found"))
+            seen <- atomicModifyIORef' seenFirstLive (\n -> (n + 1, n))
+            if seen == 0
+              then pure (Right (HttpResponse 404 [] "Not found"))
               else pure (Right (HttpResponse 200 [("last-modified", recentHttpDate)] (pasIndexHtml art)))
-          u | u == oxBase <> "styles.css" ->
-            pure (Right (HttpResponse 200 [] (pasStylesCss art)))
-          u | u == oxBase <> "robots.txt" ->
-            pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
-          u | u == oxBase <> "sitemap.xml" ->
-            pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | u == oxBase <> "styles.css" -> duringRevalidation (pasStylesCss art)
+          u | u == oxBase <> "robots.txt" -> duringRevalidation (pasRobotsTxt art)
+          u | u == oxBase <> "sitemap.xml" -> duringRevalidation (pasSitemapXml art)
           _ ->
             pure (Left "simulated upstream outage")
   eAppear <- withTempDir "ox0-test-appear" $ \tmpDir ->

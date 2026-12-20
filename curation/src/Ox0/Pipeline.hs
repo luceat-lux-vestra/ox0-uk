@@ -566,6 +566,8 @@ fetchLiveSite pol env deadline = do
   let responses = [rIdx, rCss, rRob, rSmp]
       isTransient (Left _)  = True
       isTransient (Right r) = hresStatus r >= 500 || hresStatus r == 429
+      isAbsent (Right r) = hresStatus r == 404
+      isAbsent (Left _)  = False
       ok200 (Right r) | hresStatus r == 200 = Just r
       ok200 _                               = Nothing
       mLive = do
@@ -583,8 +585,10 @@ fetchLiveSite pol env deadline = do
         Right () -> pure (LiveHealthy art mLastMod)
         Left _   -> pure LiveUnhealthy
     Nothing
-      | any isTransient responses -> pure LiveUnreachable
-      | Right i <- rIdx, hresStatus i == 404 -> pure LiveAbsent
+      | all isAbsent responses -> pure LiveAbsent
+      -- An isolated index 404 may be stale CDN evidence for a still-present
+      -- bundle. It must not authorize the degraded cold-bootstrap fallback.
+      | any isTransient responses || isAbsent rIdx -> pure LiveUnreachable
       | otherwise -> pure LiveUnhealthy
 
 parseHttpDate :: BS.ByteString -> Maybe UTCTime
