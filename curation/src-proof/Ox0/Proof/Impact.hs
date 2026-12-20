@@ -32,7 +32,6 @@ import Prelude
   ( Bool (..)
   , Eq (..)
   , Integer
-  , Maybe (..)
   , Ord (..)
   , (&&)
   , (||)
@@ -110,16 +109,19 @@ uniqueImpact (x:xs) =
     && not (Set.member (icUrlKey x) (impactUrls xs))
     && uniqueImpact xs
 
-{-@ reflect eligibleWhenRestricted @-}
-eligibleWhenRestricted :: Maybe ImpactPolicy -> ImpactItem -> Bool
-eligibleWhenRestricted Nothing _ = True
-eligibleWhenRestricted (Just pol) item = reportEligible pol item
+-- Each selection lane carries a distinct invariant through shared sorting and picking.
+data SelectionEligibility = OutcomesOnly | EligibleReports ImpactPolicy
 
-{-@ reflect allEligibleWhenRestricted @-}
-allEligibleWhenRestricted :: Maybe ImpactPolicy -> [ImpactItem] -> Bool
-allEligibleWhenRestricted _ [] = True
-allEligibleWhenRestricted rule (x:xs) =
-  eligibleWhenRestricted rule x && allEligibleWhenRestricted rule xs
+{-@ reflect selectionEligible @-}
+selectionEligible :: SelectionEligibility -> ImpactItem -> Bool
+selectionEligible OutcomesOnly item = icKind item == KindOutcome
+selectionEligible (EligibleReports pol) item = reportEligible pol item
+
+{-@ reflect allSelectionEligible @-}
+allSelectionEligible :: SelectionEligibility -> [ImpactItem] -> Bool
+allSelectionEligible _ [] = True
+allSelectionEligible rule (x:xs) =
+  selectionEligible rule x && allSelectionEligible rule xs
 
 {-@ reflect reportEligible @-}
 reportEligible :: ImpactPolicy -> ImpactItem -> Bool
@@ -130,7 +132,7 @@ reportEligible pol item =
 
 {-@ reflect allReportEligible @-}
 allReportEligible :: ImpactPolicy -> [ImpactItem] -> Bool
-allReportEligible pol = allEligibleWhenRestricted (Just pol)
+allReportEligible pol = allSelectionEligible (EligibleReports pol)
 
 -- | Strict, asymmetric deterministic ranking order on impact items:
 -- higher score first, then newer timeRank, then strictly ascending urlKey.
@@ -202,20 +204,20 @@ lemmaInsertImpactDesc x (y:ys)
       case lemmaInsertAllImpact y x ys of
         () -> lemmaInsertImpactDesc x ys
 
-{-@ lemmaInsertImpactEligible :: rule:Maybe ImpactPolicy
-      -> x:{ImpactItem | eligibleWhenRestricted rule x}
-      -> ys:{[ImpactItem] | allEligibleWhenRestricted rule ys}
-      -> {v:() | allEligibleWhenRestricted rule (insertImpact x ys)} / [len ys] @-}
-lemmaInsertImpactEligible :: Maybe ImpactPolicy -> ImpactItem -> [ImpactItem] -> ()
+{-@ lemmaInsertImpactEligible :: rule:SelectionEligibility
+      -> x:{ImpactItem | selectionEligible rule x}
+      -> ys:{[ImpactItem] | allSelectionEligible rule ys}
+      -> {v:() | allSelectionEligible rule (insertImpact x ys)} / [len ys] @-}
+lemmaInsertImpactEligible :: SelectionEligibility -> ImpactItem -> [ImpactItem] -> ()
 lemmaInsertImpactEligible _ _ [] = ()
 lemmaInsertImpactEligible rule x (y:ys)
   | impactBeatsOrEq x y = ()
   | otherwise           = lemmaInsertImpactEligible rule x ys
 
-{-@ sortImpact :: rule:Maybe ImpactPolicy
-      -> xs:{[ImpactItem] | allEligibleWhenRestricted rule xs}
-      -> {v:[ImpactItem] | allEligibleWhenRestricted rule v && isDescImpactPre v} / [len xs] @-}
-sortImpact :: Maybe ImpactPolicy -> [ImpactItem] -> [ImpactItem]
+{-@ sortImpact :: rule:SelectionEligibility
+      -> xs:{[ImpactItem] | allSelectionEligible rule xs}
+      -> {v:[ImpactItem] | allSelectionEligible rule v && isDescImpactPre v} / [len xs] @-}
+sortImpact :: SelectionEligibility -> [ImpactItem] -> [ImpactItem]
 sortImpact _ [] = []
 sortImpact rule (x:xs) =
   let ys = sortImpact rule xs
@@ -224,7 +226,7 @@ sortImpact rule (x:xs) =
                () -> insertImpact x ys
 
 {-@ filterOutcomes :: xs:[ImpactItem]
-      -> {v:[ImpactItem] | allEligibleWhenRestricted Nothing v} / [len xs] @-}
+      -> {v:[ImpactItem] | allSelectionEligible OutcomesOnly v} / [len xs] @-}
 filterOutcomes :: [ImpactItem] -> [ImpactItem]
 filterOutcomes [] = []
 filterOutcomes (x:xs)
@@ -276,17 +278,17 @@ lemmaPickAllStrictImpact z n usedR usedU (x:xs)
         (Set.insert (icUrlKey x) usedU)
         xs
 
-{-@ pickImpact :: rule:Maybe ImpactPolicy -> n:NonNeg -> usedR:Set.Set Integer -> usedU:Set.Set Integer
-      -> xs:{[ImpactItem] | allEligibleWhenRestricted rule xs && isDescImpactPre xs}
+{-@ pickImpact :: rule:SelectionEligibility -> n:NonNeg -> usedR:Set.Set Integer -> usedU:Set.Set Integer
+      -> xs:{[ImpactItem] | allSelectionEligible rule xs && isDescImpactPre xs}
       -> {v:[ImpactItem] | v == pickImpactRaw n usedR usedU xs
                         && len v <= n
                         && uniqueImpact v
-                        && allEligibleWhenRestricted rule v
+                        && allSelectionEligible rule v
                         && isDescImpact v
                         && Set_emp (Set_cap (impactRepos v) usedR)
                         && Set_emp (Set_cap (impactUrls v) usedU)}
       / [len xs] @-}
-pickImpact :: Maybe ImpactPolicy -> Integer -> Set.Set Integer -> Set.Set Integer -> [ImpactItem] -> [ImpactItem]
+pickImpact :: SelectionEligibility -> Integer -> Set.Set Integer -> Set.Set Integer -> [ImpactItem] -> [ImpactItem]
 pickImpact _ _ _ _ [] = []
 pickImpact rule n usedR usedU (x:xs)
   | n <= 0 = []
@@ -308,19 +310,20 @@ pickImpact rule n usedR usedU (x:xs)
          && uniqueImpact (isReports v)
          && isDescImpact (isOutcomes v)
          && isDescImpact (isReports v)
+         && allSelectionEligible OutcomesOnly (isOutcomes v)
          && allReportEligible pol (isReports v)
          && Set_emp (Set_cap (impactRepos (isOutcomes v)) (impactRepos (isReports v)))
          && Set_emp (Set_cap (impactUrls (isOutcomes v)) (impactUrls (isReports v)))} @-}
 selectImpact :: ImpactPolicy -> [ImpactItem] -> ImpactSelection
 selectImpact pol xs =
   let outcomes =
-        pickImpact Nothing (ipOutcomeSlots pol) Set.empty Set.empty
-          (sortImpact Nothing (filterOutcomes xs))
+        pickImpact OutcomesOnly (ipOutcomeSlots pol) Set.empty Set.empty
+          (sortImpact OutcomesOnly (filterOutcomes xs))
       reports =
         pickImpact
-          (Just pol)
+          (EligibleReports pol)
           (ipReportSlots pol)
           (impactRepos outcomes)
           (impactUrls outcomes)
-          (sortImpact (Just pol) (filterReports pol xs))
+          (sortImpact (EligibleReports pol) (filterReports pol xs))
   in ImpactSelection outcomes reports
