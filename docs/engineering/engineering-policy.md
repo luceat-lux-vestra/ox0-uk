@@ -35,6 +35,7 @@ No Renovate configuration or bespoke auto-update bots are permitted.
     in separate fresh build directories. The global dependency store stays
     cached; local proof objects are never reused as proof evidence. The job
     summary records the resolved snapshot, tool versions, and input hashes.
+    Compiler-bound static analysis executables use an exact compiler cache key.
 - **Main & Scheduled Publication (`.github/workflows/pages.yml`)**:
   - Triggered on `main` push, scheduled refresh, `repository_dispatch`
     (`blog-publication`, `knowledge-publication`, `research-publication`), and

@@ -13,6 +13,7 @@ import Ox0.Pipeline
   ( runCheckPolicy
   , runCurateAndStageWithState
   , runValidateSiteDir
+  , runValidateProposedState
   , runVerifyLiveAndCommit
   )
 import System.Environment (getArgs, lookupEnv)
@@ -24,6 +25,7 @@ usage = unlines
   [ "Usage: ox0-curation <command>"
   , "  check-policy <policy.json>"
   , "  validate-site <policy.json> <site-dir>"
+  , "  validate-proposed-state <policy.json> <staged-dir> <proposed.json>"
   , "  curate <policy.json> <template.html> <styles.css> <stage-dir> [--state <committed.json>] [--proposed-state <proposed.json>]"
   , "  verify-live <policy.json> <staged-dir> [--proposed-state <proposed.json> --commit-state <committed.json>]"
   ]
@@ -98,12 +100,18 @@ main = do
         Left err       -> failWith err
         Right manifest -> BLC.putStrLn (encode manifest)
 
-    ("curate" : policyPath : tmplPath : cssPath : stageDir : rest) ->
+    ["validate-proposed-state", policyPath, stagedDir, proposedPath] -> do
+      res <- runValidateProposedState policyPath stagedDir proposedPath
+      case res of
+        Left err -> failWith err
+        Right () -> putStrLn "PASS: proposed Focus state matches staged index.html"
+
+    ("curate" : policyPath : tmplPath : cssPath : stageDir : rest) | isPathArgument stageDir ->
       case parseCurateFlags rest of
         Left err -> failWith err
         Right (mSt, mPr) -> runCurateCmd policyPath tmplPath cssPath stageDir mSt mPr
 
-    ("verify-live" : policyPath : stagedDir : rest) ->
+    ("verify-live" : policyPath : stagedDir : rest) | isPathArgument stagedDir ->
       case parseVerifyFlags rest of
         Left err -> failWith err
         Right (mPr, mCm) -> do

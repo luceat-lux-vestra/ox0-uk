@@ -991,7 +991,11 @@ confirmMissingLiveRepos pol ctx mToken names =
               -- The confirmation is outside this run's observation window.
               -- Keep any earlier conclusive loss, but do not classify this link.
               writeIORef (bcHit ctx) True
-              let warning = CollectionWarning url "live visibility response arrived after the collection deadline"
+              let outcome = case res of
+                    Left err | "HTTPS request/body timed out" `T.isPrefixOf` T.pack err -> "HTTPS request timed out"
+                    Left _ -> "transport failed"
+                    Right resp -> "HTTP " <> T.pack (show (hresStatus resp))
+                  warning = CollectionWarning url ("live visibility not confirmed before collection cutoff: " <> outcome)
               pure (LiveConfirmResult lost (reverse rec) True (reverse (warning : warns)))
             else case res of
               Right resp | hresStatus resp == 404 ->

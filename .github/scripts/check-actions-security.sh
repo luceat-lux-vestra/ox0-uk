@@ -157,3 +157,37 @@ if failed:
     sys.exit(1)
 print(f"PASS: {len(pins)} external pins match {len(resolved)} upstream releases.")
 PY
+
+# Contract: mandatory artifacts must be downloaded and checked before Pages
+# publication; the successful publish must precede live verification and save.
+ruby -rpsych - "$WORKFLOW_DIR/pages.yml" <<'RUBY'
+workflow = Psych.safe_load_file(ARGV.fetch(0))
+steps = workflow.fetch("jobs").fetch("deploy").fetch("steps")
+ids = [
+  "Download verified binary (producer attempt identity)",
+  "Download staged reference (producer attempt identity)",
+  "Download proposed Focus state (if fresh run)",
+  "Download the exact Pages package to verify before publishing",
+  "Require validated binary, staged files and proposal before publishing",
+  "Deploy to GitHub Pages",
+  "Verify live 4-file public contract and promote Focus state",
+  "Save committed Focus state after live read-back confirmation"
+]
+positions = ids.map { |name| steps.index { |step| step["name"] == name } }
+abort "FAIL: Pages deployment preflight order changed" if positions.any?(&:nil?) || positions != positions.sort
+puts "PASS: Pages artifact preflight is before publication and state promotion"
+RUBY
+
+STAGED="$TMP_DIR/staged-pages"
+mkdir "$STAGED"
+for file in index.html styles.css robots.txt sitemap.xml; do
+  printf 'fixture: %s\n' "$file" > "$STAGED/$file"
+done
+COPYFILE_DISABLE=1 tar -C "$STAGED" -cf "$TMP_DIR/pages-control.tar" .
+python3 "$SCRIPT_DIR/check-pages-package.py" "$TMP_DIR/pages-control.tar" "$STAGED"
+printf 'fixture; index.html\n' > "$STAGED/index.html"
+if python3 "$SCRIPT_DIR/check-pages-package.py" "$TMP_DIR/pages-control.tar" "$STAGED" > "$TMP_DIR/pages-control.log" 2>&1; then
+  echo "FAIL: differing staged file was accepted as the Pages package" >&2
+  exit 1
+fi
+grep -Fq 'bytes differ for index.html' "$TMP_DIR/pages-control.log"

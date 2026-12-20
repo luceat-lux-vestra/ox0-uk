@@ -114,11 +114,14 @@ Transitive dependencies can use bundled native code.
 
 - **Two-Phase Focus Hysteresis State (`--state` / `--proposed-state`)**: Stored
   in GitHub Actions cache (`actions/cache/restore` + `actions/cache/save`).
-  Fresh runs write candidate state to `--proposed-state` without mutating the
-  last committed `--state`, promoting the proposal only after all four live
-  files pass exact byte read-back in `verify-live` (or immediately when a fresh
-  run is already an exact live match no-op). Failed uploads, deployments, or
-  live read-backs leave the last committed state intact.
+  For a pending deployment, fresh runs write candidate state and its four-file
+  manifest to `--proposed-state` without mutating the last committed `--state`.
+  Pages verifies the packaged bytes against the validated stage and proposal
+  before publishing. After publication, `verify-live` checks all four files
+  and rereads the index to detect a revision change during those reads before
+  promoting state. This is not an atomic CDN snapshot. Exact fresh no-op runs
+  instead confirm the staged bytes again before committing state in place.
+  Failed uploads, deployments, or live read-backs leave committed state intact.
 - **Cold Bootstrap**: When `https://ox0.uk/` has no prior healthy deployment
   (e.g. HTTP 404 on initial launch), retention evaluates `False` and a clean
   fresh run deploys directly (or deploys the dedicated SafeShell if upstream

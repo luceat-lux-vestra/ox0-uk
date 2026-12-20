@@ -126,9 +126,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cabal/bin
-          key: static-tools-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}
-          restore-keys: |
-            static-tools-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_major }}-
+          key: static-tools-v4-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}
 
       - name: Cache local Cabal build artifacts
         if: steps.changes.outputs.run_haskell == 'true'
@@ -199,7 +197,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cabal/bin
-          key: static-tools-v3-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}
+          key: static-tools-v4-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}
 
       - name: Save Cabal store and Hackage index cache
         if: always() && steps.changes.outputs.run_haskell == 'true' && steps.lts.outputs.snapshot != '' && steps.lts.outputs.ghc_version != '' && steps.cabal-store-cache.outputs.cache-hit != 'true'

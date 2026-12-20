@@ -6,18 +6,20 @@ module Ox0.Pipeline
   ( Receipt (..)
   , runCheckPolicy
   , runValidateSiteDir
+  , runValidateProposedState
   , runCurateAndStage
   , runCurateAndStageWithState
   , runVerifyLiveAndCommit
   ) where
 
 import Control.Exception (IOException, try)
-import Data.Aeson (ToJSON (..), encode, object, (.=))
+import Control.Monad (void)
+import Data.Aeson (FromJSON (..), ToJSON (..), encode, object, withObject, (.:), (.=))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.List (isPrefixOf)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust)
+import Data.Maybe (catMaybes, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -107,6 +109,16 @@ data StageDecision = StageDecision
   , sdWarnings :: ![CollectionWarning]
   }
 
+data ProposedFocusState = ProposedFocusState !PersistedFocusState !(Map.Map FilePath Text)
+
+instance ToJSON ProposedFocusState where
+  toJSON (ProposedFocusState state manifest) =
+    object ["state" .= state, "manifest" .= manifest]
+
+instance FromJSON ProposedFocusState where
+  parseJSON = withObject "ProposedFocusState" $ \o ->
+    ProposedFocusState <$> o .: "state" <*> o .: "manifest"
+
 data LiveSiteStatus
   = LiveHealthy !PublicArtifactSet !(Maybe UTCTime)
   | LiveAbsent
@@ -172,7 +184,7 @@ runCurateAndStageWithState
   -> Maybe BS.ByteString -- ^ @EP_READ_TOKEN@
   -> IO (Either String Receipt)
 runCurateAndStageWithState policyPath templatePath cssPath stageDir mStatePath mProposedPath env mGhToken mEpToken = do
-  eIso <- validateAllStatePaths stageDir mStatePath mProposedPath
+  eIso <- validateCuratePaths policyPath templatePath cssPath stageDir mStatePath mProposedPath
   case eIso of
     Left err -> pure (Left err)
     Right () ->
@@ -186,6 +198,29 @@ runCurateAndStageWithState policyPath templatePath cssPath stageDir mStatePath m
         env
         mGhToken
         mEpToken
+
+validateCuratePaths
+  :: FilePath -> FilePath -> FilePath -> FilePath -> Maybe FilePath -> Maybe FilePath
+  -> IO (Either String ())
+validateCuratePaths policy template css stage committed proposed = do
+  isolated <- validateAllStatePaths stage committed proposed
+  case isolated of
+    Left err -> pure (Left err)
+    Right () -> validateStateInputPaths [policy, template, css] [committed, proposed]
+
+validateStateInputPaths :: [FilePath] -> [Maybe FilePath] -> IO (Either String ())
+validateStateInputPaths inputs outputs = do
+  destinations <- mapM (resolvePathAliases 32) (catMaybes outputs)
+  if null destinations
+    then pure (Right ())
+    else do
+      sources <- mapM (resolvePathAliases 32) inputs
+      pure $ do
+        outs <- sequence destinations
+        ins <- sequence sources
+        if any (`elem` ins) outs
+          then Left "state output must not alias a command input"
+          else Right ()
 
 validateAllStatePaths :: FilePath -> Maybe FilePath -> Maybe FilePath -> IO (Either String ())
 validateAllStatePaths stageDir mStatePath mProposedPath = do
@@ -344,9 +379,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
                       _                                  -> False
                     maxAgeSec = rtRetainMaxAgeHrs (polRuntime pol) * 3600
                     ageSec = computeLiveAgeSeconds nowAfter mPrevState liveAfter liveBefore maxAgeSec
-                    elapsedSec = floor (diffUTCTime nowAfter startedAt) :: Integer
-                    withinDeadline =
-                      elapsedSec >= 0 && elapsedSec <= rtRetainDeadlineSec (polRuntime pol)
+                    withinDeadline = nowAfter >= startedAt && nowAfter < liveDeadline
                     retIn = RetentionInput
                       { riVisibilityFailure = visFailure || visUncertain
                       , riSourcesDegraded   = True
@@ -421,7 +454,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
                   eStateRes <-
                     if pdFresh dec
                       then do
-                        eReIso <- validateAllStatePaths stageDir mStatePath mProposedPath
+                        eReIso <- validateCuratePaths policyPath templatePath cssPath stageDir mStatePath mProposedPath
                         case eReIso of
                           Left err -> pure (Left err)
                           Right () ->
@@ -432,7 +465,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
                                   Left err -> pure (Left err)
                                   Right () -> fmap (fmap (const (isJust mStatePath))) (savePersistedState mStatePath boundState)
                               else do
-                                eProp <- savePersistedState mProposedPath boundState
+                                eProp <- savePersistedState mProposedPath (ProposedFocusState boundState manifest)
                                 pure (fmap (const False) eProp)
                       else fmap (fmap (const False)) (removeStaleFile mProposedPath)
                   case eStateRes of
@@ -490,7 +523,7 @@ loadPersistedState pol (Just fp) = do
             Right st -> pure (Just st)
             Left _   -> pure Nothing
 
-savePersistedState :: Maybe FilePath -> PersistedFocusState -> IO (Either String ())
+savePersistedState :: ToJSON a => Maybe FilePath -> a -> IO (Either String ())
 savePersistedState Nothing _ = pure (Right ())
 savePersistedState (Just fp) st = do
   res <- try (do
@@ -635,8 +668,12 @@ runVerifyLiveAndCommit policyPath stagedDir mProposedPath mCommitPath env = do
       case ePaths of
         Left err -> pure (Left err)
         Right () -> do
-          exists <- doesFileExist proposed
-          pure (if exists then Right () else Left "requested proposed Focus state is missing")
+          separated <- validateStateInputPaths [policyPath] [mCommitPath, mProposedPath]
+          case separated of
+            Left err -> pure (Left err)
+            Right () -> do
+              exists <- doesFileExist proposed
+              pure (if exists then Right () else Left "requested proposed Focus state is missing")
     _ -> pure (Left "verify-live requires both proposed and committed Focus state paths")
   case eIso of
     Left err -> pure (Left err)
@@ -657,10 +694,15 @@ runVerifyLiveAndCommit policyPath stagedDir mProposedPath mCommitPath env = do
                     , ("robots.txt",  base <> "robots.txt",  pasRobotsTxt art)
                     , ("sitemap.xml", base <> "sitemap.xml", pasSitemapXml art)
                     ]
-              eLive <- verifyWithRetry 12 (30 * 1000 * 1000) maxB expected
-              case eLive of
-                Left err -> pure (Left err)
-                Right () -> promoteProposedState pol art mProposedPath mCommitPath
+              if any (\(_, _, bytes) -> BS.length bytes > maxB) expected
+                then pure (Left "staged reference exceeds the live verification byte limit")
+                else do
+                  -- Bracket companion reads with the expected index so a
+                  -- visible revision change during the observation rejects.
+                  eLive <- verifyWithRetry 12 (30 * 1000 * 1000) maxB (expected <> take 1 expected)
+                  case eLive of
+                    Left err -> pure (Left err)
+                    Right () -> promoteProposedState pol art mProposedPath mCommitPath
   where
     verifyWithRetry :: Int -> Int -> Int -> [(String, Text, BS.ByteString)] -> IO (Either String ())
     verifyWithRetry attemptsLeft delayMicros maxB expected = do
@@ -693,14 +735,33 @@ promoteProposedState
 promoteProposedState _ _ Nothing _ = pure (Right ())
 promoteProposedState _ _ _ Nothing = pure (Right ())
 promoteProposedState pol stagedArt (Just proposedPath) (Just commitPath) = do
+  checked <- readBoundProposedState pol stagedArt proposedPath
+  case checked of
+    Left err -> pure (Left err)
+    Right proposed -> savePersistedState (Just commitPath) proposed
+
+-- | Check the proposal before deployment, without contacting live Pages or
+-- writing committed state. Promotion reuses the same validator.
+runValidateProposedState :: FilePath -> FilePath -> FilePath -> IO (Either String ())
+runValidateProposedState policyPath stagedDir proposedPath = do
+  ePol <- loadPolicy policyPath
+  case ePol of
+    Left err -> pure (Left err)
+    Right (_, pol) -> do
+      eArt <- loadPublicArtifacts stagedDir
+      case eArt of
+        Left err -> pure (Left err)
+        Right art -> fmap void (readBoundProposedState pol art proposedPath)
+
+readBoundProposedState
+  :: Policy -> PublicArtifactSet -> FilePath -> IO (Either String PersistedFocusState)
+readBoundProposedState pol stagedArt proposedPath = do
   eRaw <- try (BS.readFile proposedPath) :: IO (Either IOException BS.ByteString)
-  case eRaw of
-    Left exErr -> pure (Left ("failed to read proposed Focus state: " <> show exErr))
-    Right raw ->
-      case decodeStrictJson (rtMaxStateBytes (polRuntime pol)) raw :: Either String PersistedFocusState of
-        Left err -> pure (Left ("invalid proposed Focus state: " <> err))
-        Right proposed ->
-          let expectedHash = Just (sha256Hex (pasIndexHtml stagedArt))
-          in if pfsLastFreshHtmlSha256 proposed /= expectedHash
-               then pure (Left "proposed Focus state hash does not match verified live index.html")
-               else savePersistedState (Just commitPath) proposed
+  pure $ do
+    raw <- either (Left . ("failed to read proposed Focus state: " <>) . show) Right eRaw
+    ProposedFocusState proposed manifest <- either (Left . ("invalid proposed Focus state: " <>)) Right
+      (decodeStrictJson (rtMaxStateBytes (polRuntime pol)) raw)
+    let expectedHash = Just (sha256Hex (pasIndexHtml stagedArt))
+    if pfsLastFreshHtmlSha256 proposed == expectedHash && manifest == computeManifest stagedArt
+      then Right proposed
+      else Left "proposed Focus state does not match the four staged files"

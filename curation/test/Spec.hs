@@ -50,7 +50,7 @@ import Ox0.Evidence.Types
   , RuntimeEnv (..)
   )
 import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), mergeHeaders)
-import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runVerifyLiveAndCommit)
+import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runValidateProposedState, runVerifyLiveAndCommit)
 import Ox0.Policy
   ( Policy (..)
   , RuntimeLimits (..)
@@ -92,7 +92,7 @@ import Ox0.Proof.Retention
 import Ox0.Proof.Selection (SelectItem (..), beats, isDesc, selectTopDistinct, uniqueKeys)
 import Ox0.Site.Contract (PublicArtifactSet (..), validatePublicSite)
 import Ox0.Site.Render (formatWithCommas, renderPublicSite, renderSafeShell)
-import Ox0.Site.Staging (loadPublicArtifacts, writeAtomic)
+import Ox0.Site.Staging (loadPublicArtifacts, stagePublicArtifacts, writeAtomic)
 import Ox0.Text.Matcher
   ( ImpactSignalKey (..)
   , detectImpactSignals
@@ -1171,6 +1171,20 @@ main = do
     assert "verify-live with an explicit but missing proposal fails before live reads"
       (case eMissing of Left err -> "proposed Focus state is missing" `T.isInfixOf` T.pack err; Right _ -> False)
 
+    let commandInput = tmpDir </> "template.html"
+    BS.writeFile commandInput "do not replace"
+    eInputAlias <- runCurateAndStageWithState "../config/curation.json" commandInput "../site/styles.css" stageBDir (Just committedPath) (Just commandInput) noSleepEnv Nothing Nothing
+    sourceAfter <- BS.readFile commandInput
+    assert "curation rejects state outputs that alias a command input"
+      (case eInputAlias of
+         Left err -> sourceAfter == "do not replace" && "alias a command input" `T.isInfixOf` T.pack err
+         Right _ -> False)
+    eVerifyInputAlias <- runVerifyLiveAndCommit commandInput stageBDir (Just proposedPath) (Just commandInput) noSleepEnv
+    assert "live verification rejects using the input policy as committed-state output"
+      (case eVerifyInputAlias of
+         Left err -> "alias a command input" `T.isInfixOf` T.pack err
+         Right _ -> False)
+
     eRunB <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" stageBDir (Just committedPath) (Just proposedPath) noSleepEnv Nothing Nothing
     case eRunB of
       Left err -> putStrLn ("FAIL: Task 2 run B: " <> err) >> exitFailure
@@ -1182,6 +1196,23 @@ main = do
         rawCommitAfterB <- BS.readFile committedPath
         assert "committed state A (selection, challenge, timestamp) is preserved before live verification"
           (decodeStrictJson 65536 rawCommitAfterB == Right stateA)
+
+        eValidProposal <- runValidateProposedState "../config/curation.json" stageBDir proposedPath
+        assert "preflight accepts a matching proposal without changing committed Focus state" (eValidProposal == Right ())
+        let wrongProposal = tmpDir </> "wrong-proposed.json"
+        BS.writeFile wrongProposal stateBytes
+        eWrongProposal <- runValidateProposedState "../config/curation.json" stageBDir wrongProposal
+        assert "preflight rejects a proposal bound to different public bytes" (case eWrongProposal of Left _ -> True; Right _ -> False)
+        afterPreflight <- BS.readFile committedPath
+        assert "proposal preflight never changes the already committed state" (afterPreflight == stateBytes)
+
+        Right candidateB <- loadPublicArtifacts stageBDir
+        let alternateStage = tmpDir </> "style-only-candidate"
+            alternateArt = candidateB { pasStylesCss = pasStylesCss candidateB <> "\n" }
+        Right _ <- stagePublicArtifacts alternateStage alternateArt
+        eWrongManifest <- runValidateProposedState "../config/curation.json" alternateStage proposedPath
+        assert "proposal identity rejects same index and different companion bytes"
+          (case eWrongManifest of Left _ -> True; Right _ -> False)
 
         eFailVerify <- runVerifyLiveAndCommit "../config/curation.json" stageBDir (Just proposedPath) (Just committedPath) noSleepEnv
         assert "failed live read-back rejects promotion" (case eFailVerify of Left _ -> True; Right _ -> False)
@@ -1198,6 +1229,16 @@ main = do
             Right stagedBArt <- loadPublicArtifacts stageCDir
             Right firstCandidate <- loadPublicArtifacts stageBDir
             assert "failed publish does not change next staged candidate bytes" (firstCandidate == stagedBArt)
+            writeIORef liveArtRef stagedBArt
+            let changingLive = HttpTransport $ \req -> do
+                  response <- runHttpRequest (reTransport noSleepEnv) req
+                  when (hreqUrl req == oxBase <> "sitemap.xml") (writeIORef liveArtRef publishedA)
+                  pure response
+                changingEnv = noSleepEnv { reTransport = changingLive }
+            eMixedObservation <- runVerifyLiveAndCommit "../config/curation.json" stageCDir (Just proposedPath) (Just committedPath) changingEnv
+            afterMixed <- BS.readFile committedPath
+            assert "post-deploy index reread rejects a visible revision change and preserves state"
+              (case eMixedObservation of Left _ -> afterMixed == stateBytes; Right _ -> False)
             writeIORef liveArtRef stagedBArt
             eOkVerify <- runVerifyLiveAndCommit "../config/curation.json" stageCDir (Just proposedPath) (Just committedPath) noSleepEnv
             assert "live read-back matching all 4 files promotes proposed state" (eOkVerify == Right ())
@@ -1309,14 +1350,16 @@ main = do
         ebCollectionStatus bundle == CollectionBudgetExhausted
           && ebVisibilityUncertain bundle
           && not (ebVisibilityFailure bundle)
-  bFinalConfirmation <- collectFinalConfirmation True (Left "simulated visibility request timeout")
+  bFinalConfirmation <- collectFinalConfirmation True (Left "HTTPS request/body timed out after 6000000us")
   confirmationTimeout <- readIORef confirmationTimeoutRef
   assert "final live visibility timeout at the shared deadline is uncertain, not a confirmed loss"
-    (confirmationTimeout == Just 6000000 && uncertainAtDeadline bFinalConfirmation)
+    (confirmationTimeout == Just 6000000 && uncertainAtDeadline bFinalConfirmation
+      && any (T.isSuffixOf "HTTPS request timed out" . cwReason) (ebWarnings bFinalConfirmation))
   lateNotFound <- collectFinalConfirmation True notFound
   latePrivate <- collectFinalConfirmation True nowPrivate
   assert "responses received at the collection cutoff cannot confirm a newly private or missing link"
-    (uncertainAtDeadline lateNotFound && uncertainAtDeadline latePrivate)
+    (uncertainAtDeadline lateNotFound && uncertainAtDeadline latePrivate
+      && any (T.isSuffixOf "HTTP 404" . cwReason) (ebWarnings lateNotFound))
   privateWithinBudget <- collectFinalConfirmation False nowPrivate
   assert "a successfully decoded private repository inside the budget still confirms loss"
     (ebVisibilityFailure privateWithinBudget && not (ebVisibilityUncertain privateWithinBudget))

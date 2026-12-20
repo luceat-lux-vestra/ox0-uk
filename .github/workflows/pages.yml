@@ -302,12 +302,6 @@ jobs:
             exit 1
           fi
 
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-        with:
-          artifact_name: ${{ needs.curate-and-stage.outputs.pages_artifact }}
-
       - name: Download verified binary (producer attempt identity)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -327,7 +321,13 @@ jobs:
           name: ${{ needs.curate-and-stage.outputs.proposed_state_artifact }}
           path: ${{ runner.temp }}/verify/proposed
 
-      - name: Verify live 4-file public contract and promote Focus state
+      - name: Download the exact Pages package to verify before publishing
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.curate-and-stage.outputs.pages_artifact }}
+          path: ${{ runner.temp }}/verify/pages
+
+      - name: Require validated binary, staged files and proposal before publishing
         env:
           EXPECTED_REV: ${{ needs.prove-and-test.outputs.producer_revision }}
           HAS_PROPOSED_STATE: ${{ needs.curate-and-stage.outputs.has_proposed_state }}
@@ -336,10 +336,31 @@ jobs:
           bin_dir="$RUNNER_TEMP/verify/binary"
           staged_dir="$RUNNER_TEMP/verify/staged"
           ( cd "$bin_dir"
-            sha256sum -c SHA256SUMS
+            sha256sum ox0-curation revision cabal.project.freeze build-inputs.txt | cmp - SHA256SUMS
             test "$(cat revision)" = "$EXPECTED_REV"
+            test "$GITHUB_SHA" = "${EXPECTED_REV%:*}"
           )
           chmod +x "$bin_dir/ox0-curation"
+          "$bin_dir/ox0-curation" validate-site config/curation.json "$staged_dir"
+          python3 .github/scripts/check-pages-package.py "$RUNNER_TEMP/verify/pages/artifact.tar" "$staged_dir"
+          if [[ "$HAS_PROPOSED_STATE" == "true" ]]; then
+            "$bin_dir/ox0-curation" validate-proposed-state config/curation.json "$staged_dir" \
+              "$RUNNER_TEMP/verify/proposed/focus-state.json"
+          fi
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ needs.curate-and-stage.outputs.pages_artifact }}
+
+      - name: Verify live 4-file public contract and promote Focus state
+        env:
+          HAS_PROPOSED_STATE: ${{ needs.curate-and-stage.outputs.has_proposed_state }}
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/verify/binary"
+          staged_dir="$RUNNER_TEMP/verify/staged"
           if [[ "$HAS_PROPOSED_STATE" == "true" ]]; then
             "$bin_dir/ox0-curation" verify-live config/curation.json "$staged_dir" \
               --proposed-state "$RUNNER_TEMP/verify/proposed/focus-state.json" \
