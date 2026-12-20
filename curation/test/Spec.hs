@@ -1615,11 +1615,21 @@ main = do
         , "ek.ox0.uk/concepts/observed</link><pubDate>", iso observed
         , "</pubDate></item></channel></rss>"
         ]
+      futureRss = TE.encodeUtf8 $ T.concat
+        [ "<rss><channel><item><title>Scheduled RSS article</title><link>", httpsP
+        , "ek.ox0.uk/concepts/scheduled-rss</link><pubDate>19 Dec 2026 04:00:01 GMT"
+        , "</pubDate></item></channel></rss>"
+        ]
+      timedRss = TE.encodeUtf8 $ T.concat
+        [ "<rss><channel><item><title>Observed RSS article</title><link>", httpsP
+        , "blog.ox0.uk/observed-rss/</link><pubDate>19 Dec 2026 13:00:00 +0900"
+        , "</pubDate></item></channel></rss>"
+        ]
       unknownDateRss = TE.encodeUtf8 $ T.concat
         [ "<rss><channel><item><title>Unknown date</title><link>", httpsP
         , "r2a.ox0.uk/published-without-date</link><pubDate>date unavailable</pubDate></item></channel></rss>"
         ]
-      fixtureTransport search = HttpTransport $ \req ->
+      fixtureTransport ekFeed search = HttpTransport $ \req ->
         let u = hreqUrl req
         in if "/search/issues" `T.isInfixOf` u
              then case readMaybe (T.unpack (T.takeWhileEnd isDigit u)) of
@@ -1629,13 +1639,15 @@ main = do
                       pure (search page)
              else pure $ Right $ HttpResponse 200 [] $
                if "/repos?type=owner" `T.isInfixOf` u then "[]"
-               else if "ek.ox0.uk" `T.isInfixOf` u then datedRss
+               else if "ek.ox0.uk" `T.isInfixOf` u then ekFeed
                else if "r2a.ox0.uk" `T.isInfixOf` u then unknownDateRss
+               else if "blog.ox0.uk" `T.isInfixOf` u then timedRss
                else "<rss><channel></channel></rss>"
-      collectFixture search =
+      collectFixtureWithEkFeed ekFeed search =
         collectCuratedDataWithEnv pol
-          (RuntimeEnv (fixtureTransport search) (pure observed) (\_ -> pure ()))
+          (RuntimeEnv (fixtureTransport ekFeed search) (pure observed) (\_ -> pure ()))
           (addUTCTime 60 observed) Nothing Nothing Nothing Nothing
+      collectFixture = collectFixtureWithEkFeed datedRss
       readPages = readIORef observedSearchPages
       fixtureHasWarn label = any (T.isInfixOf label . cwReason) . ebWarnings
       initialPage = map weakImpact [1..100]
@@ -1651,10 +1663,20 @@ main = do
     (normalPages == [1,2] && null (ebWarnings paged)
       && omUpstreamCount (csdOverview (ebSiteData paged)) == 105
       && map impTitle (csdImpact (ebSiteData paged)) == ["Merged candidate 102"])
-  assert "Current publication beats a future-dated feed item; malformed date is not displayed"
-    (map pubTitle (csdPublications (ebSiteData paged)) == ["Observed article", "Unknown date"]
+  let fixturePublications = csdPublications (ebSiteData paged)
+  assert "Current ISO publication precedes an unknown-date article; malformed date is not displayed"
+    (filter (/= "Observed RSS article") (map pubTitle fixturePublications)
+       == ["Observed article", "Unknown date"]
       && any (\card -> pubTitle card == "Unknown date" && T.null (pubPublishedAt card))
-             (csdPublications (ebSiteData paged)))
+             fixturePublications)
+  assert "Weekday-free RSS timestamp with an explicit zone is parsed at the observation cutoff"
+    (any (\card -> pubTitle card == "Observed RSS article"
+                && pubPublishedAt card == "19 Dec 2026 13:00:00 +0900")
+         fixturePublications)
+
+  (futureOnly, _) <- collectFixtureWithEkFeed futureRss (const (searchResponse 0 False False []))
+  assert "Weekday-free GMT RSS one second after cutoff is excluded even without a same-source competitor"
+    (all ((/= "Scheduled RSS article") . pubTitle) (csdPublications (ebSiteData futureOnly)))
 
   writeIORef observedSearchPages []
   (cappedImpact, _) <- collectFixture $ \page ->

@@ -1588,6 +1588,8 @@ parseFeedTimestamp raw =
       formats =
         [ "%a, %d %b %Y %H:%M:%S %Z"
         , "%a, %d %b %Y %H:%M:%S %z"
+        , "%d %b %Y %H:%M:%S %Z"
+        , "%d %b %Y %H:%M:%S %z"
         , "%Y-%m-%dT%H:%M:%S%QZ"
         , "%Y-%m-%dT%H:%M:%S%Q%z"
         , "%Y-%m-%d"
