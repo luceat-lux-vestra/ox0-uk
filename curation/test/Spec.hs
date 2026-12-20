@@ -364,6 +364,19 @@ main = do
        (Right [e], Left _) -> feTitle e == "Report"
        _ -> False)
 
+  let rssBody = "<rss><channel/></rss>"
+      declarations =
+        ( "<?xml version=\"1.0\"?>" <> rssBody
+        , "<?XML version=\"1.0\"?>" <> rssBody
+        , "<?xMl sample?>" <> rssBody
+        )
+  assert "XML declarations are lowercase and other exact XML PI target variants are reserved"
+    (case declarations of
+       (valid, uppercase, mixedCase) ->
+         case (parseFeedEntries 4096 10 valid, parseFeedEntries 4096 10 uppercase, parseFeedEntries 4096 10 mixedCase) of
+           (Right _, Left _, Left _) -> True
+           _ -> False)
+
   let atomXml = "<feed><entry><title>Atom Post</title><link rel=\"self\" href=\"https://blog.ox0.uk/posts/1.atom\"/><link rel=\"alternate\" href=\"https://blog.ox0.uk/posts/1/\"/><updated>2026-12-14</updated></entry></feed>"
   assert "parseFeedEntries selects Atom rel=alternate over earlier rel=self"
     (case parseFeedEntries 65536 10 atomXml of
@@ -1723,6 +1736,14 @@ main = do
       ])
   let htmlBody = BS.drop (BS.length "<!doctype html>") (pasIndexHtml art)
       validateIndex html = validatePublicSite pol (art { pasIndexHtml = html })
+  let indexWithTitle title = TE.encodeUtf8 $
+        T.replace "ox0.uk — Personal Engineering Home" title (TE.decodeUtf8 (pasIndexHtml art))
+      plainTitle = indexWithTitle "CSS > HTML"
+      escapedTitle = indexWithTitle "CSS &gt; HTML"
+  assert "valid greater-than punctuation in an HTML title is accepted as text"
+    (case (validateIndex plainTitle, validateIndex escapedTitle) of
+       (Right (), Right ()) -> plainTitle /= pasIndexHtml art && escapedTitle /= pasIndexHtml art
+       _ -> False)
   assert "valid HTML5 doctype is accepted regardless of ASCII case and spacing"
     (case validateIndex ("<!DOCTYPE\tHTML >\n<!-- ordinary header comment -->" <> htmlBody) of Right () -> True; Left _ -> False)
   assert "index must start with one HTML5 doctype and contain no foreign declaration"

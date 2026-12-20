@@ -19,9 +19,20 @@
     - { name: System.IO.Unsafe.unsafePerformIO, within: [], message: "Forbid 'unsafePerformIO' in pure Haskell codebase." }
     - { name: Unsafe.Coerce.unsafeCoerce, within: [], message: "Forbid 'unsafeCoerce' in pure Haskell codebase." }
 
-# Qualified container type names (Set.Set, Map.Map) are intentional for readability.
+# Retain explicit qualification for existing Set, Map and Aeson Key types
+# in these modules only. Other modules keep the general qualifier hint enabled.
 - ignore:
     name: "Redundant module qualifier"
+    within:
+      - Ox0.Proof.Focus
+      - Ox0.Proof.Impact
+      - Ox0.Proof.Selection
+      - Ox0.Codec.StrictJson
+      - Ox0.Evidence.Collectors
+      - Ox0.Pipeline
+      - Ox0.Policy
+      - Ox0.Site.Contract
+      - Ox0.Site.Staging
 
 # LiquidHaskell proof-core intentionally uses explicit recursion, unit-case lemma
 # witnesses, and NoImplicitPrelude explicit definitions for Z3 SMT reflection stability.

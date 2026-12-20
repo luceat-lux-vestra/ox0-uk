@@ -323,8 +323,9 @@ validateHtml sp htmlTxt = do
            then Left (ContractError ("unexpected closing tag inside <title>: </" <> tag <> ">"))
            else pure st { stInTitle = tag /= "title" && stInTitle st }
     stepTag (TagText txt) st = do
-      when (stInTitle st && ("<" `T.isInfixOf` txt || ">" `T.isInfixOf` txt)) $
-        Left (ContractError "raw angle brackets are forbidden inside <title>")
+      -- A greater-than sign is ordinary title RCDATA, not a markup opener.
+      when (stInTitle st && "<" `T.isInfixOf` txt) $
+        Left (ContractError "less-than text is forbidden inside <title>")
       forbidOpsHosts sp "HTML text" txt
       pure st { stTextChunks = txt : stTextChunks st }
     stepTag _ st =

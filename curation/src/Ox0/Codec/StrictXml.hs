@@ -93,6 +93,7 @@ parseStrictXml maxBytes raw
 -- (@<!-- ... -->@), and CDATA sections (@<![CDATA[ ... ]]>@), rejecting:
 --   * @<!DOCTYPE@ and @<!ENTITY@ declarations
 --   * whitespace immediately after @<@ or @</@ or between @/@ and @>@
+--   * reserved case variants of the XML processing instruction target
 --   * missing whitespace between adjacent XML attributes or XML-declaration pseudo-attributes
 rejectDtdOrEntity :: Text -> Either String ()
 rejectDtdOrEntity = go
@@ -108,7 +109,10 @@ rejectDtdOrEntity = go
                in if T.null after
                     then Right ()
                     else do
-                      when (T.takeWhile (not . isSpace) piBody == "xml") $
+                      let target = T.takeWhile (not . isSpace) piBody
+                      when (target /= "xml" && T.toLower target == "xml") $
+                        Left "reserved XML processing instruction target; XML declaration must be lowercase"
+                      when (target == "xml") $
                         checkPseudoAttrSep piBody
                       go (T.drop 2 after)
              else if "<!--" `T.isPrefixOf` rest
