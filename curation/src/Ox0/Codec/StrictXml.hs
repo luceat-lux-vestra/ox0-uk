@@ -108,7 +108,7 @@ rejectDtdOrEntity = go
                in if T.null after
                     then Right ()
                     else do
-                      when ("xml" `T.isPrefixOf` T.toLower piBody) $
+                      when (T.takeWhile (not . isSpace) piBody == "xml") $
                         checkPseudoAttrSep piBody
                       go (T.drop 2 after)
              else if "<!--" `T.isPrefixOf` rest

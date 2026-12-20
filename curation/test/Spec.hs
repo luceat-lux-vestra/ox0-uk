@@ -325,6 +325,13 @@ main = do
   assert "parseFeedEntries parses valid RSS item"
     (case parseFeedEntries 65536 10 rssXml of Right [_] -> True; _ -> False)
 
+  let ordinaryPi = "<?xml-example label=\"demo\"note?><rss><channel><item><title>Report</title><link>https://blog.ox0.uk/report/</link></item></channel></rss>"
+      invalidDecl = "<?xml version=\"1.0\"encoding=\"UTF-8\"?><rss><channel/></rss>"
+  assert "only the actual XML declaration is checked for pseudo-attribute separators"
+    (case (parseFeedEntries 65536 10 ordinaryPi, parseFeedEntries 65536 10 invalidDecl) of
+       (Right [e], Left _) -> feTitle e == "Report"
+       _ -> False)
+
   let atomXml = "<feed><entry><title>Atom Post</title><link rel=\"self\" href=\"https://blog.ox0.uk/posts/1.atom\"/><link rel=\"alternate\" href=\"https://blog.ox0.uk/posts/1/\"/><updated>2026-12-14</updated></entry></feed>"
   assert "parseFeedEntries selects Atom rel=alternate over earlier rel=self"
     (case parseFeedEntries 65536 10 atomXml of
