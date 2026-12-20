@@ -17,6 +17,7 @@ module Ox0.Evidence.Collectors
   , isEligibleFeedEntry
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (bracket_)
@@ -1098,17 +1099,17 @@ extractNodeRepoMeta owner node
               Just (Object o) ->
                 case (KM.lookup "name" o, KM.lookup "nameWithOwner" o, KM.lookup "isPrivate" o) of
                   (Just (String n), Just (String nwo), Just (Bool False))
-                    | ownerPrefix `T.isPrefixOf` T.toLower (T.strip nwo) -> [T.toLower (T.strip n)]
-                  _ -> []
-              _ -> []
+                    | ownerPrefix `T.isPrefixOf` T.toLower (T.strip nwo) -> Just (T.toLower (T.strip n))
+                  _ -> Nothing
+              _ -> Nothing
           fieldNodes =
             case lookupPath ["fieldValues", "nodes"] node of
               Just (Array fvs) -> V.toList fvs
               _                -> []
-          fromFields = mapMaybe (extractSourceRepoField owner) fieldNodes
-          repoNames  = nubOrd (fromContent <> fromFields)
-          meta       = extractItemMeta fieldNodes
-      in Map.fromList [(rn, meta) | rn <- repoNames]
+          -- One EP item describes one source project. The issue's own
+          -- repository is only a fallback, not a second enrollment.
+          sourceRepo = listToMaybe (mapMaybe (extractSourceRepoField owner) fieldNodes)
+      in maybe Map.empty (\repo -> Map.singleton repo (extractItemMeta fieldNodes)) (sourceRepo <|> fromContent)
 
 extractItemMeta :: [Value] -> EpRepoMeta
 extractItemMeta fvs =

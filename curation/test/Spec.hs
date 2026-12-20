@@ -882,6 +882,57 @@ main = do
   assert "authoritative empty EP project keeps 0 discovered projects instead of falling back to public owner repos"
     (omActiveProjects (csdOverview (ebSiteData bEmptyEp)) == 0)
 
+  -- The issue's host repository is not the project it describes.
+  let epTextField fieldName value = Aeson.object
+        [ "field" Aeson..= Aeson.object ["name" Aeson..= (fieldName :: T.Text)]
+        , "text" Aeson..= (value :: T.Text)
+        ]
+      epItem fields = Aeson.object
+        [ "content" Aeson..= Aeson.object
+            [ "repository" Aeson..= Aeson.object
+                [ "name" Aeson..= ("alpha-tool" :: T.Text)
+                , "nameWithOwner" Aeson..= ("luceat-lux-vestra/alpha-tool" :: T.Text)
+                , "isPrivate" Aeson..= False
+                ]
+            ]
+        , "fieldValues" Aeson..= Aeson.object ["nodes" Aeson..= (fields :: [Value])]
+        ]
+      remappedItem = epItem
+        [ epTextField "Source Repository" "luceat-lux-vestra/alpha-alias"
+        , epTextField "Display Name" "Alias project"
+        , epTextField "Category" "Alias category"
+        ]
+      containerItem = epItem
+        [ epTextField "Source Repository" "another-owner/unrelated"
+        , epTextField "Display Name" "Tool project"
+        , epTextField "Category" "Tool category"
+        ]
+      epResponse epItems = BL.toStrict (Aeson.encode
+        (foldr (\key value -> Aeson.object [key Aeson..= value]) itemsObject ["data", "user", "projectV2", "items"]))
+        where
+          itemsObject = Aeson.object
+            [ "nodes" Aeson..= (epItems :: [Value])
+            , "pageInfo" Aeson..= Aeson.object ["hasNextPage" Aeson..= False]
+            ]
+      epTransport epItems = HttpTransport $ \req ->
+        if "/graphql" `T.isInfixOf` hreqUrl req
+          then pure (Right (HttpResponse 200 [] (epResponse epItems)))
+          else runHttpRequest mockCollectorTransport req
+      featuredIdentity bundle =
+        [ (featRepoUrl card, featName card, featCategory card)
+        | card <- csdFeatured (ebSiteData bundle)
+        ]
+      aliasCard = (httpsP <> ghHost <> "luceat-lux-vestra/alpha-alias", "Alias project", Just "Alias category")
+      toolCard = (httpsP <> ghHost <> "luceat-lux-vestra/alpha-tool", "Tool project", Just "Tool category")
+  (bSourceOnly, _) <- collectCuratedData pol (epTransport [remappedItem]) Nothing (Just "fake-ep-token") Nothing Nothing
+  assert "EP explicit source alone enrolls only that project and binds its Featured labels"
+    (omActiveProjects (csdOverview (ebSiteData bSourceOnly)) == 1 && featuredIdentity bSourceOnly == [aliasCard])
+  (bSourceAndFallback, _) <- collectCuratedData pol (epTransport [remappedItem, containerItem]) Nothing (Just "fake-ep-token") Nothing Nothing
+  assert "EP an independent item with no valid source falls back to its public host and keeps its own Featured labels"
+    (omActiveProjects (csdOverview (ebSiteData bSourceAndFallback)) == 2
+      && aliasCard `elem` featuredIdentity bSourceAndFallback
+      && toolCard `elem` featuredIdentity bSourceAndFallback)
+
   -- 30. Regression: Confirmed visibility loss without warnings routes to safe_shell instead of fresh
   let liveHtmlWithVanished = TE.encodeUtf8 ("<a href=\"" <> httpsP <> ghHost <> "luceat-lux-vestra/vanished-repo\">Vanished</a>")
       cleanVisLossTransport = HttpTransport $ \req ->
