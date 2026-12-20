@@ -6,6 +6,7 @@ module Ox0.Evidence.Collectors
   ( EpRepoMeta (..)
   , collectCuratedData
   , collectCuratedDataWithEnv
+  , collectPublicCatalog
   , deduplicateBilingualEntries
   , rankFocusCandidates
   , scoreImpactBody
@@ -27,7 +28,7 @@ import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAlphaNum, isDigit, isHexDigit, toLower)
+import Data.Char (isAlphaNum, isAscii, isDigit, isHexDigit, toLower)
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (sort, sortBy)
@@ -427,6 +428,76 @@ mapConcurrentlyBounded :: Int -> (a -> IO b) -> [a] -> IO [b]
 mapConcurrentlyBounded maxConc f xs = do
   sem <- newQSem (max 1 maxConc)
   mapConcurrently (bracket_ (waitQSem sem) (signalQSem sem) . f) xs
+
+-- | Public project catalog, scoped to complete EP enrollment and verified
+-- public GitHub REST records. No private EP labels or enrichment enter this view.
+collectPublicCatalog
+  :: Policy
+  -> Text -- ^ Digest of the loaded policy bytes.
+  -> RuntimeEnv
+  -> Maybe BS.ByteString
+  -> Maybe BS.ByteString
+  -> IO (Either String Value)
+collectPublicCatalog _ _ _ _ Nothing = pure (Left "EP_READ_TOKEN is required for catalog discovery")
+collectPublicCatalog pol policyDigest env mGhToken mEpToken@(Just token)
+  | BSC.all (`elem` [' ', '\t', '\r', '\n']) token =
+      pure (Left "EP_READ_TOKEN is required for catalog discovery")
+  | T.null owner || T.compareLength owner 39 == GT
+      || "-" `T.isPrefixOf` owner || "-" `T.isSuffixOf` owner
+      || not (T.all (\c -> isAscii c && (isAlphaNum c || c == '-')) owner) =
+      pure (Left "catalog policy owner must be a GitHub account name")
+  | otherwise = do
+      observed <- reGetTime env
+      hit <- newIORef False
+      let ctx = BudgetCtx env (addUTCTime 60 observed) hit
+      (repos, listingComplete, listingWarnings) <- fetchGitHubRepos pol ctx mGhToken
+      if not listingComplete || not (null listingWarnings)
+        then pure (Left "public repository catalog listing is incomplete")
+        else do
+          (scope, enrollmentWarnings) <- fetchEpProjectMetadata pol ctx mEpToken
+          remaining <- remainingMicros ctx
+          case scope of
+            EpScoped _ | null enrollmentWarnings && remaining > 0 ->
+              pure $ do
+                let projects = sortBy (comparing dpId) (buildDiscoveredProjects pol repos scope)
+                if null projects
+                  then Left "no eligible public enrolled catalog projects"
+                  else do
+                    rows <- traverse (catalogRow pol . dpRepo) projects
+                    Right (object
+                      [ "schema" .= ("ox0-public-catalog-v1" :: Text)
+                      , "scope" .= ("ep-public-owned-v1" :: Text)
+                      , "policy_sha256" .= policyDigest
+                      , "observed_at" .= observed
+                      , "projects" .= rows
+                      ])
+            _ -> pure (Left "Engineering Portfolio catalog discovery is incomplete")
+  where
+    owner = polOwner pol
+
+catalogRow :: Policy -> GhRepo -> Either String Value
+catalogRow pol repo
+  | T.null name || name `elem` [".", ".."] || T.compareLength name 100 == GT || not (T.all isRepoChar name)
+      || T.toLower (ghrHtmlUrl repo) /= T.toLower canonicalUrl =
+      Left "public GitHub repository identity is inconsistent"
+  | otherwise =
+      Right (object
+        [ "source_id" .= ("github-repository:" <> T.pack (show (ghrId repo)))
+        , "name" .= name
+        , "repository" .= canonicalUrl
+        , "language" .= safeLanguage
+        ])
+  where
+    name = ghrName repo
+    canonicalUrl = "https://github.com/" <> polOwner pol <> "/" <> name
+    isRepoChar c = isAscii c && (isAlphaNum c || c `elem` (".-_" :: String))
+    safeLanguage =
+      case nonEmptyText (ghrLanguage repo) of
+        Just lang
+          | T.compareLength lang 64 /= GT
+          , T.all (\c -> isAscii c && (isAlphaNum c || c `elem` ("#+-. " :: String))) lang
+          , not (containsForbiddenHost (polSite pol) lang) -> Just lang
+        _ -> Nothing
 
 collectCuratedData
   :: Policy

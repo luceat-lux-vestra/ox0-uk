@@ -81,6 +81,8 @@ library
     Ox0.Site.Render
     Ox0.Site.Staging
     Ox0.Pipeline
+    Ox0.NotionPlan
+    Ox0.NotionRead
   build-depends:
     , aeson >=2.1.2.0
     , async
@@ -125,6 +127,7 @@ executable ox0-curation
     , bytestring
     , ox0-curation
     , text
+    , time
 
 test-suite ox0-curation-test
   import:          warnings

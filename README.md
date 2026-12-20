@@ -44,6 +44,50 @@ cabal run ox0-curation -- check-policy ../config/curation.json
 cabal run ox0-curation -- validate-site ../config/curation.json ../site
 ```
 
+### Read-only public catalog export
+
+`ox0-curation catalog-manifest <policy.json>` writes one JSON object to stdout
+after complete GitHub public owner listing and Engineering Portfolio discovery.
+It requires the existing read-only `EP_READ_TOKEN` and fails without it; this
+command never falls back to an unscoped catalog. The `ox0-public-catalog-v1`
+envelope includes the policy digest and observation time. Each project exposes
+only its public name, canonical GitHub repository URL, optional language, and
+stable `github-repository:<decimal GitHub REST id>` text key. It does not export
+EP labels, repository descriptions, or publication state, modify the site,
+or connect to Notion. A separate authorized consumer must bind the artifact
+to its trusted producing revision and scope.
+
+An offline `catalog-plan <policy.json> <catalog.json> <managed-fixture.json>`
+command can compare that manifest with a normalized synthetic fixture. The
+fixture must set schema `ox0-notion-managed-v1`, mark its managed row
+inventory complete, and declare exactly the four managed property types:
+Name/title, Repository/url, Source ID/rich_text and Language/rich_text. Rows
+use the same four field keys as the manifest. A duplicate, stale/mismatched
+manifest or incomplete/wrong schema fails closed. The plan emits only
+create/update/noop actions; no existing private values, page IDs, human-owned
+fields, or deletion instructions. This is not a Notion client and never writes.
+
+The isolated one-shot Hub workflow runs only on first creation of
+`experiment/ox0-notion-read` by the repository owner, never from PRs, re-runs,
+or subsequent pushes. Before creating the ref, configure the dedicated
+`notion-catalog-read` GitHub environment to allow only that exact branch, require
+approval by the repository owner, and disallow protection-rule bypass. Set
+`OX0_PRIVATE_HUB_READ_ON=true` and `OX0_PRIVATE_HUB_APPROVED_SHA` to the reviewed
+commit in the environment, and store the actual Hub ID and read-only token as
+environment secrets only. Do not reuse the GitHub Pages environment. Confirm
+the expected SHA before approving the single run. Remove or disable the
+pilot credentials after the check. The separate read command only
+retrieves the configured private Hub data-source schema and queries its rows
+via Notion's versioned read API. No page mutations, shares, permissions, or
+publication are implemented. Logs and workflow summaries contain counts only;
+the row data and in-run plan are not uploaded. A later owner-approved setup
+must use a read-only connection scoped to the actual private Hub source, not
+any other database. The reader skips unmanaged manual rows, so a dry-run
+`create` can coexist with a manually listed copy of that public repository.
+Before any separately approved write behavior, an opt-in collision check may
+look up only that exact eligible repository URL and flag the conflict; it
+must not adopt or modify the manual row.
+
 ## Documentation
 
 - [Agent Bootstrap](AGENTS.md)

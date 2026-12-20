@@ -1,0 +1,86 @@
+name: Ox0 private Hub catalog dry-run
+
+on:
+  push:
+    branches:
+      - experiment/ox0-notion-read
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ox0-notion-catalog-read
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    # One owner-created branch, first attempt only. The separately configured
+    # environment must require owner approval and allow only this exact branch.
+    if: >-
+      github.repository == 'luceat-lux-vestra/ox0-uk' &&
+      github.repository_owner_id == '7198776' &&
+      github.actor_id == github.repository_owner_id &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/experiment/ox0-notion-read' &&
+      github.event.created == true &&
+      github.event.deleted == false &&
+      github.event.forced == false &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: notion-catalog-read
+    steps:
+      - name: Require the exact preapproved workflow and checkout revision
+        env:
+          ENABLED: ${{ vars.OX0_PRIVATE_HUB_READ_ON }}
+          APPROVED_SHA: ${{ vars.OX0_PRIVATE_HUB_APPROVED_SHA }}
+        run: |
+          set -euo pipefail
+          if [[ "$ENABLED" != true || ! "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ \
+            || "$GITHUB_WORKFLOW_SHA" != "$APPROVED_SHA" || "$GITHUB_SHA" != "$APPROVED_SHA" ]]; then
+            echo "::error::The one-shot private Hub run is disabled or has not been approved for this exact revision."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resolve the existing verified toolchain
+        id: lts
+        run: bash .github/scripts/resolve-stackage-lts.sh
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
+        with:
+          ghc-version: ${{ steps.lts.outputs.ghc_version }}
+          cabal-version: 'latest'
+      - name: Build the catalog command
+        working-directory: curation
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y z3
+          cabal build exe:ox0-curation --ghc-options=-Werror -j2
+          cabal list-bin exe:ox0-curation > "$RUNNER_TEMP/ox0-notion-executable"
+      - name: Scope complete public catalog
+        working-directory: curation
+        env:
+          EP_READ_TOKEN: ${{ secrets.EP_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          "$(cat "$RUNNER_TEMP/ox0-notion-executable")" catalog-manifest ../config/curation.json > "$RUNNER_TEMP/ox0-catalog.json"
+      - name: Read private Hub and emit counts only
+        working-directory: curation
+        env:
+          OX0_PRIVATE_HUB_READ_ON: ${{ vars.OX0_PRIVATE_HUB_READ_ON }}
+          NOTION_HUB_SOURCE_ID: ${{ secrets.NOTION_HUB_SOURCE_ID }}
+          NOTION_HUB_READ_TOKEN: ${{ secrets.NOTION_HUB_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          plan="$(mktemp)"
+          trap 'rm -f -- "$plan" "$RUNNER_TEMP/ox0-catalog.json"' EXIT
+          "$(cat "$RUNNER_TEMP/ox0-notion-executable")" catalog-plan-notion ../config/curation.json "$RUNNER_TEMP/ox0-catalog.json" > "$plan"
+          {
+            echo '### Private Hub dry-run (no writes)'
+            jq --raw-output '.actions | group_by(.action)[] | "- \(.[0].action): \(length)"' "$plan"
+          } >> "$GITHUB_STEP_SUMMARY"

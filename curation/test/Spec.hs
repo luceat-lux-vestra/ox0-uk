@@ -25,11 +25,13 @@ import Data.Time.Format (defaultTimeLocale, formatTime)
 import Ox0.Codec.StrictJson (decodeStrictJson, requireExactInteger, requireStrictlyAscending)
 import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries, parseFeedEntriesFrom, parseSitemapUrls)
 import Ox0.Crypto.Sha256 (sha256, sha256Hex)
+import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Ox0.Evidence.Collectors
   ( EpRepoMeta (..)
   , collectCuratedData
   , collectCuratedDataWithEnv
+  , collectPublicCatalog
   , deduplicateBilingualEntries
   , extractEpPublicRepoMeta
   , extractJetBrainsLocator
@@ -58,6 +60,8 @@ import Ox0.Evidence.Types
 import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), mergeHeaders)
 import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runValidateProposedState, runVerifyLiveAndCommit)
 import Ox0.Net.Uri (validateCanonicalUrl, validateHostOnly)
+import Ox0.NotionPlan (catalogPlan)
+import Ox0.NotionRead (readNotionSnapshot)
 import Ox0.Policy
   ( ImpactConfig (impMinScore)
   , Policy (..)
@@ -1132,6 +1136,201 @@ main = do
         ]
       aliasCard = (httpsP <> ghHost <> "luceat-lux-vestra/alpha-alias", "Alias project", Just "Alias category")
       toolCard = (httpsP <> ghHost <> "luceat-lux-vestra/alpha-tool", "Tool project", Just "Tool category")
+
+  -- Catalog exports verified public repository properties, not private EP labels
+  -- or the rendered Focus/Featured subset. A rename preserves the REST id.
+  let catalogOwner = "luceat-lux-vestra" :: T.Text
+      repoUrl name = httpsP <> ghHost <> catalogOwner <> "/" <> name
+      catalogRepo name uri ident visibility archived isFork = Aeson.object
+        [ "id" Aeson..= (ident :: Integer), "name" Aeson..= (name :: T.Text)
+        , "html_url" Aeson..= (uri :: T.Text), "language" Aeson..= ("Kotlin" :: T.Text)
+        , "private" Aeson..= (visibility :: Bool), "archived" Aeson..= (archived :: Bool)
+        , "fork" Aeson..= (isFork :: Bool)
+        , "description" Aeson..= ("Do not include raw REST description" :: T.Text)
+        ]
+      catalogItem more name = epItemWithPage more
+        [ epTextField "Source Repository" (catalogOwner <> "/" <> name)
+        , epTextField "Display Name" "private EP portfolio label"
+        , epTextField "Category" "private EP initiative"
+        ]
+      fixtureRepo name = catalogRepo name (repoUrl name) 9007199254740993 False False False
+      catalogFixtures name =
+        [ fixtureRepo name
+        , catalogRepo "private-entry" (repoUrl "private-entry") 2 True False False
+        , catalogRepo "archived-entry" (repoUrl "archived-entry") 3 False True False
+        , catalogRepo "fork-entry" (repoUrl "fork-entry") 4 False False True
+        , catalogRepo "unenrolled-entry" (repoUrl "unenrolled-entry") 5 False False False
+        ]
+      catalogNames name = [name, "private-entry", "archived-entry", "fork-entry"]
+      restReply = Right . HttpResponse 200 [] . BL.toStrict . Aeson.encode
+      unexpectedCatalogRequest label = putStrLn ("FAIL: " <> label) >> exitFailure
+      catalogTransport rest nested = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | "/repos?type=owner" `T.isInfixOf` u -> pure rest
+            | "/graphql" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] (epResponse nested)))
+            | otherwise -> unexpectedCatalogRequest "catalog attempted enrichment or external publication"
+      catalogCall transport =
+        collectPublicCatalog pol "fixture-policy-digest" (RuntimeEnv transport (pure now) (\_ -> pure ())) Nothing
+      enrolled name = map (catalogItem (Just False)) (catalogNames name)
+      expectedCatalog name = Aeson.object
+        [ "schema" Aeson..= ("ox0-public-catalog-v1" :: T.Text)
+        , "scope" Aeson..= ("ep-public-owned-v1" :: T.Text)
+        , "policy_sha256" Aeson..= ("fixture-policy-digest" :: T.Text)
+        , "observed_at" Aeson..= now
+        , "projects" Aeson..= [Aeson.object
+            [ "source_id" Aeson..= ("github-repository:9007199254740993" :: T.Text)
+            , "name" Aeson..= name, "repository" Aeson..= repoUrl name
+            , "language" Aeson..= ("Kotlin" :: T.Text)
+            ]]
+        ]
+      fakeToken = Just "fake-ep-token"
+      oldCatalog = catalogTransport (restReply (catalogFixtures "original")) (enrolled "original")
+      newCatalog = catalogTransport (restReply (catalogFixtures "renamed")) (enrolled "renamed")
+      nestedIncomplete = catalogTransport (restReply (catalogFixtures "original"))
+        [catalogItem (Just True) "original"]
+      apiUnavailable = HttpTransport $ \req ->
+        if "&page=1" `T.isSuffixOf` hreqUrl req
+          then pure (restReply (replicate 100 (fixtureRepo "original")))
+          else if "&page=2" `T.isSuffixOf` hreqUrl req
+            then pure (Right (HttpResponse 503 [] "unavailable"))
+            else unexpectedCatalogRequest "partial public REST listing must not query EP"
+      wrongUrl = catalogTransport (restReply [catalogRepo "original" "https://github.com/elsewhere/original" 1 False False False])
+        (enrolled "original")
+      noNetwork = HttpTransport (const (unexpectedCatalogRequest "catalog used transport without EP token"))
+  assert "catalog emits only minimal verified public metadata from complete enrollment"
+    . (== Right (expectedCatalog "original")) =<< catalogCall oldCatalog fakeToken
+  assert "catalog uses exact decimal string ID above 2^53 and preserves it through rename"
+    . (== Right (expectedCatalog "renamed")) =<< catalogCall newCatalog fakeToken
+  assert "catalog fails closed when inner EP field pagination is incomplete"
+    . (== Left "Engineering Portfolio catalog discovery is incomplete") =<< catalogCall nestedIncomplete fakeToken
+  assert "catalog refuses partial public REST listings"
+    . (== Left "public repository catalog listing is incomplete") =<< catalogCall apiUnavailable fakeToken
+  assert "catalog refuses mismatching public repository identity"
+    . (== Left "public GitHub repository identity is inconsistent") =<< catalogCall wrongUrl fakeToken
+  assert "catalog never falls back or contacts GitHub if EP token is absent"
+    . (== Left "EP_READ_TOKEN is required for catalog discovery") =<< catalogCall noNetwork Nothing
+
+
+  let catalogDigest = T.replicate 64 "a"
+      stableId = "github-repository:9007199254740993" :: T.Text
+      notionRow sid name url lang = Aeson.object
+        [ "source_id" Aeson..= (sid :: T.Text), "name" Aeson..= (name :: T.Text)
+        , "repository" Aeson..= (url :: T.Text), "language" Aeson..= (lang :: Maybe T.Text)
+        ]
+      desired = notionRow stableId "renamed" (repoUrl "renamed") (Just "Kotlin")
+      before = notionRow stableId "original" (repoUrl "original") (Just "Kotlin")
+      unmatched = notionRow "github-repository:99" "manual note" "not-for-output" Nothing
+      publicManifest observed rows = Aeson.object
+        [ "schema" Aeson..= ("ox0-public-catalog-v1" :: T.Text)
+        , "scope" Aeson..= ("ep-public-owned-v1" :: T.Text)
+        , "policy_sha256" Aeson..= catalogDigest
+        , "observed_at" Aeson..= (observed :: UTCTime)
+        , "projects" Aeson..= (rows :: [Value])
+        ]
+      types = Map.fromList [("Name","title"),("Repository","url"),("Source ID","rich_text"),("Language","rich_text")] :: Map T.Text T.Text
+      notionSnapshot complete schema rows = Aeson.object
+        [ "schema" Aeson..= ("ox0-notion-managed-v1" :: T.Text)
+        , "complete" Aeson..= (complete :: Bool), "properties" Aeson..= schema
+        , "rows" Aeson..= (rows :: [Value])
+        ]
+      toBytes = BL.toStrict . Aeson.encode
+      plan manifest target = catalogPlan now pol catalogDigest (toBytes manifest) (toBytes target)
+      wanted = publicManifest now [desired]
+      sandbox = notionSnapshot True types
+      canonicalPlan action props = Aeson.object
+        [ "schema" Aeson..= ("ox0-notion-dry-run-v1" :: T.Text)
+        , "actions" Aeson..= [Aeson.object
+            [ "source_id" Aeson..= stableId, "action" Aeson..= (action :: T.Text)
+            , "properties" Aeson..= Aeson.object props ]] ]
+      updatedProps =
+        [ "Name" Aeson..= Aeson.object
+            [ "type" Aeson..= ("title" :: T.Text)
+            , "title" Aeson..= [Aeson.object ["type" Aeson..= ("text" :: T.Text),
+                "text" Aeson..= Aeson.object ["content" Aeson..= ("renamed" :: T.Text)]]] ]
+        , "Repository" Aeson..= Aeson.object
+            [ "type" Aeson..= ("url" :: T.Text), "url" Aeson..= repoUrl "renamed" ]
+        ]
+      isRejected e = case e of Left _ -> True; Right _ -> False
+  assert "Notion dry-run rename changes only managed Name and Repository, with stable key and no unrelated row"
+    (plan wanted (sandbox [before, unmatched]) == Right (canonicalPlan "update" updatedProps))
+  assert "Notion dry-run already-synced rerun produces no patch and cannot act on omitted rows"
+    (plan wanted (sandbox [desired, unmatched]) == Right (canonicalPlan "noop" []))
+  assert "Notion dry-run missing stable key plans create, without emitting existing row content"
+    (case plan wanted (sandbox [unmatched]) of
+      Right result -> let output = toBytes result
+                      in "create" `BS.isInfixOf` output && "Source ID" `BS.isInfixOf` output
+                          && not ("not-for-output" `BS.isInfixOf` output)
+      Left _ -> False)
+  assert "Notion catalog denies stale, duplicate, outside-owner URL, incomplete or wrong property type"
+    (all isRejected
+      [ plan (publicManifest (addUTCTime (-3601) now) [desired]) (sandbox [])
+      , plan (publicManifest now [desired, desired]) (sandbox [])
+      , plan (publicManifest now [notionRow stableId "renamed" "https://github.com/another-owner/renamed" Nothing]) (sandbox [])
+      , plan (publicManifest now [notionRow stableId "renamed" (repoUrl "renamed") (Just "stats.ox0.uk")]) (sandbox [])
+      , plan wanted (sandbox [before, desired])
+      , plan wanted (notionSnapshot False types [before])
+      , plan wanted (notionSnapshot True (Map.insert "Repository" "rich_text" types) [before])
+      ])
+
+
+  let notionSource = "12345678-1234-1234-1234-123456789abc" :: T.Text
+      otherSource = "12345678-1234-1234-1234-123456789abd" :: T.Text
+      sourceMeta ident repositoryType = Aeson.object
+        [ "object" Aeson..= ("data_source" :: T.Text), "id" Aeson..= (ident :: T.Text)
+        , "properties" Aeson..= Aeson.object
+            [ "Name" Aeson..= schemaProp "title" "title"
+            , "Repository" Aeson..= schemaProp "rep" repositoryType
+            , "Source ID" Aeson..= schemaProp "src" "rich_text"
+            , "Language" Aeson..= schemaProp "lang" "rich_text"
+            , "Human notes" Aeson..= schemaProp "human" "rich_text"
+            ]
+        ]
+      schemaProp ident typ = Aeson.object ["id" Aeson..= (ident :: T.Text), "type" Aeson..= (typ :: T.Text)]
+      managedProp ident typ form value = Aeson.object
+        ["id" Aeson..= (ident :: T.Text), "type" Aeson..= (typ :: T.Text), form Aeson..= (value :: Value)]
+      plain t = Aeson.toJSON [Aeson.object ["plain_text" Aeson..= (t :: T.Text)]]
+      notionPage sourceId identity = Aeson.object
+        [ "object" Aeson..= ("page" :: T.Text), "in_trash" Aeson..= False
+        , "parent" Aeson..= Aeson.object
+            ["type" Aeson..= ("data_source_id" :: T.Text), "data_source_id" Aeson..= (sourceId :: T.Text)]
+        , "properties" Aeson..= Aeson.object
+            [ "Name" Aeson..= managedProp "title" "title" "title" (plain "renamed")
+            , "Repository" Aeson..= managedProp "rep" "url" "url" (Aeson.toJSON (repoUrl "renamed"))
+            , "Source ID" Aeson..= managedProp "src" "rich_text" "rich_text" (plain identity)
+            , "Language" Aeson..= managedProp "lang" "rich_text" "rich_text" (plain "Kotlin")
+            , "Human notes" Aeson..= ("Never include manual text" :: T.Text)
+            ]
+        ]
+      apiPage more cursor rows = Aeson.object
+        [ "object" Aeson..= ("list" :: T.Text), "has_more" Aeson..= (more :: Bool)
+        , "next_cursor" Aeson..= (cursor :: Maybe T.Text), "results" Aeson..= (rows :: [Value]) ]
+      notionReply value = Right (HttpResponse 200 [] (toBytes value))
+      notionApi meta first next = HttpTransport $ \req ->
+        if hreqMethod req == "GET" && hreqUrl req == "https://api.notion.com/v1/data_sources/" <> notionSource
+          then pure (notionReply meta)
+          else if hreqMethod req == "POST" && ("/" <> notionSource <> "/query?filter_properties=title&filter_properties=rep&filter_properties=src&filter_properties=lang") `T.isSuffixOf` hreqUrl req
+               && lookup "Notion-Version" (hreqHeaders req) == Just "2026-12-01"
+               && lookup "Authorization" (hreqHeaders req) == Just "Bearer fixture-token"
+               && maybe False (BS.isInfixOf "github-repository:") (hreqBody req)
+            then pure (notionReply (if maybe False (BS.isInfixOf "start_cursor") (hreqBody req) then next else first))
+            else unexpectedCatalogRequest "Notion fixture attempted an unapproved API request"
+      emptyNotion = apiPage False Nothing []
+      frontNotion = apiPage True (Just "cursor-1") [notionPage notionSource stableId]
+      mockedNotion = notionApi (sourceMeta notionSource "url") frontNotion
+        (apiPage False Nothing [notionPage notionSource "human-owned"])
+      readMock t = readNotionSnapshot t notionSource "fixture-token"
+  assert "read-only Notion normalization pins property IDs and pagination and ignores private manual fields"
+    . (== Right (sandbox [desired])) =<< readMock mockedNotion
+  invalidSources <- traverse readMock
+    [ notionApi (sourceMeta otherSource "url") emptyNotion emptyNotion
+    , notionApi (sourceMeta notionSource "rich_text") emptyNotion emptyNotion
+    , notionApi (sourceMeta notionSource "url") (apiPage True Nothing []) emptyNotion
+    , notionApi (sourceMeta notionSource "url") frontNotion frontNotion
+    , notionApi (sourceMeta notionSource "url") (apiPage False Nothing [notionPage otherSource stableId]) emptyNotion
+    ]
+  assert "Notion read refuses mismatched source IDs/types, missing or repeating cursors and wrong row ownership"
+    (all isRejected invalidSources)
+
   (bSourceOnly, _) <- collectCuratedData pol (epTransport [remappedItem]) Nothing (Just "fake-ep-token") Nothing Nothing
   assert "EP explicit source alone enrolls only that project and binds its Featured labels"
     (omActiveProjects (csdOverview (ebSiteData bSourceOnly)) == 1 && featuredIdentity bSourceOnly == [aliasCard])
