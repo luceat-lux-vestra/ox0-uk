@@ -57,7 +57,7 @@ import Ox0.Evidence.Types
   )
 import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), mergeHeaders)
 import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runValidateProposedState, runVerifyLiveAndCommit)
-import Ox0.Net.Uri (validateCanonicalUrl, validateHostOnly)
+import Ox0.Net.Uri (parseStrictHttpsUri, uriPathText, uriUnreservedPathText, validateCanonicalUrl, validateHostOnly)
 import Ox0.Policy
   ( ImpactConfig (impMinScore)
   , Policy (..)
@@ -509,6 +509,22 @@ main = do
       && isHubFeedUrl "r2a.ox0.uk" "https://r2a.ox0.uk/tags/"
       && isHubFeedUrl "r2a.ox0.uk" "https://r2a.ox0.uk/tags"
       && isHubFeedUrl "r2a.ox0.uk" "https://r2a.ox0.uk/tags/security")
+  assert "Quartz hub aliases with encoded unreserved letters are still listing pages"
+    (all (isHubFeedUrl "r2a.ox0.uk")
+      [ "https://r2a.ox0.uk/%74ags"
+      , "https://r2a.ox0.uk/t%61gs/topic"
+      , "https://r2a.ox0.uk/ta%67s/?view=list" ])
+  assert "comparison preserves original URI spelling, Unicode byte escapes and reserved delimiters"
+    (case parseStrictHttpsUri "https://r2a.ox0.uk/%7Epaper-%ED%95%9C%2FCase" of
+      Right u -> uriPathText u == "/%7Epaper-%ED%95%9C%2FCase"
+        && uriUnreservedPathText u == "/~paper-%ED%95%9C%2FCase"
+      Left _ -> False)
+  assert "article eligibility does not conflate encoded delimiters, nested guides or path case with Quartz hubs"
+    (all (isEligibleFeedEntry "r2a.ox0.uk")
+      [ FeedEntry "Article" "https://r2a.ox0.uk/tags%2Fexplained" ""
+      , FeedEntry "Article" "https://r2a.ox0.uk/guide/%74ags" ""
+      , FeedEntry "Article" "https://r2a.ox0.uk/Tags" "" ]
+      && not (isEligibleFeedEntry "r2a.ox0.uk" (FeedEntry "태그 목록" "https://r2a.ox0.uk/%74ags/" "")))
   assert "isHubFeedUrl does NOT over-filter folder hubs like /concepts/"
     (not (isHubFeedUrl "ek.ox0.uk" "https://ek.ox0.uk/concepts/"))
   assert "isHubFeedUrl keeps actual research note URL"
@@ -1244,7 +1260,8 @@ main = do
           u | "r2a.ox0.uk" `T.isInfixOf` u ->
             pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
               [ "<rss><channel>"
-              , "<item><title>Upper API Research</title><link>", httpsP, "r2a.ox0.uk/API</link><pubDate>Sat, 19 Dec 2026 02:30:00 GMT</pubDate></item>"
+              , "<item><title>Newer tags index</title><link>", httpsP, "r2a.ox0.uk/%74ags/</link><pubDate>Sat, 19 Dec 2026 03:00:00 GMT</pubDate></item>"
+              , "<item><title>Upper API Research</title><link>", httpsP, "r2a.ox0.uk/%41PI</link><pubDate>Sat, 19 Dec 2026 02:30:00 GMT</pubDate></item>"
               , "</channel></rss>"
               ])))
           u | writingHost `T.isInfixOf` u ->
@@ -1265,7 +1282,8 @@ main = do
     (let urls = map pubUrl (csdPublications (ebSiteData bEpFail))
      in (httpsP <> "ek.ox0.uk/api/") `elem` urls
           && ((httpsP <> "ek.ox0.uk/api") `notElem` urls)
-          && (httpsP <> "r2a.ox0.uk/API") `elem` urls
+          && (httpsP <> "r2a.ox0.uk/%41PI") `elem` urls
+          && ((httpsP <> "r2a.ox0.uk/%74ags/") `notElem` urls)
           && (httpsP <> "blog.ox0.uk/post-en/") `elem` urls
           && ((httpsP <> "blog.ox0.uk/post-ko/") `notElem` urls))
 

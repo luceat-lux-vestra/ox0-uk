@@ -11,12 +11,13 @@ module Ox0.Net.Uri
   , validateHostOnly
   , uriHostLower
   , uriPathText
+  , uriUnreservedPathText
   , uriQueryText
   , uriQueryParam
   , urlEncodeSegment
   ) where
 
-import Data.Char (digitToInt, isAlphaNum, isAscii, isHexDigit)
+import Data.Char (chr, digitToInt, isAlphaNum, isAscii, isHexDigit)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -95,6 +96,22 @@ uriHostLower u =
 -- | Path component of a URI as 'Text'.
 uriPathText :: URI -> Text
 uriPathText = T.pack . uriPath
+
+-- | Comparison view of the path per RFC 3986 §6.2.2.2. Decode only
+-- percent-encoded ASCII unreserved characters, once. Preserve reserved
+-- delimiters, UTF-8 byte escapes and path case. Do not use this view to
+-- reconstruct a link or to make an access-control decision.
+uriUnreservedPathText :: URI -> Text
+uriUnreservedPathText = T.pack . go . uriPath
+  where
+    go ('%':a:b:rest)
+      | isHexDigit a && isHexDigit b =
+          let c = chr (16 * digitToInt a + digitToInt b)
+          in if isAscii c && (isAlphaNum c || c `elem` ("-._~" :: String))
+               then c : go rest
+               else '%' : a : b : go rest
+    go (c:rest) = c : go rest
+    go [] = []
 
 -- | Query component of a URI (including leading @?@ when non-empty) as 'Text'.
 uriQueryText :: URI -> Text

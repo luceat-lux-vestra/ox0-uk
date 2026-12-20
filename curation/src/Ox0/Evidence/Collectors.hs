@@ -58,6 +58,7 @@ import Ox0.Net.Uri
   ( parseStrictHttpsUri
   , uriHostLower
   , uriPathText
+  , uriUnreservedPathText
   , uriQueryParam
   , uriQueryText
   , urlEncodeSegment
@@ -323,7 +324,7 @@ isHubFeedUrl host rawUrl =
     Left _ -> True
     Right u ->
       let h = uriHostLower u
-          p = uriPathText u
+          p = uriUnreservedPathText u
       in h == T.toLower host
            && (p == ""
                  || p == "/"
