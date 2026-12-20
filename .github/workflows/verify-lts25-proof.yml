@@ -1,0 +1,113 @@
+name: Diagnostic only - LTS 25 proof compatibility
+
+on:
+  push:
+    branches: [verify/ox0-lts25-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  isolate-proof-elaboration:
+    name: Reproduce and evaluate LTS 25 proof elaboration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out diagnostic branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the investigation toolchain
+        uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
+        with:
+          ghc-version: '9.12.5'
+          cabal-version: '3.16.1.0'
+          cabal-update: false
+
+      - name: Restore any accessible exact Linux Cabal store
+        id: cabal-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cabal/store
+            ~/.cabal/packages
+          key: cabal-store-v4-${{ runner.os }}-ghc-9.12.5-lts-25.0-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}
+          restore-keys: cabal-store-v4-${{ runner.os }}-ghc-9.12.5-lts-25.0-
+
+      - name: Resolve exact snapshot and solver
+        working-directory: curation
+        env:
+          CACHE_HIT: ${{ steps.cabal-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cfg="$RUNNER_TEMP/lts-25.0.config"
+          curl -fsSL --max-time 60 --retry 2 https://www.stackage.org/lts-25.0/cabal.config -o "$cfg"
+          grep -Eq '^-- Stackage snapshot from: https?://www\.stackage\.org/snapshot/lts-25\.0$' "$cfg"
+          grep -Fxq 'with-compiler: ghc-9.12.5' "$cfg"
+          grep -Eq '(^|[[:space:],])liquidhaskell[[:space:]]*==0\.9\.12\.2\.1([,[:space:]]|$)' "$cfg"
+          sed '/^with-compiler:/d' "$cfg" > cabal.project.freeze
+
+          case "$(ghc --numeric-version)" in 9.12.5) ;; *) exit 1 ;; esac
+          cabal --version
+          sha256sum "$cfg"
+          solver="$RUNNER_TEMP/z3.zip"
+          curl -fsSL --max-time 120 --retry 2 https://github.com/Z3Prover/z3/releases/download/z3-4.13.3/z3-4.13.3-x64-glibc-2.35.zip -o "$solver"
+          printf '%s  %s\n' 32c7377026733c9d7b33c21cd77a68f50ba682367207b031a6bfd80140a8722f "$solver" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/solver"
+          unzip -p "$solver" z3-4.13.3-x64-glibc-2.35/bin/z3 > "$RUNNER_TEMP/solver/z3"
+          chmod +x "$RUNNER_TEMP/solver/z3"
+          "$RUNNER_TEMP/solver/z3" --version
+          echo "$RUNNER_TEMP/solver" >> "$GITHUB_PATH"
+
+          if [[ "$CACHE_HIT" != true ]]; then cabal update; fi
+
+      - name: Record pristine proof baseline before attempting any variant
+        id: baseline
+        working-directory: curation
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/lts25-baseline.log"
+          if cabal build lib:proof-core --builddir="$RUNNER_TEMP/lts25-baseline" \
+            --flags="+verify-proofs" --ghc-options="-Werror" -j5 > "$baseline" 2>&1; then
+            cat "$baseline"
+            test "$(grep -c 'LIQUID: SAFE' "$baseline")" -eq 5
+            echo 'result=pass' >> "$GITHUB_OUTPUT"
+          else
+            tail -100 "$baseline"
+            grep -Fq 'Cannot unify Ox0.Proof.Impact.ImpactItem with GHC.Types.KindRep' "$baseline"
+            grep -Fq 'Cannot unify Ox0.Proof.Selection.SelectItem with GHC.Types.KindRep' "$baseline"
+            echo 'result=kindrep-reproduced' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Try definition reflection without changing theorems or Haskell functions
+        if: steps.baseline.outputs.result == 'kindrep-reproduced'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          for module, definitions in (
+              ("Selection", ("itemSet", "sourceKeys", "urlKeys")),
+              ("Impact", ("impactRepos", "impactUrls")),
+          ):
+              path = Path(f"curation/src-proof/Ox0/Proof/{module}.hs")
+              source = path.read_text()
+              for name in definitions:
+                  old = "{-@ measure " + name + " @-}"
+                  assert source.count(old) == 1, old
+                  source = source.replace(old, "{-@ reflect " + name + " @-}", 1)
+              path.write_text(source)
+          PY
+          git diff --check
+          git diff -- curation/src-proof
+
+      - name: Verify proof baseline, rejection control and runtime contracts
+        working-directory: curation
+        run: |
+          set -euo pipefail
+          bash test/negative-proof.sh | tee "$RUNNER_TEMP/lts25-proofs.log"
+          test "$(grep -c 'LIQUID: SAFE' "$RUNNER_TEMP/lts25-proofs.log")" -eq 5
+          grep -Fq 'PASS: LiquidHaskell explicitly rejected the broken Retention invariant.' "$RUNNER_TEMP/lts25-proofs.log"
+          cabal test all --builddir="$RUNNER_TEMP/lts25-runtime" \
+            --flags="+verify-proofs" --ghc-options="-Werror" --test-show-details=direct -j5
