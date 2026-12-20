@@ -159,8 +159,8 @@ hasReducedMotionMediaQuery = seekTopLevel 0
 stripCssComments :: Text -> Text
 stripCssComments = stripCssImpl True
 
--- | Linear-time O(n) CSS comment and quoted-string stripper so literal tokens
--- inside @content: "..."@ cannot satisfy structural @\@media@ checks.
+-- | Remove comments and mask whole quoted tokens without erasing their
+-- syntactic position. A quoted token is never CSS whitespace.
 stripCssCommentsAndStrings :: Text -> Text
 stripCssCommentsAndStrings = stripCssImpl False
 
@@ -184,7 +184,7 @@ stripCssImpl keepStrings = T.concat . reverse . go []
           let (strChunk, afterQ) = takeCssString q rest
           in if keepStrings
                then go (strChunk : T.singleton q : acc) afterQ
-               else go (" " : acc) afterQ
+               else go ("\xfffd" : acc) afterQ
         Just (c, rest) ->
           let (plain, next) = T.break (\ch -> ch == '/' || ch == '"' || ch == '\'' || ch == '\\') rest
           in go (plain : T.singleton c : acc) next

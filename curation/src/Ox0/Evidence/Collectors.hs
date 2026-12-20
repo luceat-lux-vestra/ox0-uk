@@ -27,7 +27,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAlphaNum, isDigit, isHexDigit, toLower)
-import Data.Containers.ListUtils (nubOrd)
+import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (sort, sortBy)
 import qualified Data.List as L
@@ -694,6 +694,7 @@ buildDiscoveredProjects pol repoMap epScope =
       candidates =
         [ r
         | (nameLow, r) <- Map.toList repoMap
+        , ghrId r > 0
         , not (ghrPrivate r)
         , not (ghrArchived r)
         , not (ghrFork r)
@@ -732,7 +733,11 @@ buildDiscoveredProjects pol repoMap epScope =
              , dpRepo         = r
              , dpSupportRepos = if Set.member suppKey allKeys then supports else []
              }
-  in sortBy (comparing (Down . ghrPushedAt . dpRepo) <> comparing dpId) (map toDiscovered candidates)
+      -- A moving repository listing may contain the same stable ID under two
+      -- names during a rename. Use the newest eligible snapshot; break ties by
+      -- name so evidence and every consumer see one deterministic project.
+      byRecency = comparing (Down . ghrPushedAt . dpRepo) <> comparing dpId <> comparing dpName
+  in nubOrdOn dpId (sortBy byRecency (map toDiscovered candidates))
 
 nonEmptyText :: Maybe Text -> Maybe Text
 nonEmptyText Nothing = Nothing

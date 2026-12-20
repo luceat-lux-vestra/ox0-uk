@@ -935,6 +935,19 @@ main = do
   assert "XML-ID direct 503 preserves warning when search fallback finds no exact match"
     (not (null (ebWarnings bNoEp)))
 
+  -- A repository renamed while the listing is moving can appear under two
+  -- names with the same native ID and different adoption scores.
+  let renamedRepos = TE.encodeUtf8 (T.replace "\"id\":102" "\"id\":101" (TE.decodeUtf8 reposJson))
+      renameTransport = HttpTransport $ \req ->
+        if "/repos?type=owner" `T.isInfixOf` hreqUrl req
+          then pure (Right (HttpResponse 200 [] renamedRepos))
+          else runHttpRequest mockCollectorTransport req
+      aliases = map (\name -> httpsP <> ghHost <> "luceat-lux-vestra/" <> name) ["alpha-tool", "alpha-alias"]
+  (bRenamed, _) <- collectCuratedData pol renameTransport Nothing Nothing Nothing Nothing
+  assert "portfolio publishes one Featured card per native repository ID after listing rename"
+    (omActiveProjects (csdOverview (ebSiteData bRenamed)) == 2
+      && length (filter ((`elem` aliases) . featRepoUrl) (csdFeatured (ebSiteData bRenamed))) == 1)
+
   (bEmptyEp, _) <- collectCuratedData pol mockCollectorTransport Nothing (Just "fake-ep-token") Nothing Nothing
   assert "authoritative empty EP project keeps 0 discovered projects instead of falling back to public owner repos"
     (omActiveProjects (csdOverview (ebSiteData bEmptyEp)) == 0)
@@ -1646,6 +1659,7 @@ main = do
       [ "@media (prefers-reduced-motion: no-preference) { html { animation: none } }"
       , "@media (prefers-reduced-motionx: reduce) { html { animation: none } }"
       , "@media (prefers-reduced-motion) { html { animation: none } }"
+      , "@media \"screen\" (prefers-reduced-motion: reduce) { html { animation: none } }"
       ])
   let queryLangTransport = HttpTransport $ \req ->
         case hreqUrl req of
