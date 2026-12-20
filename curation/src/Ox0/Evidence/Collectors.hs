@@ -1491,7 +1491,7 @@ fetchPublications pol now ctx = do
               let sp = polSite pol
                   allowedLangs = map T.toLower (psAllowedLanguages src)
                   filtered = filter (\e -> isEligibleFeedEntry (psHost src) e && not (containsForbiddenHost sp (feTitle e)) && not (containsForbiddenHost sp (feLink e))) entries
-                  isBilingual = T.toLower (psName src) == "writing" || "blog." `T.isPrefixOf` T.toLower (psHost src)
+                  isBilingual = psPairLocaleSuffixes src
                   langAllowed = filter (\e -> detectEntryLanguage e `elem` allowedLangs) filtered
                   asOf = mapMaybe observedEntry langAllowed
                   deduped = deduplicateBilingualEntries isBilingual asOf
@@ -1526,8 +1526,7 @@ fetchPublications pol now ctx = do
       _       -> Just e
 
 -- | Deduplicate publication entries while preserving URL path case; collapses
--- @-en@ / @-ko@ bilingual pairs (preferring English) strictly for the bilingual
--- blog source.
+-- @-en@ / @-ko@ locale pairs (preferring English) only on opted-in sources.
 deduplicateBilingualEntries :: Bool -> [FeedEntry] -> [FeedEntry]
 deduplicateBilingualEntries isBilingual entries =
   Map.elems (L.foldl' insertPreferred Map.empty entries)
@@ -1546,16 +1545,16 @@ canonicalSlugKey isBilingual url =
   case parseStrictHttpsUri (T.strip url) of
     Right u ->
       let hostLow  = uriHostLower u
-          pathRaw  = T.dropWhileEnd (== '/') (uriPathText u)
+          pathRaw  = uriPathText u
           qRaw     = uriQueryText u
           normPath =
             if isBilingual
-              then stripLangSuffix pathRaw
+              then stripLangSuffix (T.dropWhileEnd (== '/') pathRaw)
               else pathRaw
       in hostLow <> normPath <> qRaw
     Left _ ->
-      let trimmed = T.dropWhileEnd (== '/') (T.strip url)
-      in if isBilingual then stripLangSuffix trimmed else trimmed
+      let trimmed = T.strip url
+      in if isBilingual then stripLangSuffix (T.dropWhileEnd (== '/') trimmed) else trimmed
 
 stripLangSuffix :: Text -> Text
 stripLangSuffix t =

@@ -87,19 +87,22 @@
         "name": "Knowledge",
         "host": "ek.ox0.uk",
         "path": "/index.xml",
-        "allowed_languages": ["en", "ko"]
+        "allowed_languages": ["en", "ko"],
+        "pair_locale_suffixes": false
       },
       {
         "name": "Research",
         "host": "r2a.ox0.uk",
         "path": "/index.xml",
-        "allowed_languages": ["en", "ko"]
+        "allowed_languages": ["en", "ko"],
+        "pair_locale_suffixes": false
       },
       {
         "name": "Writing",
         "host": "blog.ox0.uk",
         "path": "/rss/",
-        "allowed_languages": ["en", "ko"]
+        "allowed_languages": ["en", "ko"],
+        "pair_locale_suffixes": true
       }
     ]
   },

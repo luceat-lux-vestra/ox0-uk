@@ -1011,13 +1011,20 @@ main = do
   assert "validatePublicSite rejects styles.css without prefers-reduced-motion"
     (case validatePublicSite pol (art { pasStylesCss = "body { color: #111; }" }) of Left _ -> True; Right _ -> False)
   rawPolBytes <- BS.readFile "../config/curation.json"
-  let badHostPolBytes = TE.encodeUtf8 (T.replace "\"ek.ox0.uk\"" "\"ek.ox0.uk:443\"" (TE.decodeUtf8 rawPolBytes))
+  let rawPolicyText = TE.decodeUtf8 rawPolBytes
+      badHostPolBytes = TE.encodeUtf8 (T.replace "\"ek.ox0.uk\"" "\"ek.ox0.uk:443\"" rawPolicyText)
+      pairOn = "\"pair_locale_suffixes\": true"
+      pairOff = "\"pair_locale_suffixes\": false"
+      invalidPairPolicy = TE.encodeUtf8 (T.replace pairOn "\"pair_locale_suffixes\": \"true\"" rawPolicyText)
+  assert "publication locale-pairing policy requires a JSON boolean"
+    (case decodePolicyBytes invalidPairPolicy of Left _ -> True; Right _ -> False)
   assert "decodePolicyBytes rejects publication host with port"
     (case decodePolicyBytes badHostPolBytes of Left _ -> True; Right _ -> False)
 
   let oldMergedIso = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" (addUTCTime (negate (220 * 86400)) now))
       apiReposPrefix = httpsP <> "api.github." <> "com/repos/"
-      hardeningTransport = HttpTransport $ \req ->
+      hardeningTransport = hardeningTransportFor "blog.ox0.uk"
+      hardeningTransportFor writingHost = HttpTransport $ \req ->
         case hreqUrl req of
           u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] reposJson))
           u | "/graphql" `T.isInfixOf` u -> pure (Right (HttpResponse 503 [] "down"))
@@ -1041,6 +1048,7 @@ main = do
             pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
               [ "<rss><channel>"
               , "<item><title>Lower API</title><link>", httpsP, "ek.ox0.uk/api</link><pubDate>Sat, 19 Dec 2026 02:00:00 GMT</pubDate></item>"
+              , "<item><title>Newer API slash form</title><link>", httpsP, "ek.ox0.uk/api/</link><pubDate>Sat, 19 Dec 2026 02:15:00 GMT</pubDate></item>"
               , "<item><title>Upper API</title><link>", httpsP, "ek.ox0.uk/API</link><pubDate>Sat, 19 Dec 2026 01:00:00 GMT</pubDate></item>"
               , "</channel></rss>"
               ])))
@@ -1050,11 +1058,11 @@ main = do
               , "<item><title>Upper API Research</title><link>", httpsP, "r2a.ox0.uk/API</link><pubDate>Sat, 19 Dec 2026 02:30:00 GMT</pubDate></item>"
               , "</channel></rss>"
               ])))
-          u | "blog.ox0.uk" `T.isInfixOf` u ->
+          u | writingHost `T.isInfixOf` u ->
             pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
               [ "<rss><channel>"
-              , "<item><title>Korean Post</title><link>", httpsP, "blog.ox0.uk/post-ko/</link><pubDate>Sat, 19 Dec 2026 03:00:00 GMT</pubDate></item>"
-              , "<item><title>English Post</title><link>", httpsP, "blog.ox0.uk/post-en/</link><pubDate>Sat, 19 Dec 2026 04:00:00 GMT</pubDate></item>"
+              , "<item><title>Korean Post</title><link>", httpsP, writingHost, "/post-ko/</link><pubDate>Sat, 19 Dec 2026 04:00:00 GMT</pubDate></item>"
+              , "<item><title>English Post</title><link>", httpsP, writingHost, "/post-en/</link><pubDate>Sat, 19 Dec 2026 03:00:00 GMT</pubDate></item>"
               , "</channel></rss>"
               ])))
           _ -> pure (Right (HttpResponse 200 [] "<rss><channel></channel></rss>"))
@@ -1064,12 +1072,28 @@ main = do
     (omActiveProjects (csdOverview (ebSiteData bEpFail)) == 0 && not (null (ebWarnings bEpFail)))
   assert "older merged PR with short body is excluded from Impact Reports"
     (null (csdImpact (ebSiteData bEpFail)))
-  assert "publication dedup preserves path case across sources and prefers English pair on blog.ox0.uk"
+  assert "publication dedup preserves slash-distinct paths and prefers English for opted-in sources"
     (let urls = map pubUrl (csdPublications (ebSiteData bEpFail))
-     in (httpsP <> "ek.ox0.uk/api") `elem` urls
+     in (httpsP <> "ek.ox0.uk/api/") `elem` urls
+          && ((httpsP <> "ek.ox0.uk/api") `notElem` urls)
           && (httpsP <> "r2a.ox0.uk/API") `elem` urls
           && (httpsP <> "blog.ox0.uk/post-en/") `elem` urls
           && ((httpsP <> "blog.ox0.uk/post-ko/") `notElem` urls))
+
+  let collectWithPolicy policyText writingHost =
+        case decodePolicyBytes (TE.encodeUtf8 policyText) of
+          Left err -> putStrLn ("FAIL: locale-pairing fixture policy: " <> err) >> exitFailure
+          Right (_, fixturePolicy) -> do
+            (bundle, _) <- collectCuratedData fixturePolicy (hardeningTransportFor writingHost) Nothing Nothing Nothing Nothing
+            pure (filter ((== writingHost) . pubHost) (csdPublications (ebSiteData bundle)))
+      relocatedHost = "articles.ox0.uk"
+      relocatedPolicy = T.replace "\"Writing\"" "\"Articles\"" (T.replace "blog.ox0.uk" relocatedHost rawPolicyText)
+  optedOut <- collectWithPolicy (T.replace pairOn pairOff rawPolicyText) "blog.ox0.uk"
+  assert "Writing display name and blog host neither imply nor override locale-pairing opt-out"
+    (map pubUrl optedOut == [httpsP <> "blog.ox0.uk/post-ko/"])
+  relocated <- collectWithPolicy relocatedPolicy relocatedHost
+  assert "explicit locale-pairing opt-in survives display-name and hostname changes"
+    (map pubUrl relocated == [httpsP <> relocatedHost <> "/post-en/"] && map pubSource relocated == ["Articles"])
 
   (bBadCommits, _) <- collectCuratedData pol hardeningTransport Nothing Nothing Nothing Nothing
   assert "malformed commit records and empty Marketplace payloads emit warnings and zero installs"

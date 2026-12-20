@@ -200,15 +200,16 @@ instance FromJSON PortfolioConfig where
     pure (PortfolioConfig slots minS maxN maxD dPts sPts aPts stars maxBand mp)
 
 data PublicationSource = PublicationSource
-  { psName             :: !Text
-  , psHost             :: !Text
-  , psPath             :: !Text
-  , psAllowedLanguages :: ![Text]
+  { psName                :: !Text
+  , psHost                :: !Text
+  , psPath                :: !Text
+  , psAllowedLanguages    :: ![Text]
+  , psPairLocaleSuffixes   :: !Bool
   } deriving (Eq, Show)
 
 instance FromJSON PublicationSource where
   parseJSON = withObject "PublicationSource" $ \o -> do
-    checkClosedKeys ["name", "host", "path", "allowed_languages"] o
+    checkClosedKeys ["name", "host", "path", "allowed_languages", "pair_locale_suffixes"] o
     name    <- o .: "name" >>= requireNonEmptyText
     hostRaw <- o .: "host" >>= requireNonEmptyText
     host    <- either fail pure (validateHostOnly hostRaw)
@@ -216,7 +217,8 @@ instance FromJSON PublicationSource where
     unless ("/" `T.isPrefixOf` path) $ fail "publication source path must start with /"
     langs <- o .: "allowed_languages" >>= mapM requireNonEmptyText
     when (null langs) $ fail "allowed_languages must not be empty"
-    pure (PublicationSource name host path langs)
+    pairLocaleSuffixes <- o .: "pair_locale_suffixes"
+    pure (PublicationSource name host path langs pairLocaleSuffixes)
 
 data PublicationsConfig = PublicationsConfig
   { pubMaxItems         :: !Int

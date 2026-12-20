@@ -102,7 +102,9 @@ Transitive dependencies can use bundled native code.
     `title`/`date` and `CreatedModifiedDate` metadata; `Ox0.Proof.Selection`
     enforces per-source `sourceKey` distinctness so each configured publication
     source retains its own slot while ordering uniformly by feed timestamp.
-    Deduplicates bilingual `blog.ox0.uk` pairs favoring English, and requires
+    Deduplicates `-en`/`-ko` pairs favoring English only for sources with
+    `pair_locale_suffixes` enabled (currently Writing); other sources retain
+    exact path spelling, including trailing slashes. Requires
     merged PRs or completed high-signal fixes for `KindOutcome`.
 - `Ox0.Site.Render` & `Ox0.Site.Contract` & `Ox0.Site.Staging`: Single-pass
   slot substitution (`{{OVERVIEW_METRICS}}`, `{{FOCUS_ITEMS}}`,
