@@ -53,35 +53,34 @@ detectImpactSignals body =
 -- This is deliberately a local deterministic heuristic, not a prose classifier:
 -- an explicitly absent occurrence must not hide a separate, affirmative one.
 hasAffirmativePhrase :: [[Text]] -> [[Text]] -> [Text] -> Bool
-hasAffirmativePhrase allNeedles needles = go []
+hasAffirmativePhrase allNeedles needles = go [] False
   where
-    go _ [] = False
-    go previous wordsHere@(word:rest)
-      | any (affirmativeAt previous wordsHere) needles = True
-      | otherwise = go (word : take 7 previous) rest
-
-    affirmativeAt previous wordsHere needle =
-      case stripPrefix needle wordsHere of
-        Just after -> not (negativeBefore previous || negativeAfter needle after)
-        Nothing    -> False
+    go _ _ [] = False
+    go previous inherited wordsHere@(word:rest) =
+      case [(term, after) | term <- allNeedles, Just after <- [stripPrefix term wordsHere]] of
+        (term, after):_ ->
+          let denied = inherited || negativeBefore previous || negativeAfter term after
+          in (not denied && term `elem` needles)
+             || case after of
+                  conjunction:next | conjunction `elem` ["or", "nor"] -> go [] denied next
+                  _ -> go [] False after
+        [] -> go (word : take 1 previous) False rest
 
     negativeBefore reversed =
       any (`isPrefixOf` reversed)
         [ ["no"], ["without"], ["not"]
         , ["reliable", "no"], ["known", "no"], ["available", "no"]
-        ] || coordinatedDenial reversed
+        ]
 
-    -- A preceding coordinated member must itself be an evidence term under
-    -- direct denial, regardless of its category. Do not cross other words.
-    coordinatedDenial (conjunction:rest) | conjunction `elem` ["or", "nor"] =
-      any (\needle -> maybe False negativeBefore (stripPrefix (reverse needle) rest)) allNeedles
-    coordinatedDenial _ = False
-
-    -- A colon heading can introduce what is absent in the system, rather than
-    -- deny the existence of the diagnosis. Status-only denials still apply.
-    negativeAfter ["root", "cause"] (":":absent:detail:_)
+    -- A root-cause heading can introduce an absent system component, as
+    -- opposed to explicitly reporting that the analysis itself is absent.
+    negativeAfter ["root", "cause"] (":":"no":"longer":rest) =
+      negativeStatus ("no":"longer":rest)
+    negativeAfter ["root", "cause"] (":":absent:detail:rest)
       | absent `elem` ["missing", "no", "absent"]
-      , detail `notElem` ["currently", "yet", "now", "today", "here", "longer"] = False
+      , detail `notElem` ["currently", "yet", "now", "today", "here"] =
+          detail `elem` ["information", "details", "data", "evidence", "analysis", "diagnosis"]
+            && (null rest || any (`elem` ["available", "provided", "known", "found"]) (take 4 rest))
     negativeAfter _ (":":rest) = negativeStatus rest
     negativeAfter _ rest = negativeStatus rest
 
