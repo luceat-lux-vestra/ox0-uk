@@ -1661,6 +1661,15 @@ main = do
       , "@media (prefers-reduced-motion) { html { animation: none } }"
       , "@media \"screen\" (prefers-reduced-motion: reduce) { html { animation: none } }"
       ])
+  let htmlBody = BS.drop (BS.length "<!doctype html>") (pasIndexHtml art)
+      validateIndex html = validatePublicSite pol (art { pasIndexHtml = html })
+  assert "valid HTML5 doctype is accepted regardless of ASCII case and spacing"
+    (case validateIndex ("<!DOCTYPE\tHTML >\n<!-- ordinary header comment -->" <> htmlBody) of Right () -> True; Left _ -> False)
+  assert "index must start with one HTML5 doctype and contain no foreign declaration"
+    (case (validateIndex htmlBody, validateIndex (pasIndexHtml art <> "<!note>"),
+           validateIndex (pasIndexHtml art <> "<!doctype html>")) of
+       (Left _, Left _, Left _) -> True
+       _ -> False)
   let queryLangTransport = HttpTransport $ \req ->
         case hreqUrl req of
           u | "blog.ox0.uk" `T.isInfixOf` u ->
@@ -1713,11 +1722,13 @@ main = do
       futureRss = TE.encodeUtf8 $ T.concat
         [ "<rss><channel><item><title>Scheduled RSS article</title><link>", httpsP
         , "ek.ox0.uk/concepts/scheduled-rss</link><pubDate>19 Dec 2026 04:00:01 GMT"
+        , "</pubDate></item><item><title>Scheduled minute RSS article</title><link>", httpsP
+        , "ek.ox0.uk/concepts/scheduled-minute-rss</link><pubDate>Sat, 19 Dec 2026 04:01 GMT"
         , "</pubDate></item></channel></rss>"
         ]
       timedRss = TE.encodeUtf8 $ T.concat
         [ "<rss><channel><item><title>Observed RSS article</title><link>", httpsP
-        , "blog.ox0.uk/observed-rss/</link><pubDate>19 Dec 2026 13:00:00 +0900"
+        , "blog.ox0.uk/observed-rss/</link><pubDate>19 Dec 2026 13:00 +0900"
         , "</pubDate></item></channel></rss>"
         ]
       unknownDateRss = TE.encodeUtf8 $ T.concat
@@ -1764,14 +1775,14 @@ main = do
        == ["Observed article", "Unknown date"]
       && any (\card -> pubTitle card == "Unknown date" && T.null (pubPublishedAt card))
              fixturePublications)
-  assert "Weekday-free RSS timestamp with an explicit zone is parsed at the observation cutoff"
+  assert "Weekday-free minute-precision RSS timestamp is parsed at the observation cutoff"
     (any (\card -> pubTitle card == "Observed RSS article"
-                && pubPublishedAt card == "19 Dec 2026 13:00:00 +0900")
+                && pubPublishedAt card == "19 Dec 2026 13:00 +0900")
          fixturePublications)
 
   (futureOnly, _) <- collectFixtureWithEkFeed futureRss (const (searchResponse 0 False False []))
-  assert "Weekday-free GMT RSS one second after cutoff is excluded even without a same-source competitor"
-    (all ((/= "Scheduled RSS article") . pubTitle) (csdPublications (ebSiteData futureOnly)))
+  assert "Future RSS items with second or minute precision are excluded without a same-source competitor"
+    (not (any (("Scheduled" `T.isPrefixOf`) . pubTitle) (csdPublications (ebSiteData futureOnly))))
 
   writeIORef observedSearchPages []
   (cappedImpact, _) <- collectFixture $ \page ->

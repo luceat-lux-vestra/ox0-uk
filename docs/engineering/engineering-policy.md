@@ -65,7 +65,8 @@ Verification covers six independent dimensions:
    no direct project FFI, zero-XXE XML parser, and `zizmor`/`actionlint`.
 5. **Visual & Accessibility**:
    - *Automated (`validatePublicSite`)*: `prefers-reduced-motion` media query in
-     `styles.css`, `<html lang="...">`, single `<h1>`/`<main>`, unique IDs,
+     `styles.css`, one leading HTML5 doctype (no other declarations or directives),
+     `<html lang="...">`, single `<h1>`/`<main>`, unique IDs,
      valid internal fragment targets, and required canonical/navigation links.
    - *Design & manual review*: clean editorial light theme, WCAG AA contrast,
      and semantic `h-card` / `rel="me"` / Schema.org Microdata.

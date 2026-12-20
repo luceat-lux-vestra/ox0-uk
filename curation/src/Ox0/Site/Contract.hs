@@ -3,6 +3,7 @@
 --
 -- Enforces fail-closed invariants by construction across @index.html@,
 -- @styles.css@, @robots.txt@, and @sitemap.xml@:
+--   * One leading HTML5 doctype and no other declarations or directives.
 --   * Zero JavaScript, zero inline event handlers, zero @<style>@ / @style=@.
 --   * Zero rawtext/RCDATA parser-differential elements (@<noembed>@, @<noframes>@,
 --     @<noscript>@, @<xmp>@, @<textarea>@, @<plaintext>@, @<listing>@) and no
@@ -207,8 +208,17 @@ stripCssImpl keepStrings = T.concat . reverse . go []
 
 validateHtml :: SitePolicy -> Text -> Either ContractError ()
 validateHtml sp htmlTxt = do
-  let tags = parseTags htmlTxt
-  st <- foldTags tags initState
+  -- Validate the literal declaration before TagSoup projects it into an
+  -- ordinary tag record, discarding the original declaration syntax.
+  let htmlSpace c = c `elem` [' ', '\t', '\r', '\n', '\f']
+      (declaration, remainder) = T.breakOn ">" (T.dropWhile htmlSpace htmlTxt)
+      declarationWords = filter (not . T.null) (T.split htmlSpace (T.toLower declaration))
+  unless (declarationWords == ["<!doctype", "html"] && not (T.null remainder)) $
+    Left (ContractError "index.html must begin with an HTML5 doctype")
+  let body = T.drop 1 remainder
+  when (hasUnexpectedDeclaration body) $
+    Left (ContractError "unexpected HTML declaration or directive")
+  st <- foldTags (parseTags body) initState
   when (stInTitle st) $
     Left (ContractError "unclosed <title> element")
   forbidOpsHosts sp "combined HTML text" (T.concat (reverse (stTextChunks st)))
@@ -236,6 +246,16 @@ validateHtml sp htmlTxt = do
   unless (null brokenFragments) $
     Left (ContractError ("broken fragment link(s): " <> T.intercalate ", " brokenFragments))
   where
+    -- Keep this source-level contract independent of TagSoup's declaration
+    -- handling. Allow ordinary comment delimiters but do not skip comment text.
+    hasUnexpectedDeclaration txt =
+      case T.breakOn "<" txt of
+        (_, suffix)
+          | T.null suffix -> False
+          | "<!--" `T.isPrefixOf` suffix -> hasUnexpectedDeclaration (T.drop 4 suffix)
+          | "<!" `T.isPrefixOf` suffix || "<?" `T.isPrefixOf` suffix -> True
+          | otherwise -> hasUnexpectedDeclaration (T.drop 1 suffix)
+
     foldTags [] st     = pure st
     foldTags (t:ts) st = stepTag t st >>= foldTags ts
 
