@@ -62,6 +62,7 @@ import Ox0.Policy
   ( ImpactConfig (impMinScore)
   , Policy (..)
   , PublicationsConfig (..)
+  , SitePolicy (..)
   , publicationHosts
   , RuntimeLimits (..)
   , decodePolicyBytes
@@ -939,6 +940,31 @@ main = do
           assert "empty safe shell renders fallback focus and project cards"
             ("Public activity refresh in progress" `T.isInfixOf` safeHtml
               && "Featured project cards will repopulate" `T.isInfixOf` safeHtml)
+
+  let alternateCanonical = "https://portfolio.example/engineering&research/"
+      alternateEscaped = "https://portfolio.example/engineering&amp;research/"
+      alternatePol = pol { polSite = (polSite pol) { siteCanonicalUrl = alternateCanonical } }
+      noFeedPol = alternatePol { polPublications = (polPublications pol) { pubSources = [] } }
+      tagsFollowPolicy produced = case produced of
+        Left _ -> False
+        Right a ->
+          let page = TE.decodeUtf8 (pasIndexHtml a)
+          in all (`T.isInfixOf` page)
+               [ "<link rel=\"canonical\" href=\"" <> alternateEscaped <> "\">"
+               , "<meta property=\"og:url\" content=\"" <> alternateEscaped <> "\">"
+               ]
+             && not ("{{SITE_CANONICAL_URL}}" `T.isInfixOf` page)
+             && TE.encodeUtf8 (alternateCanonical <> "sitemap.xml") `BS.isInfixOf` pasRobotsTxt a
+             && TE.encodeUtf8 ("<loc>" <> alternateEscaped <> "</loc>") `BS.isInfixOf` pasSitemapXml a
+             && validatePublicSite alternatePol a == Right ()
+  assert "fresh and SafeShell canonical/OG, sitemap and robots follow escaped canonical policy"
+    (tagsFollowPolicy (renderPublicSite alternatePol tmplTxt cssRaw emptySiteData)
+      && tagsFollowPolicy (renderSafeShell alternatePol tmplTxt cssRaw))
+  assert "empty publication source fallback derives the host label from canonical policy"
+    (case renderSafeShell noFeedPol tmplTxt cssRaw of
+       Right a -> let page = TE.decodeUtf8 (pasIndexHtml a)
+                  in ("·</span> portfolio.example" `T.isInfixOf` page)
+       Left _  -> False)
 
   -- 21. Regression: Retention uses fresher pfsLastFreshUtc only when bound to live index.html SHA-256
   eFreshStateRetain <- withTempDir "ox0-test-fresh-state" $ \tmpDir -> do

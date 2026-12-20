@@ -17,17 +17,25 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Text.Foreign (lengthWord8)
 import Ox0.Evidence.Types
+import Ox0.Net.Uri (parseStrictHttpsUri, uriHostLower)
 import Ox0.Policy (Policy (..), PublicationSource (..), PublicationsConfig (..), SitePolicy (..), publicationHosts)
 import Ox0.Site.Contract (PublicArtifactSet (..))
 
 requiredSlots :: [Text]
 requiredSlots =
-  [ "{{OVERVIEW_METRICS}}"
+  [ siteCanonicalSlot
+  , "{{OVERVIEW_METRICS}}"
   , "{{FOCUS_ITEMS}}"
   , "{{FEATURED_ITEMS}}"
   , "{{PUBLICATION_ITEMS}}"
   , "{{IMPACT_ITEMS}}"
   ]
+
+siteCanonicalSlot :: Text
+siteCanonicalSlot = "{{SITE_CANONICAL_URL}}"
+
+canonicalReplacement :: Policy -> (Text, Text)
+canonicalReplacement pol = (siteCanonicalSlot, escapeHtml (siteCanonicalUrl (polSite pol)))
 
 renderPublicSite
   :: Policy
@@ -42,7 +50,8 @@ renderPublicSite pol tmpl cssBytes dat = do
         Left ("template missing required slot: " <> T.unpack slot))
     requiredSlots
   let replacements =
-        [ ("{{OVERVIEW_METRICS}}",  renderOverviewMetrics (csdOverview dat))
+        [ canonicalReplacement pol
+        , ("{{OVERVIEW_METRICS}}",  renderOverviewMetrics (csdOverview dat))
         , ("{{FOCUS_ITEMS}}",       renderFocusCards (polOwner pol) (csdFocus dat))
         , ("{{FEATURED_ITEMS}}",    renderFeaturedCards (polOwner pol) (csdFeatured dat))
         , ("{{PUBLICATION_ITEMS}}", renderPublicationRows pol (csdPublications dat))
@@ -67,7 +76,8 @@ renderSafeShell pol tmpl cssBytes = do
     requiredSlots
   let owner = polOwner pol
       replacements =
-        [ ("{{OVERVIEW_METRICS}}",  renderSafeShellOverview pol)
+        [ canonicalReplacement pol
+        , ("{{OVERVIEW_METRICS}}",  renderSafeShellOverview pol)
         , ("{{FOCUS_ITEMS}}",       renderFocusCards owner [])
         , ("{{FEATURED_ITEMS}}",    renderFeaturedCards owner [])
         , ("{{PUBLICATION_ITEMS}}", renderPublicationRows pol [])
@@ -295,7 +305,10 @@ renderPublicationRows :: Policy -> [PublicationCard] -> Text
 renderPublicationRows pol [] =
   let (srcName, srcHost, srcUrl) = case pubSources (polPublications pol) of
         (s:_) -> (psName s, psHost s, httpsPrefix <> psHost s <> "/")
-        []    -> ("Publications", "ox0.uk", siteCanonicalUrl (polSite pol))
+        []    ->
+          let canonical = siteCanonicalUrl (polSite pol)
+              host = either (const canonical) uriHostLower (parseStrictHttpsUri canonical)
+          in ("Publications", host, canonical)
   in T.unlines
        [ "            <li class=\"index-row\">"
        , "              <a href=\"" <> escapeHtml srcUrl <> "\">"
