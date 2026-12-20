@@ -870,6 +870,9 @@ main = do
   (bNoEp, _) <- collectCuratedData pol mockCollectorTransport Nothing Nothing Nothing Nothing
   assert "Focus activity does not repeat a repository description"
     (not (null (csdFocus (ebSiteData bNoEp))) && all (T.null . fcardRecentChange) (csdFocus (ebSiteData bNoEp)))
+  assert "Featured retains the safe description fallback for the affected project"
+    (any (\c -> featName c == "alpha-tool" && featDescription c == "Open-source repository alpha-tool.")
+      (csdFeatured (ebSiteData bNoEp)))
   assert "Marketplace numeric and XML-ID aliases sharing id deduplicate in omTotalInstalls"
     (omTotalInstalls (csdOverview (ebSiteData bNoEp)) == 5000)
   assert "XML-ID direct 503 preserves warning when search fallback finds no exact match"
@@ -1323,20 +1326,22 @@ main = do
                 [ "{\"id\":", T.pack (show i), ",\"name\":\"rust-proj-", T.pack (show i)
                 , "\",\"html_url\":\"", httpsP, ghHost, "luceat-lux-vestra/rust-proj-", T.pack (show i)
                 , "\",\"description\":\"Rust tool\",\"language\":\"Rust\",\"homepage\":null,\"topics\":[],\"stargazers_count\":15,"
-                , "\"pushed_at\":\"", nowIso, "\",\"archived\":false,\"fork\":false,\"private\":false}]"
+                , "\"pushed_at\":\"", nowIso, "\",\"archived\":false,\"fork\":false,\"private\":false}"
                 ]
             | i <- [1 .. 5 :: Int]
             ]
         , "]"
         ]
-      slowMultiRepoTransport = HttpTransport $ \req -> do
-        advanceFake 1.5
+      slowMultiRepoTransport = HttpTransport $ \req ->
         case hreqUrl req of
           u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] fiveRustReposJson))
           u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] commitsJson))
           u | "/readme" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "README"))
           u | "/releases/latest" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] (TE.encodeUtf8 ("{\"tag_name\":\"v1.0.0\",\"draft\":false,\"prerelease\":false,\"published_at\":\"" <> nowIso <> "\"}"))))
-          u | "/api/v1/crates/" `T.isInfixOf` u -> modifyIORef' crateCallsRef (+1) >> pure (Right (HttpResponse 404 [] "not found"))
+          u | "/api/v1/crates/" `T.isInfixOf` u -> do
+            modifyIORef' crateCallsRef (+1)
+            advanceFake 1.5
+            pure (Right (HttpResponse 404 [] "not found"))
           u | "/search/issues" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "{\"total_count\":0,\"incomplete_results\":false,\"items\":[]}"))
           _ -> pure (Right (HttpResponse 200 [] "<rss><channel></channel></rss>"))
       fakeEnv = RuntimeEnv
@@ -1348,8 +1353,10 @@ main = do
   (bBudget, _) <- collectCuratedDataWithEnv pol fakeEnv tightDeadline Nothing Nothing Nothing Nothing
   cCalls <- readIORef crateCallsRef
   sCalls <- readIORef sleepCallsRef
-  assert "fake-clock shared budget halts slow multi-repo collection with CollectionBudgetExhausted"
-    (ebCollectionStatus bBudget == CollectionBudgetExhausted && cCalls < 5 && sCalls < 4)
+  assert "fake-clock shared budget halts adoption after exercising crates.io requests and pacing"
+    (omActiveProjects (csdOverview (ebSiteData bBudget)) == 5
+      && ebCollectionStatus bBudget == CollectionBudgetExhausted
+      && cCalls == 3 && sCalls == 2)
 
   -- With one live repository missing from discovery, exhaust the budget
   -- inside that final confirmation (there is no next iteration to detect it).
