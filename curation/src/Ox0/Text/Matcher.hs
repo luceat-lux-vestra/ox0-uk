@@ -62,11 +62,13 @@ hasAffirmativePhrase needle = go []
     negativeAfter =
       startsNegative . dropWhile (`elem` auxiliary) . take 6
     auxiliary = ["is", "are", "was", "were", "has", "have", "had", "been", "yet", "still", "remains"]
-    startsNegative ("not":rest) =
-      case dropWhile (`elem` auxiliary) rest of
-        (status:_) -> status `elem` ["available", "known", "provided", "included", "found", "identified", "performed", "run", "completed"]
-        [] -> False
-    startsNegative (word:_) = word `elem` ["no", "unknown", "unavailable", "pending", "missing", "absent"]
+    -- A leading negator is already evidence of denial; the following verb can
+    -- vary. Temporal "no longer occurs" describes a known problem, but "no
+    -- longer available" describes missing evidence. Additive "not only" and
+    -- "not just" do not deny the evidence they introduce.
+    startsNegative ("not":additive:_) | additive `elem` ["only", "just"] = False
+    startsNegative ("no":"longer":status:_) = status `elem` ["available", "known", "included"]
+    startsNegative (word:_) = word `elem` ["no", "not", "never", "unknown", "unavailable", "pending", "missing", "absent"]
     startsNegative [] = False
 
 -- | Case-insensitive whole-word phrase check in O(n) without regex backtracking.

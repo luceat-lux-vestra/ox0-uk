@@ -567,6 +567,22 @@ main = do
     (all (`notElem` deniesEvidence) disputedKinds && all (`notElem` pendingEvidence) disputedKinds
       && all (`elem` independentEvidence) disputedKinds)
 
+  let directNegationCases =
+        [ (SigEmpirical, "Benchmark has not been measured.")
+        , (SigTechnicalAnalysis, "Root cause not confirmed.")
+        , (SigReproduction, "Steps to reproduce: not verified.")
+        , (SigEmpirical, "Benchmark was not successfully performed.")
+        , (SigEmpirical, "Benchmark no longer available.")
+        ]
+      affirmativeLanguage =
+        [ (SigTechnicalAnalysis, "The race condition no longer occurs after the fix.")
+        , (SigEmpirical, "The benchmark not only measured rendering but also recorded startup.")
+        ]
+  assert "direct evidence negation is not limited to a fixed status vocabulary"
+    (all (\(signal, report) -> signal `notElem` detectImpactSignals report) directNegationCases)
+  assert "temporal resolution and additive phrasing can still describe affirmative evidence"
+    (all (\(signal, report) -> signal `elem` detectImpactSignals report) affirmativeLanguage)
+
   -- 12. Single-pass template slot substitution (no re-scanning inserted content)
   tmplRaw <- BS.readFile "../templates/index.html"
   cssRaw  <- BS.readFile "../site/styles.css"

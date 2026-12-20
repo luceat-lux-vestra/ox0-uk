@@ -373,7 +373,7 @@ stackage_fixture() {
     echo "FAIL: expected fallback identity mismatch to be rejected" >&2
     exit 1
   fi
-  grep -Fq 'Could not resolve the expected verified fallback' "$MOCK_STACKAGE/error"
+  grep -Fq 'expected verified fallback lts-24.73/GHC 9.10.3; received lts-24.74/GHC 9.10.4' "$MOCK_STACKAGE/error"
   test ! -e "$MOCK_STACKAGE/invalid"
 
   stackage_fixture lts-24.73 9.10.4 "$MOCK_STACKAGE/fallback"
@@ -381,7 +381,7 @@ stackage_fixture() {
     echo "FAIL: expected fallback compiler mismatch to be rejected" >&2
     exit 1
   fi
-  grep -Fq 'Could not resolve the expected verified fallback' "$MOCK_STACKAGE/error"
+  grep -Fq 'expected verified fallback lts-24.73/GHC 9.10.3; received lts-24.73/GHC 9.10.4' "$MOCK_STACKAGE/error"
   test ! -e "$MOCK_STACKAGE/invalid"
 )
 echo "PASS: Stackage resolver follows the verified series, checks fetch-error fallback and rejects a mismatched fallback"

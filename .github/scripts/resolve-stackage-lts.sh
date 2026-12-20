@@ -81,7 +81,8 @@ if [[ -n "$FALLBACK_REASON" ]]; then
   fetch_snapshot "$FALLBACK_URL"
   if ! read_compatible_snapshot "${FALLBACK_GHC_VERSION%.*}" >&2 ||
      [[ "$SNAPSHOT" != "$FALLBACK_SNAPSHOT" || "$GHC_VERSION" != "$FALLBACK_GHC_VERSION" ]]; then
-    echo "ERROR: Could not resolve the expected verified fallback $FALLBACK_SNAPSHOT." >&2
+    printf 'ERROR: Could not resolve the expected verified fallback %s/GHC %s; received %s/GHC %s.\n' \
+      "$FALLBACK_SNAPSHOT" "$FALLBACK_GHC_VERSION" "${SNAPSHOT:-unparsed}" "${GHC_VERSION:-unparsed}" >&2
     exit 1
   fi
   USED_FALLBACK=1

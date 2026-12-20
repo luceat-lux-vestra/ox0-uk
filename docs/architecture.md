@@ -59,7 +59,7 @@ Transitive dependencies can use bundled native code.
 
 - `Ox0.Crypto.Sha256`: FIPS 180-4 SHA-256 backed by the established `crypton` package, which builds
   bundled native code. The adapter uses the public byte-array provider matching
-  the resolved crypton major (`memory` for 1.x, `ram` for 2.x) and preserves raw
+  the resolved crypton release (`memory` for 1.0.x, `ram` for 1.1.x and 2.x) and preserves raw
   digest bytes and lowercase Base16 output.
 - `Ox0.Codec.StrictJson`: Closed-key strict JSON parser (`config/curation.json`)
   with duplicate-key, nesting-depth, and raw-exponent overflow rejection plus
