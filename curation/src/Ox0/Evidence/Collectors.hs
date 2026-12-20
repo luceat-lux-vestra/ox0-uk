@@ -1272,7 +1272,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
     recordCommit (seen, unique) entry =
       case lookupPath ["sha"] (fst entry) of
         Just (String raw)
-          | T.length raw == 40 && T.all isHexDigit raw ->
+          | T.compareLength raw 40 == EQ && T.all isHexDigit raw ->
               let key = T.toLower raw
               in if Set.member key seen
                    then (seen, unique)

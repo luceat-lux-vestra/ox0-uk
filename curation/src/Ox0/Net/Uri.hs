@@ -78,10 +78,10 @@ validateHostOnly raw =
       labels = T.splitOn "." h
       validLabel l =
         not (T.null l)
-          && T.length l <= 63
+          && T.compareLength l 63 /= GT
           && not ("-" `T.isPrefixOf` l)
           && not ("-" `T.isSuffixOf` l)
-  in if T.null h || T.length h > 253 || T.any (not . validChar) h || not (all validLabel labels)
+  in if T.null h || T.compareLength h 253 == GT || T.any (not . validChar) h || not (all validLabel labels)
        then Left ("invalid bare hostname: " <> T.unpack raw)
        else Right (T.toLower h)
 
