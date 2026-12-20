@@ -300,3 +300,49 @@ EXPECTED_SHA=0123456789abcdef0123456789abcdef01234567
   fi
   grep -Fq 'require a valid main-branch workflow revision' "$TMP_DIR/not-main.log"
 )
+
+# Run the same resolver used by CI and Pages against local snapshot fixtures.
+mkdir "$TMP_DIR/mock-stackage"
+cat > "$TMP_DIR/mock-stackage/curl" <<'MOCK_CURL'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${@: -3:1}" in
+  https://www.stackage.org/lts/cabal.config) fixture="$MOCK_STACKAGE/latest" ;;
+  https://www.stackage.org/lts-24.73/cabal.config) fixture="$MOCK_STACKAGE/fallback" ;;
+  *) exit 1 ;;
+esac
+cp "$fixture" "${@: -1}"
+MOCK_CURL
+chmod +x "$TMP_DIR/mock-stackage/curl"
+
+stackage_fixture() {
+  printf '%s\n' "-- Stackage snapshot from: https://www.stackage.org/snapshot/$1" \
+    "with-compiler: ghc-$2" 'constraints: liquidhaskell ==0.9.10.1.2' > "$3"
+}
+(
+  export MOCK_STACKAGE="$TMP_DIR/mock-stackage"
+  export PATH="$MOCK_STACKAGE:$PATH"
+  export GITHUB_OUTPUT="$MOCK_STACKAGE/outputs"
+  stackage_fixture lts-24.74 9.10.4 "$MOCK_STACKAGE/latest"
+  stackage_fixture lts-24.73 9.10.3 "$MOCK_STACKAGE/fallback"
+  bash "$SCRIPT_DIR/resolve-stackage-lts.sh" --output "$MOCK_STACKAGE/selected"
+  grep -Fxq 'snapshot=lts-24.74' "$GITHUB_OUTPUT"
+  grep -Fxq 'used_fallback=0' "$GITHUB_OUTPUT"
+
+  stackage_fixture lts-25.0 9.12.5 "$MOCK_STACKAGE/latest"
+  : > "$GITHUB_OUTPUT"
+  bash "$SCRIPT_DIR/resolve-stackage-lts.sh" --output "$MOCK_STACKAGE/selected"
+  grep -Fxq 'snapshot=lts-24.73' "$GITHUB_OUTPUT"
+  grep -Fxq 'ghc_version=9.10.3' "$GITHUB_OUTPUT"
+  grep -Fxq 'used_fallback=1' "$GITHUB_OUTPUT"
+  grep -Fq 'snapshot/lts-24.73' "$MOCK_STACKAGE/selected"
+
+  stackage_fixture lts-24.74 9.10.4 "$MOCK_STACKAGE/fallback"
+  if bash "$SCRIPT_DIR/resolve-stackage-lts.sh" --output "$MOCK_STACKAGE/invalid" > "$MOCK_STACKAGE/error" 2>&1; then
+    echo "FAIL: expected fallback identity mismatch to be rejected" >&2
+    exit 1
+  fi
+  grep -Fq 'Could not resolve the expected verified fallback' "$MOCK_STACKAGE/error"
+  test ! -e "$MOCK_STACKAGE/invalid"
+)
+echo "PASS: Stackage resolver follows the verified series and rejects a mismatched fallback"

@@ -1,6 +1,6 @@
 packages: .
 
--- Toolchain version is resolved automatically from Stackage latest LTS (CHANNEL)
+-- Toolchain version is resolved automatically from the proof-compatible Stackage LTS channel
 -- via .github/scripts/resolve-stackage-lts.sh -> cabal.project.freeze.
 -- LiquidHaskell plugin verification (+verify-proofs) is ON by default; no split proof/prod drift.
 tests: True

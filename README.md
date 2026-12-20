@@ -5,7 +5,7 @@
 ## Architecture Overview
 
 1. **Layer 1 — LiquidHaskell Proof Core (`curation/src-proof/Ox0/Proof/`)**
-   Verified at compile time with Z3 SMT against the latest Stackage LTS toolchain (`--reflection --ple`):
+   Verified at compile time with Z3 SMT against the resolved, proof-compatible Stackage LTS toolchain (`--reflection --ple`):
    - `Ox0.Proof.Selection` — Bounded Top-N selection proving cardinality (`len v <= n`), subset soundness, strict descending order, and dual-key uniqueness.
    - `Ox0.Proof.Focus` — Fixed-point aggregate Focus score cap, integer half-life decay, basis-point switch margin, and hysteresis challenge state machine.
    - `Ox0.Proof.Featured` — Adoption band bounds, minimum score threshold soundness, slot bounds, and strict descending sort order.
@@ -28,7 +28,7 @@
 ## Local Commands (Stackage LTS GHC + Z3)
 
 ```bash
-# 1. Resolve Stackage latest LTS snapshot (optional; uses lts-24.73 fallback if needed)
+# 1. Resolve Stackage LTS (initially tries latest; reports lts-24.73 fallback if incompatible)
 bash .github/scripts/resolve-stackage-lts.sh
 
 # 2. Verify LiquidHaskell proofs + negative proof check

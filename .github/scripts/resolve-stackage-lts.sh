@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Resolve the latest Stackage LTS snapshot (EG-DEP-001 CHANNEL policy) that
+# Resolve the latest Stackage LTS snapshot in the verified GHC series that
 # includes LiquidHaskell, write curation/cabal.project.freeze, and emit
 # `snapshot` and `ghc_version` outputs for GitHub Actions (or stdout locally).
 #
@@ -8,6 +8,9 @@
 set -euo pipefail
 
 FALLBACK_SNAPSHOT="lts-24.73"
+# Admit a new GHC series only after the full baseline, negative control and
+# native checks pass on that series. LTS 25.0 failed the baseline on 9.12.5.
+VERIFIED_GHC_SERIES="9.10"
 LTS_URL="https://www.stackage.org/lts/cabal.config"
 FALLBACK_URL="https://www.stackage.org/${FALLBACK_SNAPSHOT}/cabal.config"
 
@@ -44,30 +47,41 @@ fetch_snapshot() {
     "$url" -o "$TMP_CFG"
 }
 
+read_compatible_snapshot() {
+  SNAPSHOT="$(sed -nE 's|^-- Stackage snapshot from: https?://www\.stackage\.org/snapshot/([a-zA-Z0-9._-]+).*|\1|p' "$TMP_CFG" | head -n 1)"
+  GHC_VERSION="$(sed -nE 's|^with-compiler:[[:space:]]*ghc-([0-9]+\.[0-9]+\.[0-9]+).*|\1|p' "$TMP_CFG" | head -n 1)"
+  GHC_MAJOR="${GHC_VERSION%.*}"
+
+  if [[ -z "$SNAPSHOT" || -z "$GHC_VERSION" ]]; then
+    echo "Could not parse the snapshot or GHC version."
+    return 1
+  elif [[ "$GHC_MAJOR" != "$VERIFIED_GHC_SERIES" ]]; then
+    echo "$SNAPSHOT uses GHC $GHC_VERSION outside verified series $VERIFIED_GHC_SERIES."
+    return 1
+  elif ! grep -Eq '(^|[[:space:],])liquidhaskell[[:space:]]*==' "$TMP_CFG"; then
+    echo "$SNAPSHOT does not include LiquidHaskell."
+    return 1
+  fi
+}
+
 USED_FALLBACK=0
 if ! fetch_snapshot "$LTS_URL"; then
-  echo "::warning::Failed to fetch ${LTS_URL}; falling back to ${FALLBACK_SNAPSHOT}." >&2
+  FALLBACK_REASON="Failed to fetch $LTS_URL."
+elif ! read_compatible_snapshot >&2; then
+  FALLBACK_REASON="Latest Stackage LTS has no verified proof toolchain."
+else
+  FALLBACK_REASON=""
+fi
+
+if [[ -n "$FALLBACK_REASON" ]]; then
+  echo "::warning::$FALLBACK_REASON Falling back to verified $FALLBACK_SNAPSHOT." >&2
   fetch_snapshot "$FALLBACK_URL"
+  if ! read_compatible_snapshot >&2 || [[ "$SNAPSHOT" != "$FALLBACK_SNAPSHOT" ]]; then
+    echo "ERROR: Could not resolve the expected verified fallback $FALLBACK_SNAPSHOT." >&2
+    exit 1
+  fi
   USED_FALLBACK=1
-elif ! grep -Eq '(^|[[:space:],])liquidhaskell[[:space:]]*==' "$TMP_CFG"; then
-  echo "::warning::Latest Stackage LTS does not yet include liquidhaskell; falling back to ${FALLBACK_SNAPSHOT}." >&2
-  fetch_snapshot "$FALLBACK_URL"
-  USED_FALLBACK=1
 fi
-
-if ! grep -Eq '(^|[[:space:],])liquidhaskell[[:space:]]*==' "$TMP_CFG"; then
-  echo "ERROR: Resolved Stackage snapshot does not contain liquidhaskell." >&2
-  exit 1
-fi
-
-SNAPSHOT="$(sed -nE 's|^-- Stackage snapshot from: https?://www\.stackage\.org/snapshot/([a-zA-Z0-9._-]+).*|\1|p' "$TMP_CFG" | head -n 1)"
-GHC_VERSION="$(sed -nE 's|^with-compiler:[[:space:]]*ghc-([0-9]+\.[0-9]+\.[0-9]+).*|\1|p' "$TMP_CFG" | head -n 1)"
-
-if [[ -z "$SNAPSHOT" || -z "$GHC_VERSION" ]]; then
-  echo "ERROR: Could not parse snapshot ('${SNAPSHOT}') or GHC version ('${GHC_VERSION}') from Stackage cabal.config." >&2
-  exit 1
-fi
-GHC_MAJOR="$(printf '%s' "$GHC_VERSION" | sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/')"
 
 mkdir -p "$(dirname -- "$FREEZE_FILE")"
 # Strip `with-compiler:` from cabal.project.freeze (haskell-actions/setup installs the
