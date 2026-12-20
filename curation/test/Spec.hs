@@ -104,6 +104,7 @@ import Ox0.Site.Staging (loadPublicArtifacts, stagePublicArtifacts, writeAtomic)
 import Ox0.Text.Matcher
   ( ImpactSignalKey (..)
   , detectImpactSignals
+  , hasWordPhrase
   )
 import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink, doesDirectoryExist, doesFileExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure)
@@ -510,6 +511,22 @@ main = do
   let sigs = detectImpactSignals "Steps to reproduce: expected 12ms actual 48ms root cause stack trace ```code```"
   assert "detectImpactSignals finds reproduction + expected/actual + measurement"
     (SigReproduction `elem` sigs && SigExpectedActual `elem` sigs && SigMeasurement `elem` sigs)
+
+  let advisoryNoise = detectImpactSignals
+        "Fixed in version 2.1. The lifecycle comparison was measured, and the actual scope was what we expected."
+      distantPair = detectImpactSignals ("Expected " <> T.replicate 26 "context " <> "actual")
+      measuredReport = detectImpactSignals
+        "Tested on Linux. Lifecycle trace captured. Expected 12ms; actual 48ms. Measured latency was 48ms."
+      evidenceKinds = [SigEnvironment, SigTechnicalAnalysis, SigExpectedActual, SigEmpirical, SigMeasurement]
+  assert "unrelated generic words, reversed pairs and distant terms are not concrete Impact evidence"
+    (all (`notElem` advisoryNoise) evidenceKinds && SigExpectedActual `notElem` distantPair)
+  assert "word phrases match across case and punctuation, but not partial words"
+    (hasWordPhrase "tested on" "TESTED-ON Linux" && not (hasWordPhrase "test" "latest"))
+  assert "contextual Impact terminology and a nearby expected/actual pair retain evidence"
+    (all (`elem` measuredReport) evidenceKinds)
+  assert "measurement grammar accepts one decimal separator and one sentence period"
+    (all (elem SigMeasurement . detectImpactSignals) ["24ms.", "1.5 GB.", ".5 sec"]
+      && all (notElem SigMeasurement . detectImpactSignals) ["24ms...", "1.2.3 GB", "3..2ms", "1.5 GB..."])
 
   -- 12. Single-pass template slot substitution (no re-scanning inserted content)
   tmplRaw <- BS.readFile "../templates/index.html"
