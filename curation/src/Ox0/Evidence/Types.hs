@@ -32,7 +32,6 @@ data OverviewMetrics = OverviewMetrics
   , omPublishingDomains :: !Integer
   , omDomainsNote       :: !Text
   , omUpstreamCount     :: !Integer
-  , omUpstreamNote      :: !Text
   } deriving (Eq, Show)
 
 data FocusCard = FocusCard

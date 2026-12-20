@@ -463,7 +463,7 @@ main = do
   tmplTxt <- case TE.decodeUtf8' tmplRaw of
     Right t  -> pure t
     Left err -> putStrLn ("FAIL: template utf8: " <> show err) >> exitFailure
-  let sampleOverview = OverviewMetrics 12 "EP public repos" 7245 "crates.io · JetBrains Marketplace" 3 "ek · r2a · blog.ox0.uk" 105 "Public GitHub PRs & issues"
+  let sampleOverview = OverviewMetrics 12 "EP public repos" 7245 "crates.io · JetBrains Marketplace" 3 "ek · r2a · blog.ox0.uk" 105
       maliciousData = CuratedSiteData
         { csdGeneratedAt  = "2026-12-17T00:00:00Z"
         , csdOverview     = sampleOverview
@@ -487,6 +487,20 @@ main = do
               && "/oxide-batch/commits\"" `T.isInfixOf` htmlOut)
           assert "renderPublicSite renders formatted overview installs and crates.io badge"
             ("7,245+" `T.isInfixOf` htmlOut && "v0.7.0" `T.isInfixOf` htmlOut && "crates.io downloads" `T.isInfixOf` htmlOut)
+
+  let impactOverviewCheck html =
+        "<dt>Engineering Impact</dt>" `T.isInfixOf` html
+          && "href=\"#impact\">View evidence" `T.isInfixOf` html
+          && "id=\"impact\"" `T.isInfixOf` html
+          && not ("Upstream Contributions" `T.isInfixOf` html || ">105+</dd>" `T.isInfixOf` html)
+  assert "normal site has qualitative Impact overview linked to existing evidence"
+    (case renderPublicSite pol tmplTxt cssRaw maliciousData of
+       Right a -> either (const False) impactOverviewCheck (TE.decodeUtf8' (pasIndexHtml a))
+       Left _  -> False)
+  assert "SafeShell preserves the same qualitative Impact navigation"
+    (case renderSafeShell pol tmplTxt cssRaw of
+       Right a -> either (const False) impactOverviewCheck (TE.decodeUtf8' (pasIndexHtml a))
+       Left _  -> False)
 
   -- 13. Public 4-File Site Contract validation + entity/split-tag obfuscation + extra-file rejection
   eArt <- loadPublicArtifacts "../site"
@@ -712,7 +726,7 @@ main = do
       && SigMeasurement `elem` detectImpactSignals "Completed in 2.5 sec.")
 
   -- 20. Regression: Render avoids 0+ and emits safe non-empty fallback cards on empty sections
-  let emptyOverview = OverviewMetrics 0 "Refresh pending" 0 "crates.io · plugins.jetbrains.com" 3 "ek · r2a · blog.ox0.uk" 0 "Public GitHub PRs & issues"
+  let emptyOverview = OverviewMetrics 0 "Refresh pending" 0 "crates.io · plugins.jetbrains.com" 3 "ek · r2a · blog.ox0.uk" 0
       emptySiteData = CuratedSiteData "2026-12-19T00:00:00Z" emptyOverview [] [] [] []
   case renderPublicSite pol tmplTxt cssRaw emptySiteData of
     Left err -> putStrLn ("FAIL: renderPublicSite empty safe shell: " <> err) >> exitFailure

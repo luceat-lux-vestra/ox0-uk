@@ -124,12 +124,7 @@ renderSafeShellOverview pol =
        , "            <dd class=\"num\">" <> escapeHtml (formatWithCommas domainCount) <> "</dd>"
        , "            <dd class=\"metric-note\">" <> escapeHtml domainNote <> "</dd>"
        , "          </div>"
-       , "          <div class=\"metric-cell\">"
-       , "            <dt>Upstream Contributions</dt>"
-       , "            <dd class=\"num\">—</dd>"
-       , "            <dd class=\"metric-note\">Public sync pending</dd>"
-       , "          </div>"
-       ]
+       ] <> renderImpactOverviewCard
 
 -- | Single-pass template substitution: scans only the original template text and
 -- never re-scans substituted values for template slot tokens.
@@ -206,10 +201,15 @@ renderOverviewMetrics om =
     , "            <dd class=\"num\">" <> escapeHtml (formatWithCommas (omPublishingDomains om)) <> "</dd>"
     , "            <dd class=\"metric-note\">" <> escapeHtml (omDomainsNote om) <> "</dd>"
     , "          </div>"
-    , "          <div class=\"metric-cell\">"
-    , "            <dt>Upstream Contributions</dt>"
-    , "            <dd class=\"num\">" <> escapeHtml (formatCountPlus (omUpstreamCount om)) <> "</dd>"
-    , "            <dd class=\"metric-note\">" <> escapeHtml (omUpstreamNote om) <> "</dd>"
+    ] <> renderImpactOverviewCard
+
+renderImpactOverviewCard :: Text
+renderImpactOverviewCard =
+  T.unlines
+    [ "          <div class=\"metric-cell\">"
+    , "            <dt>Engineering Impact</dt>"
+    , "            <dd class=\"metric-qualitative\">Fixes, reports &amp; benchmarks</dd>"
+    , "            <dd class=\"metric-note\"><a class=\"text-link\" href=\"#impact\">View evidence <span aria-hidden=\"true\">→</span></a></dd>"
     , "          </div>"
     ]
 

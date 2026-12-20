@@ -631,7 +631,6 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
         , omPublishingDomains = domainCount
         , omDomainsNote       = domainHosts
         , omUpstreamCount     = max (toInteger (length impactCards)) upCount
-        , omUpstreamNote      = "Public GitHub PRs & issues"
         }
 
       siteData = CuratedSiteData
@@ -1157,6 +1156,12 @@ lookupPath [] v = Just v
 lookupPath (k:ks) (Object o) = KM.lookup k o >>= lookupPath ks
 lookupPath _ _ = Nothing
 
+data CommitActivityResult = CommitActivityResult
+  !(Maybe Integer, Integer, Bool)
+  !(Maybe (UTCTime, Text))
+  ![CollectionWarning]
+  !Bool
+
 data RepoEvResult = RepoEvResult !Integer !ProjectEvidence ![CollectionWarning] ![CollectionWarning]
 
 fetchProjectEvidence
@@ -1185,7 +1190,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
           pure (RepoEvResult (dpId p) emptyEvidence [CollectionWarning (dpName p) "collection time budget exhausted before project evidence"] [])
         else do
           let baseRepoUrl = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> dpName p
-          ((mCommitsN, activeDaysN, isLowerBound), mChange, w1, wasCapped) <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
+          CommitActivityResult (mCommitsN, activeDaysN, isLowerBound) mChange w1 wasCapped <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
           (hasDoc,   w2) <- fetchHasReadme (baseRepoUrl <> "/readme")
           (mRel,     w3) <- fetchStableRelease (baseRepoUrl <> "/releases/latest")
           let ev = ProjectEvidence mCommitsN mChange activeDaysN isLowerBound wasCapped hasDoc mRel
@@ -1220,7 +1225,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
 
         goPage page hasAny countAcc daysAcc changeAcc warnsAcc
           | page > maxCommitPages =
-              pure ((Just countAcc, toInteger (Set.size daysAcc), True), changeAcc, reverse warnsAcc, True)
+              pure (CommitActivityResult (Just countAcc, toInteger (Set.size daysAcc), True) changeAcc (reverse warnsAcc) True)
           | otherwise = do
               let url = baseUrl <> "&page=" <> T.pack (show page)
               res <- budgetedRequest ctx (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
@@ -1242,14 +1247,14 @@ fetchProjectEvidence pol now ctx mToken projects = do
                           exhausted    = length arr < 100
                           saturated    = nextCount >= minCompleted && toInteger (Set.size nextDays) >= maxUsefulDays
                       in if exhausted
-                           then pure ((Just nextCount, toInteger (Set.size nextDays), not (null nextWarns)), nextChange, reverse nextWarns, False)
+                           then pure (CommitActivityResult (Just nextCount, toInteger (Set.size nextDays), not (null nextWarns)) nextChange (reverse nextWarns) False)
                            else if saturated
-                             then pure ((Just nextCount, toInteger (Set.size nextDays), True), nextChange, reverse nextWarns, False)
+                             then pure (CommitActivityResult (Just nextCount, toInteger (Set.size nextDays), True) nextChange (reverse nextWarns) False)
                              else goPage (page + 1) nextHasAny nextCount nextDays nextChange nextWarns
-                    Left err -> pure (partialResult hasAny countAcc daysAcc, changeAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), False)
-                Right resp | hresStatus resp == 409 && page == 1 -> pure ((Just 0, 0, False), changeAcc, reverse warnsAcc, False)
-                Right resp -> pure (partialResult hasAny countAcc daysAcc, changeAcc, reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc), False)
-                Left err   -> pure (partialResult hasAny countAcc daysAcc, changeAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), False)
+                    Left err -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) False)
+                Right resp | hresStatus resp == 409 && page == 1 -> pure (CommitActivityResult (Just 0, 0, False) changeAcc (reverse warnsAcc) False)
+                Right resp -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc)) False)
+                Left err   -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) False)
 
     recentChange val = do
       ts <- extractCommitTime val

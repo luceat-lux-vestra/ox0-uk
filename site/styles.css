@@ -295,6 +295,14 @@ p {
   letter-spacing: -0.02em;
 }
 
+.metric-cell dd.metric-qualitative {
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
 .metric-cell dd.metric-note {
   margin-top: 4px;
   font-size: 0.8rem;
