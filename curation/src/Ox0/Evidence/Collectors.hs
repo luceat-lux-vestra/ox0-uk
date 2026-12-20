@@ -43,7 +43,7 @@ import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime, parseTimeM)
 import qualified Data.Vector as V
 import Ox0.Codec.StrictJson (decodeStrictJson)
-import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries)
+import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntriesFrom)
 import Ox0.Crypto.Sha256 (sha256)
 import Ox0.Evidence.Types
 import Ox0.Net.Http
@@ -1484,7 +1484,7 @@ fetchPublications pol now ctx = do
         Right resp | hresStatus resp /= 200 ->
           pure ([], [CollectionWarning (psHost src) ("HTTP " <> T.pack (show (hresStatus resp)))])
         Right resp ->
-          case parseFeedEntries (pubMaxFeedBytes pubCfg) (pubMaxItemsPerFeed pubCfg) (hresBody resp) of
+          case parseFeedEntriesFrom url (pubMaxFeedBytes pubCfg) (pubMaxItemsPerFeed pubCfg) (hresBody resp) of
             Left err ->
               pure ([], [CollectionWarning (psHost src) (T.pack err)])
             Right entries ->

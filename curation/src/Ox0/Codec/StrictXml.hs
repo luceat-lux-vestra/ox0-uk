@@ -15,6 +15,7 @@ module Ox0.Codec.StrictXml
   ( FeedEntry (..)
   , parseSitemapUrls
   , parseFeedEntries
+  , parseFeedEntriesFrom
   ) where
 
 import Control.Monad (unless, when)
@@ -28,6 +29,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Lazy as TL
 import Data.XML.Types (Name (..))
+import Network.URI (URI, parseURI, parseURIReference, relativeTo)
 import Text.XML
   ( Document (..)
   , Element (..)
@@ -281,7 +283,15 @@ parseSitemapUrls maxBytes maxUrls raw = do
 
 -- | Parse RSS 2.0, RSS 1.0 (RDF), or Atom 1.0 feed entries strictly.
 parseFeedEntries :: Int -> Int -> ByteString -> Either String [FeedEntry]
-parseFeedEntries maxBytes maxItems raw = do
+parseFeedEntries = parseFeedEntriesAt Nothing
+
+-- | The fetched document URL is the initial base for Atom relative links.
+-- The caller still validates the resolved link against the source's public host.
+parseFeedEntriesFrom :: Text -> Int -> Int -> ByteString -> Either String [FeedEntry]
+parseFeedEntriesFrom source = parseFeedEntriesAt (parseURI (T.unpack source))
+
+parseFeedEntriesAt :: Maybe URI -> Int -> Int -> ByteString -> Either String [FeedEntry]
+parseFeedEntriesAt base maxBytes maxItems raw = do
   doc <- parseStrictXml maxBytes raw
   let root   = documentRoot doc
       rName  = elementName root
@@ -290,7 +300,7 @@ parseFeedEntries maxBytes maxItems raw = do
   case (rLocal, rNs) of
     ("feed", ns) | ns `elem` [Nothing, Just atomNs] ->
       let entries = filter (hasName ns "entry") (childElements root)
-      in Right (map (extractAtomEntry ns) (take maxItems entries))
+      in Right (map (extractAtomEntry ns (atomBase base root)) (take maxItems entries))
 
     ("rss", Nothing) ->
       case filter (hasName Nothing "channel") (childElements root) of
@@ -307,11 +317,11 @@ parseFeedEntries maxBytes maxItems raw = do
     _ ->
       Left ("unsupported XML feed root element: <" <> T.unpack rLocal <> ">")
 
-extractAtomEntry :: Maybe Text -> Element -> FeedEntry
-extractAtomEntry ns el =
+extractAtomEntry :: Maybe Text -> Maybe URI -> Element -> FeedEntry
+extractAtomEntry ns base el =
   let kids  = childElements el
       title = firstChildText ns "title" kids
-      link  = pickAtomLink ns kids
+      link  = pickAtomLink ns (atomBase base el) kids
       pub   = firstNonEmpty
                 [ firstChildText ns "published" kids
                 , firstChildText ns "updated" kids
@@ -320,21 +330,32 @@ extractAtomEntry ns el =
 
 -- | Select only Atom links whose @rel@ is omitted or @"alternate"@; never
 -- fall back to @rel="self"@ or @rel="enclosure"@ machine URLs.
-pickAtomLink :: Maybe Text -> [Element] -> Text
-pickAtomLink ns kids =
+pickAtomLink :: Maybe Text -> Maybe URI -> [Element] -> Text
+pickAtomLink ns base kids =
   let links = filter (hasName ns "link") kids
       hrefOf e = fmap T.strip (attrValue "href" e)
       relOf e  = fmap (T.toLower . T.strip) (attrValue "rel" e)
       alternates =
         [ h
         | e <- links
-        , Just h <- [hrefOf e]
-        , not (T.null h)
+        , Just href <- [hrefOf e]
+        , not (T.null href)
         , relOf e `elem` [Nothing, Just "alternate"]
+        , Just h <- [T.pack . show <$> resolveAtomUrl (atomBase base e) href]
         ]
   in case alternates of
        (h:_) -> h
        []    -> ""
+
+atomBase :: Maybe URI -> Element -> Maybe URI
+atomBase prior el =
+  case Map.lookup (Name "base" (Just (httpP <> "www.w3.org/XML/1998/namespace")) (Just "xml")) (elementAttributes el) of
+    Nothing -> prior
+    Just b  -> resolveAtomUrl prior (T.strip b)
+
+resolveAtomUrl :: Maybe URI -> Text -> Maybe URI
+resolveAtomUrl Nothing raw = parseURI (T.unpack raw)
+resolveAtomUrl (Just base) raw = fmap (`relativeTo` base) (parseURIReference (T.unpack raw))
 
 extractRss2Item :: Element -> FeedEntry
 extractRss2Item el =

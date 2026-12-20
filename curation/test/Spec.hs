@@ -21,7 +21,7 @@ import Data.Time (UTCTime (..), addDays, addUTCTime, fromGregorian, getCurrentTi
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Ox0.Codec.StrictJson (decodeStrictJson, requireExactInteger, requireStrictlyAscending)
-import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries, parseSitemapUrls)
+import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries, parseFeedEntriesFrom, parseSitemapUrls)
 import Ox0.Crypto.Sha256 (sha256Hex)
 import qualified Data.Map.Strict as Map
 import Ox0.Evidence.Collectors
@@ -358,6 +358,22 @@ main = do
   let wrappedLocSitemap = TE.encodeUtf8 ("<?xml version=\"1.0\"?><urlset xmlns=\"" <> smapNs <> "\"><wrapper><loc>" <> httpsP <> oxHost <> "/</loc></wrapper></urlset>")
   assert "parseSitemapUrls rejects misplaced <loc> inside wrapper element"
     (case parseSitemapUrls 65536 10 wrappedLocSitemap of Left _ -> True; Right _ -> False)
+
+  let withAtomBases = TE.encodeUtf8 $ T.concat
+        [ "<feed xml:base=\"/posts/\">"
+        , "<entry xml:base=\"2026/\"><title>Relative article</title>"
+        , "<link rel=\"self\" href=\"feed.xml\"/>"
+        , "<link xml:base=\"dec/\" href=\"article/\"/></entry>"
+        , "<entry><title>External base</title><link xml:base=\"", httpsP
+        , "external.example/\" href=\"other/\"/></entry></feed>"
+        ]
+  assert "Atom resolves inherited xml:base and keeps the publication host gate"
+    (case parseFeedEntriesFrom (httpsP <> blogHost <> "/feed.atom") 65536 10 withAtomBases of
+       Right [local, external] ->
+         feLink local == httpsP <> blogHost <> "/posts/2026/dec/article/"
+           && isEligibleFeedEntry blogHost local
+           && not (isEligibleFeedEntry blogHost external)
+       _ -> False)
 
   let rssWithAtomExt = TE.encodeUtf8 ("<rss xmlns:atom=\"" <> atomNs <> "\"><channel><item><atom:link href=\"" <> httpsP <> blogHost <> "/self.xml\"/><title>Core Title</title><link>" <> realUrl <> "</link><pubDate>2026-12-18</pubDate></item></channel></rss>")
   assert "parseFeedEntries ignores namespaced atom:link when reading RSS core link"
