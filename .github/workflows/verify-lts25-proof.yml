@@ -143,13 +143,15 @@ jobs:
           path = Path(root) / "src-proof" / "Ox0" / "Proof" / (module + ".hs")
           old, new = {
               "Selection": ("pickDistinctVerified n Set.empty Set.empty (sortDesc xs)",
-                            "pickDistinctVerified (n + 1) Set.empty Set.empty (sortDesc xs)"),
-              "Impact": ("(ipReportSlots pol)", "(ipReportSlots pol + 1)"),
+                            "pickDistinctVerified (n - (-1)) Set.empty Set.empty (sortDesc xs)"),
+              "Impact": ("(ipReportSlots pol)", "(ipReportSlots pol - (-1))"),
           }[module]
           source = path.read_text()
           assert source.count(old) == 1, old
           path.write_text(source.replace(old, new, 1))
           PY_MUTATION
+            ghc -fno-code -Wall -Werror "$trial/src-proof/Ox0/Proof/$module.hs"
+            echo "PASS: plain GHC accepted the $module mutant before proof checking"
             if (cd "$trial" && cabal build lib:proof-core --flags="+verify-proofs" --ghc-options="-Werror" -j5) > "$trial/check.log" 2>&1; then
               echo "FAIL: LiquidHaskell accepted the deliberately wrong $module bound"
               exit 1
