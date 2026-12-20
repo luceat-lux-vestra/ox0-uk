@@ -19,6 +19,7 @@ module Ox0.Codec.StrictXml
   ) where
 
 import Control.Monad (unless, when)
+import qualified Data.Bifunctor as Bifunctor
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Char (isAscii, isSpace, ord)
@@ -96,8 +97,23 @@ parseStrictXml maxBytes raw
 --   * reserved case variants of the XML processing instruction target
 --   * missing whitespace between adjacent XML attributes or XML-declaration pseudo-attributes
 rejectDtdOrEntity :: Text -> Either String ()
-rejectDtdOrEntity = go
+rejectDtdOrEntity original = Bifunctor.first reportPosition (go original)
   where
+    -- Internal positions are original suffixes, so the successful scan does
+    -- no line/column bookkeeping. Resolve the position only on failure.
+    reportPosition (suffix, message) =
+      let sourceBytes = TE.encodeUtf8 original
+          offset = BS.length sourceBytes - BS.length (TE.encodeUtf8 suffix)
+          prefix = TE.decodeUtf8 (BS.take offset sourceBytes)
+          (line, column, _) = T.foldl' advancePosition (1, 1, False) prefix
+      in "XML at line " <> show line <> ", column " <> show column <> ": " <> message
+
+    advancePosition :: (Int, Int, Bool) -> Char -> (Int, Int, Bool)
+    advancePosition (!line, _, _) '\r' = (line + 1, 1, True)
+    advancePosition (!line, _, True) '\n' = (line, 1, False)
+    advancePosition (!line, _, False) '\n' = (line + 1, 1, False)
+    advancePosition (!line, !column, _) _ = (line, column + 1, False)
+
     go t =
       let (_, rest) = T.breakOn "<" t
       in if T.null rest
@@ -111,15 +127,15 @@ rejectDtdOrEntity = go
                     else do
                       let target = T.takeWhile (not . isSpace) piBody
                       when (target /= "xml" && T.toLower target == "xml") $
-                        Left "reserved XML processing instruction target; XML declaration must be lowercase"
+                        Left (afterPi, "reserved XML processing instruction target; XML declaration must be lowercase")
                       when (target == "xml") $
-                        checkPseudoAttrSep piBody
+                        Bifunctor.first (rest,) (checkPseudoAttrSep piBody)
                       go (T.drop 2 after)
              else if "<!--" `T.isPrefixOf` rest
                then
                  let (commentBody, after) = T.breakOn "-->" (T.drop 4 rest)
                  in if T.null after || "--" `T.isInfixOf` commentBody || "-" `T.isSuffixOf` commentBody
-                      then Left "invalid XML comment"
+                      then Left (rest, "invalid XML comment")
                       else go (T.drop 3 after)
                else if "<![CDATA[" `T.isPrefixOf` rest
                  then
@@ -137,9 +153,9 @@ rejectDtdOrEntity = go
                                _                       -> False
                            _ -> False
                    in if "<!doctype" `T.isPrefixOf` headLow || "<!entity" `T.isPrefixOf` headLow
-                        then Left "XML DTD/ENTITY declarations are forbidden"
+                        then Left (rest, "XML DTD/ENTITY declarations are forbidden")
                         else if hasInvalidTagWs
-                          then Left "XML whitespace immediately after '<' or '</' is forbidden"
+                          then Left (rest, "XML whitespace immediately after '<' or '</' is forbidden")
                           else scanStartTag afterLt
 
     checkPseudoAttrSep :: Text -> Either String ()
@@ -162,10 +178,10 @@ rejectDtdOrEntity = go
                   | c == '"' || c == '\'' -> loop (Just c) r
                   | otherwise             -> loop Nothing r
 
-    scanStartTag :: Text -> Either String ()
+    scanStartTag :: Text -> Either (Text, String) ()
     scanStartTag = loop Nothing
       where
-        loop :: Maybe Char -> Text -> Either String ()
+        loop :: Maybe Char -> Text -> Either (Text, String) ()
         loop mQuote s =
           case T.uncons s of
             Nothing -> Right ()
@@ -177,7 +193,7 @@ rejectDtdOrEntity = go
                         Nothing -> Right ()
                         Just (nextC, _)
                           | isSpace nextC || nextC == '>' || nextC == '/' -> loop Nothing r
-                          | otherwise -> Left "missing required whitespace between XML attributes"
+                          | otherwise -> Left (r, "missing required whitespace between XML attributes")
                   | otherwise -> loop mQuote r
                 Nothing
                   | c == '>'            -> go r
@@ -185,7 +201,7 @@ rejectDtdOrEntity = go
                   | c == '/' ->
                       case T.uncons r of
                         Just (c2, _) | isSpace c2 ->
-                          Left "XML whitespace between '/' and '>' in empty-element tag is forbidden"
+                          Left (r, "XML whitespace between '/' and '>' in empty-element tag is forbidden")
                         _ -> loop Nothing r
                   | c == '<'            -> go s
                   | otherwise           -> loop Nothing r

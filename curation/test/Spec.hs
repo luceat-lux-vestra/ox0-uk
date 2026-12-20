@@ -1806,6 +1806,14 @@ main = do
       && (case decodeStrictJson 1024 (TE.encodeUtf8 (T.replicate 33 "[" <> T.replicate 33 "]")) :: Either String Value of Left _ -> True; Right _ -> False))
   assert "parseSitemapUrls rejects missing whitespace between XML attributes"
     (case parseSitemapUrls 4096 10 (TE.encodeUtf8 ("<urlset xmlns=\"" <> smapNs <> "\"a=\"1\"><url><loc>" <> oxBase <> "</loc></url></urlset>")) of Left _ -> True; Right _ -> False)
+  let mixedNewlineXml = TE.encodeUtf8 "<rss>\r\n<channel>한글 <item n=\"1\"label=\"title\"/></channel>\r</rss>"
+      misplacedCommentXml = "<rss>\r<channel>\n  <!-- bad--comment --></channel></rss>"
+  assert "strict feed lexical diagnostics locate malformed attributes and comments in the source"
+    (case (parseFeedEntries 4096 10 mixedNewlineXml, parseFeedEntries 4096 10 misplacedCommentXml) of
+       (Left attrs, Left comment) ->
+         "XML at line 2, column 24: missing required whitespace between XML attributes" == attrs
+           && "XML at line 3, column 3: invalid XML comment" == comment
+       _ -> False)
   assert "parseSitemapUrls rejects missing whitespace between XML declaration pseudo-attributes"
     (case parseSitemapUrls 4096 10 (TE.encodeUtf8 ("<?xml version=\"1.0\"encoding=\"UTF-8\"?><urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> oxBase <> "</loc></url></urlset>")) of Left _ -> True; Right _ -> False)
   assert "XML rejects comments with invalid hyphen separators and invalid qualified names"
