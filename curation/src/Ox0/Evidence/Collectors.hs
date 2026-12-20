@@ -20,11 +20,12 @@ module Ox0.Evidence.Collectors
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (bracket_)
-import Data.Aeson (FromJSON (..), Value (..), encode, object, withObject, (.!=), (.:), (.:?), (.=))
+import Data.Aeson (FromJSON (..), Value (..), encode, object, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BSC
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAlphaNum, isDigit)
+import Data.Char (isAlphaNum, isDigit, toLower)
 import Data.Containers.ListUtils (nubOrd)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (sort, sortBy)
@@ -149,8 +150,8 @@ data GhSearchResponse = GhSearchResponse
 instance FromJSON GhSearchResponse where
   parseJSON = withObject "GhSearchResponse" $ \o ->
     GhSearchResponse
-      <$> (o .:? "total_count" .!= 0)
-      <*> (o .:? "incomplete_results" .!= False)
+      <$> o .: "total_count"
+      <*> o .: "incomplete_results"
       <*> o .: "items"
 
 data GhSearchItem = GhSearchItem
@@ -488,7 +489,7 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
       else do
         (evM, evW, evN)   <- fetchProjectEvidence pol now ctx mGhToken projects
         (pkgM, pkgW)      <- fetchPackageAdoption pol ctx projects
-        (ps, pubW)        <- fetchPublications pol ctx
+        (ps, pubW)        <- fetchPublications pol now ctx
         (impC, upC, impW) <- fetchImpactItems pol now ctx mGhToken
         pure (EnrichmentResult evM evW evN pkgM pkgW ps pubW impC upC impW)
   let evMap       = erEvMap enrich
@@ -834,19 +835,19 @@ computeFocusScore now fc baseWt proofWt relWt proj ev repoMap pkgMap =
   let repo = dpRepo proj
       ageDays =
         case ghrPushedAt repo of
-          Just ts -> max 0 (floor (diffUTCTime now ts / 86400))
-          Nothing -> fcLookbackDays fc + 1
+          Just ts | ts <= now -> floor (diffUTCTime now ts / 86400)
+          _                   -> fcLookbackDays fc + 1
       hasCompletedWork = maybe False (>= fcMinimumCompleted fc) (peRecentCommits ev)
       supportActive =
         any
           (\sr ->
              case Map.lookup (T.toLower sr) repoMap >>= ghrPushedAt of
-               Just ts -> diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
+               Just ts -> ts <= now && diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
                Nothing -> False)
           (dpSupportRepos proj)
       recentRelease =
         case peStableRelease ev >>= grlPublishedAt of
-          Just ts -> diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
+          Just ts -> ts <= now && diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
           Nothing -> False
       verifiedAdoption = maybe 0 paDownloads (Map.lookup (dpId proj) pkgMap) > 0
       activeDayPts = max 0 (peActiveDays ev) * fcActiveDayWeightMp fc
@@ -893,6 +894,7 @@ describeFocusEvidence fc proj ev mPkg repoMap now =
         [ sr
         | sr <- dpSupportRepos proj
         , Just ts <- [Map.lookup (T.toLower sr) repoMap >>= ghrPushedAt]
+        , ts <= now
         , diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
         ]
       proofPart =
@@ -1268,7 +1270,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
         Right resp | hresStatus resp == 200 ->
           case decodeStrictJson (512 * 1024) (hresBody resp) :: Either String GhRelease of
             Right rel ->
-              if not (grlDraft rel) && not (grlPrerelease rel)
+              if not (grlDraft rel) && not (grlPrerelease rel) && maybe True (<= now) (grlPublishedAt rel)
                 then pure (Just rel, [])
                 else pure (Nothing, [])
             Left err -> pure (Nothing, [CollectionWarning url (T.pack err)])
@@ -1423,9 +1425,10 @@ data RankedPubCandidate = RankedPubCandidate
 
 fetchPublications
   :: Policy
+  -> UTCTime
   -> BudgetCtx
   -> IO ([PublicationCard], [CollectionWarning])
-fetchPublications pol ctx = do
+fetchPublications pol now ctx = do
   let pubCfg = polPublications pol
   results <- mapConcurrentlyBounded 3 (fetchSource pubCfg) (zip [1..] (pubSources pubCfg))
   let allCards = concatMap fst results
@@ -1459,15 +1462,16 @@ fetchPublications pol ctx = do
                   filtered = filter (\e -> isEligibleFeedEntry (psHost src) e && not (containsForbiddenHost sp (feTitle e)) && not (containsForbiddenHost sp (feLink e))) entries
                   isBilingual = T.toLower (psName src) == "writing" || "blog." `T.isPrefixOf` T.toLower (psHost src)
                   langAllowed = filter (\e -> detectEntryLanguage e `elem` allowedLangs) filtered
-                  deduped = deduplicateBilingualEntries isBilingual langAllowed
+                  asOf = mapMaybe observedEntry langAllowed
+                  deduped = deduplicateBilingualEntries isBilingual asOf
                   ranked  =
                     sortBy
-                      (comparing (Down . parseFeedTimestamp . fePublishedAt) <> comparing feLink)
+                      (comparing (Down . feedTimestampRank . fePublishedAt) <> comparing feLink)
                       deduped
                   cards =
                     [ RankedPubCandidate
                         { rpcSourceRank = sRank
-                        , rpcScore      = parseFeedTimestamp (fePublishedAt e) * 10000 + max 0 (10000 - rankPos)
+                        , rpcScore      = feedTimestampRank (fePublishedAt e) * 10000 + max 0 (10000 - rankPos)
                         , rpcBilingual  = isBilingual
                         , rpcCard       =
                             PublicationCard
@@ -1482,6 +1486,13 @@ fetchPublications pol ctx = do
                     | (rankPos, e) <- zip [0..] ranked
                     ]
               in pure (cards, [])
+
+    -- An unknown date can still describe a valid article; do not display the
+    -- unparseable input or let a future entry displace an observed article.
+    observedEntry e = case parseFeedTimestamp (fePublishedAt e) of
+      Just ts | ts > now -> Nothing
+      Nothing -> Just (e { fePublishedAt = "" })
+      _       -> Just e
 
 -- | Deduplicate publication entries while preserving URL path case; collapses
 -- @-en@ / @-ko@ bilingual pairs (preferring English) strictly for the bilingual
@@ -1537,7 +1548,10 @@ detectEntryLanguage e =
 isHangul :: Char -> Bool
 isHangul c = c >= '\xAC00' && c <= '\xD7A3'
 
-parseFeedTimestamp :: Text -> Integer
+feedTimestampRank :: Text -> Integer
+feedTimestampRank = maybe 0 (max 0 . floor . utcTimeToPOSIXSeconds) . parseFeedTimestamp
+
+parseFeedTimestamp :: Text -> Maybe UTCTime
 parseFeedTimestamp raw =
   let s = T.unpack (T.strip raw)
       formats =
@@ -1548,9 +1562,7 @@ parseFeedTimestamp raw =
         , "%Y-%m-%d"
         ]
       parsed = catMaybes [parseTimeM True defaultTimeLocale fmt s :: Maybe UTCTime | fmt <- formats]
-  in case parsed of
-       (ts:_) -> floor (utcTimeToPOSIXSeconds ts)
-       []     -> 0
+  in listToMaybe parsed
 
 -- | Collect real upstream public issues & PRs authored by @owner@ outside @owner@'s
 -- own repositories, score each body with 'scoreImpactBody', and select bounded
@@ -1562,39 +1574,67 @@ fetchImpactItems
   -> Maybe BS.ByteString
   -> IO ([ImpactCard], Integer, [CollectionWarning])
 fetchImpactItems pol now ctx mToken = do
-  let owner = polOwner pol
-      ic    = polImpact pol
-      url   = httpsScheme <> "api.github.com/search/issues?q=author:" <> owner
-                <> "+is:public+-user:" <> owner
-                <> "&sort=updated&order=desc&per_page=100"
-      req   = mkGetRequest url (ghHeaders mToken) (2 * 1024 * 1024) (15 * 1000 * 1000)
-  res <- budgetedRequest ctx req
-  case res of
-    Left err ->
-      pure ([], 0, [CollectionWarning "github.com/search/issues" (T.pack err)])
-    Right resp | hresStatus resp /= 200 ->
-      pure ([], 0, [CollectionWarning "github.com/search/issues" ("HTTP " <> T.pack (show (hresStatus resp)))])
-    Right resp ->
-      case decodeStrictJson (2 * 1024 * 1024) (hresBody resp) :: Either String GhSearchResponse of
-        Left err ->
-          pure ([], 0, [CollectionWarning "github.com/search/issues" (T.pack err)])
-        Right searchResp -> do
-          let candidates = mapMaybe (toImpactCandidate (polSite pol) ic now) (gsrItems searchResp)
-              proofItems = map fst candidates
-              metaByUrl  = Map.fromList [(icUrlKey item, cardMeta) | (item, cardMeta) <- candidates]
-              sel        = selectImpact (toProofImpactPolicy ic) proofItems
-              toCard lbl item =
-                case Map.lookup (icUrlKey item) metaByUrl of
-                  Just mk -> Just (mk lbl (icScore item))
-                  Nothing -> Nothing
-              cards =
-                mapMaybe (toCard "Outcome") (isOutcomes sel)
-                  <> mapMaybe (toCard "Report") (isReports sel)
-              incWarns =
-                [ CollectionWarning "github.com/search/issues" "GitHub Search API returned incomplete_results=true"
-                | gsrIncompleteResults searchResp
-                ]
-          pure (cards, max 0 (gsrTotalCount searchResp), incWarns)
+  (items, total, warns) <- searchPage 1 Nothing Map.empty []
+  let ic         = polImpact pol
+      candidates = mapMaybe (toImpactCandidate (polSite pol) ic now) (Map.elems items)
+      proofItems = map fst candidates
+      metaByUrl  = Map.fromList [(icUrlKey item, cardMeta) | (item, cardMeta) <- candidates]
+      sel        = selectImpact (toProofImpactPolicy ic) proofItems
+      toCard lbl item = fmap (\mk -> mk lbl (icScore item)) (Map.lookup (icUrlKey item) metaByUrl)
+      cards = mapMaybe (toCard "Outcome") (isOutcomes sel) <> mapMaybe (toCard "Report") (isReports sel)
+  pure (cards, fromMaybe 0 total, warns)
+  where
+    owner    = polOwner pol
+    origin   = "github.com/search/issues"
+    maxPages = 5 :: Int
+    pageSize = 100
+    maxBytes = 2 * 1024 * 1024
+    warning  = CollectionWarning origin
+
+    finish rows total warns = pure (rows, total, reverse warns)
+
+    searchPage page firstTotal rows warns = do
+      let url = httpsScheme <> "api.github.com/search/issues?q=author:" <> owner
+                  <> "+is:public+-user:" <> owner
+                  <> "&sort=updated&order=desc&per_page=100&page=" <> T.pack (show page)
+          req = mkGetRequest url (ghHeaders mToken) maxBytes (15 * 1000 * 1000)
+      res <- budgetedRequest ctx req
+      case res of
+        Left err -> finish rows firstTotal (warning (T.pack err) : warns)
+        Right resp | hresStatus resp /= 200 ->
+          finish rows firstTotal (warning ("HTTP " <> T.pack (show (hresStatus resp))) : warns)
+        Right resp ->
+          case decodeStrictJson maxBytes (hresBody resp) of
+            Left err -> finish rows firstTotal (warning (T.pack err) : warns)
+            Right payload
+              | gsrTotalCount payload < 0 || length (gsrItems payload) > pageSize ->
+                  finish rows firstTotal (warning "GitHub Search API returned invalid page counts" : warns)
+            Right payload -> do
+              let reported = gsrTotalCount payload
+                  total = fromMaybe reported firstTotal
+                  pageItems = gsrItems payload
+                  merged = Map.union rows (Map.fromList [(gsiHtmlUrl x, x) | x <- pageItems])
+                  count = toInteger (Map.size merged)
+                  countUnreconciled = count /= total
+                  hasNext = any advertisesNext (hresHeaders resp)
+                  -- Use only Link's relation as a hint, never its target URL.
+                  more = hasNext || (length pageItems >= pageSize && count < total)
+                  pageWarns =
+                    [warning "GitHub Search API returned incomplete_results=true" | gsrIncompleteResults payload]
+                      <> [warning "GitHub Search total_count changed during pagination" | reported /= total]
+                      <> warns
+                  doneWarns =
+                    [warning ("Impact pagination reached " <> T.pack (show maxPages) <> "-page cap") | more]
+                      <> [warning ("Impact search returned " <> T.pack (show count)
+                        <> " unique items for a reported total of " <> T.pack (show total)) | countUnreconciled]
+                      <> pageWarns
+              if more && page < maxPages
+                then searchPage (page + 1) (Just total) merged pageWarns
+                else finish merged (Just total) doneWarns
+
+    advertisesNext (name, value) =
+      BSC.map toLower name == "link"
+        && ("rel=\"next\"" `BS.isInfixOf` value || "rel=next" `BS.isInfixOf` value)
 
 toImpactCandidate :: SitePolicy -> ImpactConfig -> UTCTime -> GhSearchItem -> Maybe (ImpactItem, Text -> Integer -> ImpactCard)
 toImpactCandidate sp ic now item
@@ -1619,7 +1659,7 @@ toImpactCandidate sp ic now item
             | prMerged               = gsiPullRequest item >>= gpmMergedAt
             | explicitCompletedIssue = gsiClosedAt item
             | otherwise              = Nothing
-          isRecentFix  = maybe False (>= recentCutoff) fixDate
+          isRecentFix  = maybe False (\ts -> ts >= recentCutoff && ts <= now) fixDate
           -- Require recent verified merged PR or explicitly completed high-signal issue for Outcome.
           kind       = if isRecentFix && (prMerged || (explicitCompletedIssue && sc >= impMinScore ic))
                          then KindOutcome
@@ -1635,7 +1675,9 @@ toImpactCandidate sp ic now item
           dateTxt    = T.pack (formatTime defaultTimeLocale "%Y-%m-%d" eventTime)
           titleTxt   = T.take (impMaxTitleChars ic) (T.strip (gsiTitle item))
           leaksHost  = containsForbiddenHost sp titleTxt || containsForbiddenHost sp repoSlug || containsForbiddenHost sp (gsiHtmlUrl item)
-      in if not meetsLen || T.null titleTxt || leaksHost || (isPr && stateLow == "closed" && not prMerged)
+      in if not meetsLen || T.null titleTxt || leaksHost
+            || maybe False (> now) (gsiCreatedAt item) || eventTime > now
+            || (isPr && stateLow == "closed" && not prMerged)
            then Nothing
            else
              let proofItem = ImpactItem kind reason rKey uKey (max 0 sc) tRank

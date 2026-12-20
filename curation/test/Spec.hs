@@ -11,6 +11,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
+import Data.Char (isDigit)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust, isNothing)
 import Data.Scientific (scientific)
@@ -43,6 +44,7 @@ import Ox0.Evidence.Types
   , EvidenceBundle (..)
   , FeaturedCard (..)
   , FocusCard (..)
+  , ImpactCard (..)
   , OverviewMetrics (..)
   , PersistedChallenge (..)
   , PersistedFocusState (..)
@@ -100,6 +102,7 @@ import Ox0.Text.Matcher
 import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink, doesDirectoryExist, doesFileExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
+import Text.Read (readMaybe)
 
 assert :: String -> Bool -> IO ()
 assert label ok =
@@ -1467,5 +1470,101 @@ main = do
   (bQueryLang, _) <- collectCuratedData pol queryLangTransport Nothing Nothing Nothing Nothing
   assert "URL query string does not hide -ko/ language suffix on path"
     (any (\p -> pubUrl p == httpsP <> "blog.ox0.uk/article-ko/?ref=feed" && pubLanguage p == "ko") (csdPublications (ebSiteData bQueryLang)))
+
+  -- The Impact search currently has 105 real results. Exercise two pages,
+  -- with a moving-search overlap and useful candidates only on page two.
+  observedSearchPages <- newIORef ([] :: [Int])
+  let observed = read "2026-12-19 04:00:00 UTC" :: UTCTime
+      iso ts = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" ts)
+      impactMerged :: Int -> UTCTime -> Aeson.Value
+      impactMerged n merged = Aeson.object
+        [ "title" Aeson..= ("Merged candidate " <> T.pack (show n))
+        , "html_url" Aeson..= (httpsP <> ghHost <> "other/repo/pull/" <> T.pack (show n))
+        , "repository_url" Aeson..= (httpsP <> "api.github.com/repos/other/repo")
+        , "state" Aeson..= ("closed" :: T.Text)
+        , "pull_request" Aeson..= Aeson.object ["merged_at" Aeson..= iso merged]
+        , "created_at" Aeson..= iso (addUTCTime (-86400) observed)
+        , "updated_at" Aeson..= iso merged
+        ]
+      weakImpact :: Int -> Aeson.Value
+      weakImpact n = Aeson.object
+        [ "title" Aeson..= ("Short report " <> T.pack (show n))
+        , "html_url" Aeson..= (httpsP <> ghHost <> "other/repo/issues/" <> T.pack (show n))
+        , "repository_url" Aeson..= (httpsP <> "api.github.com/repos/other/repo")
+        , "state" Aeson..= ("open" :: T.Text)
+        , "created_at" Aeson..= iso observed
+        , "updated_at" Aeson..= iso observed
+        ]
+      searchResponse :: Int -> Bool -> Bool -> [Aeson.Value] -> Either String HttpResponse
+      searchResponse total incomplete more rows = Right (HttpResponse 200
+        [("Link", "<https://api.github.com/search/issues?per_page=100&page=2>; rel=\"next\"") | more]
+        (BL.toStrict (Aeson.encode (Aeson.object
+          ["total_count" Aeson..= total, "incomplete_results" Aeson..= incomplete, "items" Aeson..= rows]))))
+      datedRss = TE.encodeUtf8 $ T.concat
+        [ "<rss><channel><item><title>Scheduled article</title><link>", httpsP
+        , "ek.ox0.uk/concepts/scheduled</link><pubDate>", iso (addUTCTime 1 observed)
+        , "</pubDate></item><item><title>Observed article</title><link>", httpsP
+        , "ek.ox0.uk/concepts/observed</link><pubDate>", iso observed
+        , "</pubDate></item></channel></rss>"
+        ]
+      unknownDateRss = TE.encodeUtf8 $ T.concat
+        [ "<rss><channel><item><title>Unknown date</title><link>", httpsP
+        , "r2a.ox0.uk/published-without-date</link><pubDate>date unavailable</pubDate></item></channel></rss>"
+        ]
+      fixtureTransport search = HttpTransport $ \req ->
+        let u = hreqUrl req
+        in if "/search/issues" `T.isInfixOf` u
+             then case readMaybe (T.unpack (T.takeWhileEnd isDigit u)) of
+                    Nothing -> pure (Left "Impact search did not send a page index")
+                    Just page -> do
+                      modifyIORef' observedSearchPages (<> [page])
+                      pure (search page)
+             else pure $ Right $ HttpResponse 200 [] $
+               if "/repos?type=owner" `T.isInfixOf` u then "[]"
+               else if "ek.ox0.uk" `T.isInfixOf` u then datedRss
+               else if "r2a.ox0.uk" `T.isInfixOf` u then unknownDateRss
+               else "<rss><channel></channel></rss>"
+      collectFixture search =
+        collectCuratedDataWithEnv pol
+          (RuntimeEnv (fixtureTransport search) (pure observed) (\_ -> pure ()))
+          (addUTCTime 60 observed) Nothing Nothing Nothing Nothing
+      readPages = readIORef observedSearchPages
+      fixtureHasWarn label = any (T.isInfixOf label . cwReason) . ebWarnings
+      initialPage = map weakImpact [1..100]
+      movingSearch page
+        | page == 1 = searchResponse 105 False True initialPage
+        | page == 2 = searchResponse 105 False False
+            (weakImpact 100 : impactMerged 101 (addUTCTime 1 observed)
+              : impactMerged 102 observed : map weakImpact [103..105])
+        | otherwise = Left "unnecessary search page"
+  (paged, _) <- collectFixture movingSearch
+  normalPages <- readPages
+  assert "Impact paginates 105 advertised rows, de-duplicates overlapping pages, and excludes future merges"
+    (normalPages == [1,2] && null (ebWarnings paged)
+      && omUpstreamCount (csdOverview (ebSiteData paged)) == 105
+      && map impTitle (csdImpact (ebSiteData paged)) == ["Merged candidate 102"])
+  assert "Current publication beats a future-dated feed item; malformed date is not displayed"
+    (map pubTitle (csdPublications (ebSiteData paged)) == ["Observed article", "Unknown date"]
+      && any (\card -> pubTitle card == "Unknown date" && T.null (pubPublishedAt card))
+             (csdPublications (ebSiteData paged)))
+
+  writeIORef observedSearchPages []
+  (cappedImpact, _) <- collectFixture $ \page ->
+    searchResponse 601 False True (map weakImpact [100 * (page - 1) + 1 .. 100 * page])
+  cappedPages <- readPages
+  assert "Impact stops after five pages and makes provider coverage truncation observable"
+    (cappedPages == [1..5] && ebCollectionStatus cappedImpact == CollectionIncomplete
+      && fixtureHasWarn "5-page cap" cappedImpact
+      && fixtureHasWarn "500 unique items" cappedImpact)
+
+  writeIORef observedSearchPages []
+  (incompleteImpact, _) <- collectFixture $ \page ->
+    if page == 1 then searchResponse 105 False True initialPage
+    else searchResponse 105 True False (map weakImpact [101..103])
+  incompletePages <- readPages
+  assert "Impact marks later provider incompleteness and unreconciled totals incomplete"
+    (incompletePages == [1,2] && ebCollectionStatus incompleteImpact == CollectionIncomplete
+      && fixtureHasWarn "incomplete_results=true" incompleteImpact
+      && fixtureHasWarn "103 unique items" incompleteImpact)
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."
