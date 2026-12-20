@@ -9,6 +9,7 @@ description:
   fail-closed Retention. Layer 2 (ox0-curation) is 100% pure Haskell with zero
   C FFI bindings and dynamic Engineering Portfolio Project #2 discovery.
 license:            MIT
+license-file:       LICENSE
 author:             luceat-lux-vestra
 maintainer:         luceat-lux-vestra
 build-type:         Simple

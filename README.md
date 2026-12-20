@@ -45,6 +45,19 @@ cabal run ox0-curation -- check-policy ../config/curation.json
 cabal run ox0-curation -- validate-site ../config/curation.json ../site
 ```
 
+## Licensing
+
+The original implementation code in this repository is available under the
+[MIT License](curation/LICENSE). This includes the curation package's original
+code, the site's HTML template and CSS implementation, and its build and CI
+scripts. When a file mixes implementation and content, the grant applies
+only to the implementation.
+
+This grant does not cover editorial writing, published or generated content,
+images, logos, or third-party material or data. Separate terms and notices
+continue to apply where present; this repository grants no additional rights
+to material outside the code license.
+
 ## Documentation
 
 - [Agent Bootstrap](AGENTS.md)
