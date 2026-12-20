@@ -122,6 +122,14 @@ Transitive dependencies can use bundled native code.
   promoting state. This is not an atomic CDN snapshot. Exact fresh no-op runs
   instead confirm the staged bytes again before committing state in place.
   Failed uploads, deployments, or live read-backs leave committed state intact.
+  A run checks that its revision still equals current main before publishing
+  and before persisting state (including the no-op path); these are fresh ref
+  observations, not a lock shared with GitHub's Pages service.
+- **Retention is not expiry**: The configured 48-hour retention window limits
+  when the application can attest a healthy unchanged live bundle as retained.
+  A degraded run does not publish a replacement. The CDN may continue serving
+  the last successfully deployed files after the window expires. A definite
+  visibility loss still takes priority and curates the static SafeShell.
 - **Cold Bootstrap**: When `https://ox0.uk/` has no prior healthy deployment
   (e.g. HTTP 404 on initial launch), retention evaluates `False` and a clean
   fresh run deploys directly (or deploys the dedicated SafeShell if upstream

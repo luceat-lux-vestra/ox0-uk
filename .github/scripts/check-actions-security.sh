@@ -162,20 +162,30 @@ PY
 # publication; the successful publish must precede live verification and save.
 ruby -rpsych - "$WORKFLOW_DIR/pages.yml" <<'RUBY'
 workflow = Psych.safe_load_file(ARGV.fetch(0))
-steps = workflow.fetch("jobs").fetch("deploy").fetch("steps")
+jobs = workflow.fetch("jobs")
+curate = jobs.fetch("curate-and-stage")
+abort "FAIL: Pages curation job does not cover 60-minute policy plus setup" if curate.fetch("timeout-minutes") < 65
+steps = jobs.fetch("deploy").fetch("steps")
 ids = [
   "Download verified binary (producer attempt identity)",
   "Download staged reference (producer attempt identity)",
   "Download proposed Focus state (if fresh run)",
   "Download the exact Pages package to verify before publishing",
   "Require validated binary, staged files and proposal before publishing",
+  "Require current main immediately before publishing",
   "Deploy to GitHub Pages",
-  "Verify live 4-file public contract and promote Focus state",
+  "Verify live 4-file public contract into a temporary state candidate",
+  "Require current main and stage the verified state for persistence",
   "Save committed Focus state after live read-back confirmation"
 ]
 positions = ids.map { |name| steps.index { |step| step["name"] == name } }
 abort "FAIL: Pages deployment preflight order changed" if positions.any?(&:nil?) || positions != positions.sort
-puts "PASS: Pages artifact preflight is before publication and state promotion"
+no_op_steps = curate.fetch("steps")
+guard = no_op_steps.index { |step| step["name"] == "Require current main before saving no-op state" }
+save = no_op_steps.index { |step| step["name"] == "Save committed Focus state on exact-match no-op fresh run" }
+abort "FAIL: Pages no-op state save lacks an adjacent current-main guard" unless guard && save == guard + 1
+abort "FAIL: Pages no-op guard and cache save conditions differ" unless no_op_steps[guard]["if"] == no_op_steps[save]["if"]
+puts "PASS: Pages freshness guards and preflight precede publication and durable state changes"
 RUBY
 
 STAGED="$TMP_DIR/staged-pages"
@@ -191,3 +201,37 @@ if python3 "$SCRIPT_DIR/check-pages-package.py" "$TMP_DIR/pages-control.tar" "$S
   exit 1
 fi
 grep -Fq 'bytes differ for index.html' "$TMP_DIR/pages-control.log"
+
+# Drive the production revision guard with a local gh stub; no API writes,
+# run reruns, or deploy commands are involved.
+MOCK_BIN="$TMP_DIR/mock-bin"
+mkdir "$MOCK_BIN"
+cat > "$MOCK_BIN/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+test "$*" = "api --hostname github.com repos/fixture/ox0-uk/git/ref/heads/main --jq .object.sha"
+test "${MOCK_GH_FAILURE:-0}" = 0
+printf '%s\n' "$MOCK_GH_SHA"
+EOF
+chmod +x "$MOCK_BIN/gh"
+EXPECTED_SHA=0123456789abcdef0123456789abcdef01234567
+(
+  export PATH="$MOCK_BIN:$PATH" GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=fixture/ox0-uk GITHUB_SHA="$EXPECTED_SHA"
+  export MOCK_GH_SHA="$EXPECTED_SHA"
+  bash "$SCRIPT_DIR/require-current-main.sh"
+  if MOCK_GH_SHA=abcdef0123456789abcdef0123456789abcdef01 bash "$SCRIPT_DIR/require-current-main.sh" > "$TMP_DIR/stale-main.log" 2>&1; then
+    echo "FAIL: a stale main workflow passed the Pages revision check" >&2
+    exit 1
+  fi
+  grep -Fq 'attempt no longer matches main' "$TMP_DIR/stale-main.log"
+  if MOCK_GH_FAILURE=1 bash "$SCRIPT_DIR/require-current-main.sh" > "$TMP_DIR/main-lookup.log" 2>&1; then
+    echo "FAIL: an unavailable main ref passed the Pages revision check" >&2
+    exit 1
+  fi
+  grep -Fq 'Could not verify the current main revision' "$TMP_DIR/main-lookup.log"
+  if GITHUB_REF=refs/heads/preview bash "$SCRIPT_DIR/require-current-main.sh" > "$TMP_DIR/not-main.log" 2>&1; then
+    echo "FAIL: a non-main event passed the Pages revision check" >&2
+    exit 1
+  fi
+  grep -Fq 'require a valid main-branch workflow revision' "$TMP_DIR/not-main.log"
+)

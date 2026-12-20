@@ -151,7 +151,9 @@ jobs:
     name: Curate Public Evidence & Stage 4 Files
     needs: prove-and-test
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Policy accepts up to 60 minutes; leave 5 more for runner setup,
+    # artifact transfers, staging, and publication decision reporting.
+    timeout-minutes: 65
     permissions:
       contents: read
     outputs:
@@ -165,6 +167,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Require current main before staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/require-current-main.sh
 
       - name: Download verified binary (producer attempt identity)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -223,6 +230,18 @@ jobs:
             echo "::error::Curation receipt and proposed Focus state disagree."
             exit 1
           fi
+          {
+            printf '### Pages curation decision\n\n'
+            printf -- '- Mode: %s\n- Publish: %s\n' "$mode" "$should_deploy"
+            case "$mode" in
+              retained)
+                echo '- The observed live bundle qualified for bounded retention.'
+                ;;
+              degraded)
+                echo '- No site replacement was published. Existing public bytes may remain stale beyond the retention window.'
+                ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
           printf 'Curation decision: mode=%s deploy=%s state_committed=%s has_proposed=%s\n' "$mode" "$should_deploy" "$state_committed" "$has_proposed"
           {
             printf 'should_deploy=%s\n' "$should_deploy"
@@ -232,6 +251,12 @@ jobs:
             printf 'pages_artifact=ox0-pages-%s\n' "$GITHUB_RUN_ATTEMPT"
             printf 'proposed_state_artifact=ox0-proposed-state-%s\n' "$GITHUB_RUN_ATTEMPT"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Require current main before saving no-op state
+        if: steps.curate.outputs.state_committed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/require-current-main.sh
 
       - name: Save committed Focus state on exact-match no-op fresh run
         if: steps.curate.outputs.state_committed == 'true'
@@ -348,13 +373,18 @@ jobs:
               "$RUNNER_TEMP/verify/proposed/focus-state.json"
           fi
 
+      - name: Require current main immediately before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/require-current-main.sh
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         with:
           artifact_name: ${{ needs.curate-and-stage.outputs.pages_artifact }}
 
-      - name: Verify live 4-file public contract and promote Focus state
+      - name: Verify live 4-file public contract into a temporary state candidate
         env:
           HAS_PROPOSED_STATE: ${{ needs.curate-and-stage.outputs.has_proposed_state }}
         run: |
@@ -364,10 +394,20 @@ jobs:
           if [[ "$HAS_PROPOSED_STATE" == "true" ]]; then
             "$bin_dir/ox0-curation" verify-live config/curation.json "$staged_dir" \
               --proposed-state "$RUNNER_TEMP/verify/proposed/focus-state.json" \
-              --commit-state "$RUNNER_TEMP/ox0-state/focus-state.json"
+              --commit-state "$RUNNER_TEMP/verify/read-back-state/focus-state.json"
           else
             "$bin_dir/ox0-curation" verify-live config/curation.json "$staged_dir"
           fi
+
+      - name: Require current main and stage the verified state for persistence
+        if: needs.curate-and-stage.outputs.has_proposed_state == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/require-current-main.sh
+          install -d "$RUNNER_TEMP/ox0-state"
+          install -m 600 "$RUNNER_TEMP/verify/read-back-state/focus-state.json" "$RUNNER_TEMP/ox0-state/focus-state.json"
 
       - name: Save committed Focus state after live read-back confirmation
         if: needs.curate-and-stage.outputs.has_proposed_state == 'true'

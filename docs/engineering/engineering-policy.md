@@ -81,3 +81,28 @@ Verification covers six independent dimensions:
 - `ox0-uk` does **not** run a portfolio-synchronization workflow. Central
   Engineering Governance owns Engineering Portfolio Project #2 synchronization;
   `ox0-uk` is a strictly read-only consumer of Project #2 via `EP_READ_TOKEN`.
+
+## 5. Pages publication and incident runbook
+
+- **First deployment:** Configure the Pages custom domain and HTTPS in GitHub,
+  and set the repository's read-only EP token. After merging the reviewed
+  revision, inspect the Pages workflow run and its curation summary. Verify the
+  production home and all four files through the post-deployment read-back. A
+  passing PR workflow and a configured domain alone do not publish the site.
+- **Current revision only:** Don't rerun a Pages attempt for an older revision.
+  For a temporary deployment failure on an older run, start a new workflow
+  from current main. Pages checks the live branch tip just before publication
+  and again before saving verified Focus state. If main moves after the site
+  has already changed, the older run cannot persist its new state past the
+  check; the next current-main run must reconcile what is live. This is not
+  an atomic compare-and-swap with Pages.
+- **Rollback:** Use a separately reviewed revert commit on main, then deploy
+  that new main revision through the same validation gates. An old workflow
+  rerun is not an authorized rollback.
+- **Deadline and stale content:** The curation job gives the maximum allowed
+  60-minute policy up to five additional minutes for workflow setup, artifacts
+  and reporting. A Degraded summary means public files were not replaced; the
+  last successful site can still be visible beyond the 48-hour retention window.
+  Repeated Degraded results warrant checking upstream health and Pages logs, not
+  interpreting them as a refresh. A known loss of public repository visibility
+  takes the SafeShell path rather than silently extending retention.
