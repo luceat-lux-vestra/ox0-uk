@@ -1202,11 +1202,21 @@ main = do
           && (httpsP <> "blog.ox0.uk/post-en/") `elem` urls
           && ((httpsP <> "blog.ox0.uk/post-ko/") `notElem` urls))
 
+  let writingLinksAtScanLimit n = do
+        let capped = pol { polPublications = (polPublications pol) { pubMaxItemsPerFeed = n } }
+        (bundle, _) <- collectCuratedData capped hardeningTransport Nothing Nothing Nothing Nothing
+        pure [pubUrl card | card <- csdPublications (ebSiteData bundle), pubHost card == "blog.ox0.uk"]
+  writingAtOne <- writingLinksAtScanLimit 1
+  writingAtTwo <- writingLinksAtScanLimit 2
+  assert "raw feed scan bounds admitted entries before locale pairing and one-card-per-source ranking"
+    (writingAtOne == [httpsP <> "blog.ox0.uk/post-ko/"]
+      && writingAtTwo == [httpsP <> "blog.ox0.uk/post-en/"])
+
   let directFeedEntry link = FeedEntry "Fixture title" link ""
       exactPaths = [httpsP <> "ek.ox0.uk/api", httpsP <> "ek.ox0.uk/api/", httpsP <> "ek.ox0.uk/API"]
       localePaths = [httpsP <> "blog.ox0.uk/post-ko/", httpsP <> "blog.ox0.uk/post-en/"]
       dedupUrls paired = map feLink . deduplicateBilingualEntries paired . map directFeedEntry
-  assert "publication dedup preserves case and trailing slash before the per-source cap"
+  assert "publication dedup preserves case and trailing slash for entries admitted to ranking"
     (sort (dedupUrls False exactPaths) == sort exactPaths)
   assert "locale opt-out retains both variants before the per-source cap"
     (sort (dedupUrls False localePaths) == sort localePaths
