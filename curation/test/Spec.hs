@@ -953,12 +953,13 @@ main = do
                [ "<link rel=\"canonical\" href=\"" <> alternateEscaped <> "\">"
                , "<meta property=\"og:url\" content=\"" <> alternateEscaped <> "\">"
                , "<dd>4 static files · Zero JS · Canonical " <> alternateEscaped <> "</dd>"
+               , "<a class=\"p-name u-url\" href=\"" <> alternateEscaped <> "\" itemprop=\"url\">"
                ]
              && not ("{{SITE_CANONICAL_URL}}" `T.isInfixOf` page)
              && TE.encodeUtf8 (alternateCanonical <> "sitemap.xml") `BS.isInfixOf` pasRobotsTxt a
              && TE.encodeUtf8 ("<loc>" <> alternateEscaped <> "</loc>") `BS.isInfixOf` pasSitemapXml a
              && validatePublicSite alternatePol a == Right ()
-  assert "fresh and SafeShell metadata, visible canonical URL, sitemap and robots follow escaped policy"
+  assert "fresh and SafeShell metadata, visible canonical URL, h-card link, sitemap and robots follow escaped policy"
     (tagsFollowPolicy (renderPublicSite alternatePol tmplTxt cssRaw emptySiteData)
       && tagsFollowPolicy (renderSafeShell alternatePol tmplTxt cssRaw))
   assert "empty publication source fallback derives the host label from canonical policy"
