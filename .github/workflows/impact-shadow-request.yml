@@ -1,0 +1,50 @@
+name: Experimental Impact shadow request
+
+on:
+  push:
+    branches: [experiment/ox0-impact-shadow-a6c6438]
+    paths: [.github/workflows/impact-shadow-request.yml]
+
+# This hosted job publishes a request record only, without running a model.
+permissions: {}
+
+jobs:
+  record-request:
+    name: Record pending request for ox0-uk PR #1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      PR_NUMBER: "1"
+      PR_HEAD: a6c64384c70bcffcde3c554433341f03bfed185b
+      CHALLENGE_SAMPLE: impact-7signal-challenge-12-v1
+      PUBLIC_SAMPLE: impact-upstream-9-frozen-v1
+    steps:
+      - name: Create request record and summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          nonce="${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          jq -n \
+            --arg repo "$GITHUB_REPOSITORY" --argjson pr "$PR_NUMBER" \
+            --arg sha "$PR_HEAD" --arg producer_sha "$GITHUB_SHA" --arg nonce "$nonce" \
+            --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg job "$GITHUB_JOB" --arg challenge "$CHALLENGE_SAMPLE" --arg sample "$PUBLIC_SAMPLE" \
+            '{version:1, repository:$repo, pull_request:$pr, pr_head:$sha,
+              producer_sha:$producer_sha, request_id:$nonce, run_id:$run,
+              run_attempt:$attempt, job:$job, challenge_sample:$challenge,
+              public_sample:$sample, status:"requested-not-executed", model_result:null}' \
+            > "$RUNNER_TEMP/impact-shadow-request.json"
+          {
+            echo '### Impact shadow comparison request'
+            printf -- '- Pull request: [#%s](%s/%s/pull/%s)\n' "$PR_NUMBER" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$PR_NUMBER"
+            printf -- '- Exact PR head: %s\n- Request: %s (%s)\n' "$PR_HEAD" "$nonce" "$GITHUB_JOB"
+            printf -- '- Public sample IDs: %s, %s\n' "$CHALLENGE_SAMPLE" "$PUBLIC_SAMPLE"
+            echo '- Status: **Requested, not executed.** A successful hosted job means only that the request record was created. There is no model result.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload request record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: impact-shadow-request-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/impact-shadow-request.json
+          if-no-files-found: error
+          retention-days: 7
