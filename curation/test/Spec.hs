@@ -606,9 +606,12 @@ main = do
     (all ((>= impMinScore impactConfig) . scoreWithExtra)
       ["Root cause: missing null check.", "Root cause: no synchronization between workers."]
       && scoreWithExtra "Root cause is missing." < impMinScore impactConfig
-      && scoreWithExtra "Root cause: unknown." < impMinScore impactConfig)
+      && scoreWithExtra "Root cause: unknown." < impMinScore impactConfig
+      && scoreWithExtra "Root cause: no longer available." < impMinScore impactConfig)
   assert "a coordinated denial is not empirical evidence but separate affirmative evidence is"
     (scoreWithExtra "No benchmark or measurement was performed." < impMinScore impactConfig
+      && scoreWithExtra "No benchmark or stack trace was provided." < impMinScore impactConfig
+      && scoreWithExtra "No stack trace or benchmark was provided." < impMinScore impactConfig
       && scoreWithExtra "No measurement or benchmark was performed. A later benchmark was recorded."
         >= impMinScore impactConfig)
 

@@ -31,15 +31,20 @@ detectImpactSignals :: Text -> [ImpactSignalKey]
 detectImpactSignals body =
   let clauses = map tokenizeClause (T.split (`elem` (".;!?\n\r" :: String)) body)
       tokenizeClause = intercalate [":"] . map tokenize . T.splitOn ":"
+      reproduction = ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]
+      technical = ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]
+      environment = ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]
+      empirical = ["benchmark", "measurement", "controlled experiment", "measured latency", "measured throughput", "measured memory"]
+      allNeedles = map tokenize (reproduction <> technical <> environment <> empirical)
       matches phrases =
         let needles = map tokenize phrases
-        in any (hasAffirmativePhrase needles) clauses
+        in any (hasAffirmativePhrase allNeedles needles) clauses
   in concat
-    [ [SigReproduction      | matches ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]]
+    [ [SigReproduction      | matches reproduction]
     , [SigExpectedActual    | hasExpectedActual (concatMap (filter (/= ":")) clauses)]
-    , [SigTechnicalAnalysis | matches ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]]
-    , [SigEnvironment       | matches ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]]
-    , [SigEmpirical         | matches ["benchmark", "measurement", "controlled experiment", "measured latency", "measured throughput", "measured memory"]]
+    , [SigTechnicalAnalysis | matches technical]
+    , [SigEnvironment       | matches environment]
+    , [SigEmpirical         | matches empirical]
     , [SigCodeBlock         | "```" `T.isInfixOf` body]
     , [SigMeasurement       | hasNumericMeasurement body]
     ]
@@ -47,8 +52,8 @@ detectImpactSignals body =
 -- Recognize direct denials and pending evidence in the same short clause.
 -- This is deliberately a local deterministic heuristic, not a prose classifier:
 -- an explicitly absent occurrence must not hide a separate, affirmative one.
-hasAffirmativePhrase :: [[Text]] -> [Text] -> Bool
-hasAffirmativePhrase needles = go []
+hasAffirmativePhrase :: [[Text]] -> [[Text]] -> [Text] -> Bool
+hasAffirmativePhrase allNeedles needles = go []
   where
     go _ [] = False
     go previous wordsHere@(word:rest)
@@ -66,17 +71,17 @@ hasAffirmativePhrase needles = go []
         , ["reliable", "no"], ["known", "no"], ["available", "no"]
         ] || coordinatedDenial reversed
 
-    -- A preceding coordinated member must itself be an evidence term in the
-    -- same category and under a direct denial; never cross an arbitrary word.
+    -- A preceding coordinated member must itself be an evidence term under
+    -- direct denial, regardless of its category. Do not cross other words.
     coordinatedDenial (conjunction:rest) | conjunction `elem` ["or", "nor"] =
-      any (maybe False negativeBefore . (`stripPrefix` rest) . reverse) needles
+      any (\needle -> maybe False negativeBefore (stripPrefix (reverse needle) rest)) allNeedles
     coordinatedDenial _ = False
 
     -- A colon heading can introduce what is absent in the system, rather than
     -- deny the existence of the diagnosis. Status-only denials still apply.
     negativeAfter ["root", "cause"] (":":absent:detail:_)
       | absent `elem` ["missing", "no", "absent"]
-      , detail `notElem` ["currently", "yet", "now", "today", "here"] = False
+      , detail `notElem` ["currently", "yet", "now", "today", "here", "longer"] = False
     negativeAfter _ (":":rest) = negativeStatus rest
     negativeAfter _ rest = negativeStatus rest
 
