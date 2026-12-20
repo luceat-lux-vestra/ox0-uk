@@ -604,11 +604,14 @@ main = do
   let scoreWithExtra evidence = fst (scoreImpactBody impactConfig (hookReport <> " " <> evidence))
   assert "a diagnosis of a missing component can qualify as technical evidence"
     (all ((>= impMinScore impactConfig) . scoreWithExtra)
-      ["Root cause: missing null check.", "Root cause: no synchronization between workers.", "Root cause: missing longer timeout."]
+      ["Root cause: missing null check.", "Root cause: no synchronization between workers.", "Root cause: missing longer timeout.", "Root cause: missing data validation."]
       && scoreWithExtra "Root cause is missing." < impMinScore impactConfig
       && scoreWithExtra "Root cause: unknown." < impMinScore impactConfig
       && scoreWithExtra "Root cause: no longer available." < impMinScore impactConfig
-      && scoreWithExtra "Root cause: no information available." < impMinScore impactConfig)
+      && all ((< impMinScore impactConfig) . scoreWithExtra)
+        [ "Root cause: no information available.", "Root cause: no information yet."
+        , "Root cause: no information about the crash.", "Root cause: no data was collected."
+        ])
   assert "a coordinated denial is not empirical evidence but separate affirmative evidence is"
     (scoreWithExtra "No benchmark or measurement was performed." < impMinScore impactConfig
       && scoreWithExtra "No benchmark or stack trace was provided." < impMinScore impactConfig
@@ -616,6 +619,12 @@ main = do
       && scoreWithExtra "No reliable steps to reproduce or stack trace or benchmark was provided." < impMinScore impactConfig
       && scoreWithExtra "No measurement or benchmark was performed. A later benchmark was recorded."
         >= impMinScore impactConfig)
+
+  let overlapSignals = detectImpactSignals "We measured memory leak growth."
+      deniedOverlapSignals = detectImpactSignals "No measured memory leak evidence was provided."
+  assert "overlapping affirmative terms survive without reviving denied subphrases"
+    (all (`elem` overlapSignals) [SigEmpirical, SigTechnicalAnalysis]
+      && all (`notElem` deniedOverlapSignals) [SigEmpirical, SigTechnicalAnalysis])
 
   -- 12. Single-pass template slot substitution (no re-scanning inserted content)
   tmplRaw <- BS.readFile "../templates/index.html"

@@ -11,6 +11,7 @@ module Ox0.Text.Matcher
   ) where
 
 import Data.Char (isAlphaNum, isDigit)
+import qualified Data.IntSet as IntSet
 import Data.List (intercalate, isPrefixOf, stripPrefix)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -53,18 +54,30 @@ detectImpactSignals body =
 -- This is deliberately a local deterministic heuristic, not a prose classifier:
 -- an explicitly absent occurrence must not hide a separate, affirmative one.
 hasAffirmativePhrase :: [[Text]] -> [[Text]] -> [Text] -> Bool
-hasAffirmativePhrase allNeedles needles = go [] False
+hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
   where
-    go _ _ [] = False
-    go previous inherited wordsHere@(word:rest) =
-      case [(term, after) | term <- allNeedles, Just after <- [stripPrefix term wordsHere]] of
-        (term, after):_ ->
-          let denied = inherited || negativeBefore previous || negativeAfter term after
-          in (not denied && term `elem` needles)
-             || case after of
-                  conjunction:next | conjunction `elem` ["or", "nor"] -> go [] denied next
-                  _ -> go [] False after
-        [] -> go (word : take 1 previous) False rest
+    -- Walk every token so overlapping terms can provide distinct signals.
+    -- A denied term can suppress its interior and the next coordinated term.
+    -- Only positions at most one term-width ahead are kept in the set.
+    go _ _ _ [] = False
+    go pos previous pending wordsHere@(word:rest) =
+      let inherited = IntSet.member pos pending
+          hits =
+            [ (term, after, inherited || negativeBefore previous || negativeAfter term after)
+            | term <- allNeedles, Just after <- [stripPrefix term wordsHere]
+            ]
+          deniedStarts =
+            [ nextPos
+            | (term, after, True) <- hits
+            , let end = pos + length term
+            , nextPos <- [pos + 1 .. end - 1] <> coordinatedStart end after
+            ]
+          pendingNext = IntSet.delete pos pending `IntSet.union` IntSet.fromList deniedStarts
+      in any (\(term, _, denied) -> not denied && term `elem` needles) hits
+         || go (pos + 1) (word : take 1 previous) pendingNext rest
+
+    coordinatedStart end (conjunction:_) | conjunction `elem` ["or", "nor"] = [end + 1]
+    coordinatedStart _ _ = []
 
     negativeBefore reversed =
       any (`isPrefixOf` reversed)
@@ -80,9 +93,14 @@ hasAffirmativePhrase allNeedles needles = go [] False
       | absent `elem` ["missing", "no", "absent"]
       , detail `notElem` ["currently", "yet", "now", "today", "here"] =
           detail `elem` ["information", "details", "data", "evidence", "analysis", "diagnosis"]
-            && (null rest || any (`elem` ["available", "provided", "known", "found"]) (take 4 rest))
+            && describesEvidenceStatus rest
     negativeAfter _ (":":rest) = negativeStatus rest
     negativeAfter _ rest = negativeStatus rest
+
+    -- In contrast, "missing data validation" names a concrete component.
+    describesEvidenceStatus [] = True
+    describesEvidenceStatus (word:_) =
+      word `elem` (auxiliary <> ["about", "on", "regarding", "so", "available", "provided", "known", "found"])
 
     negativeStatus = startsNegative . dropWhile (`elem` auxiliary) . take 6
     auxiliary = ["is", "are", "was", "were", "has", "have", "had", "been", "yet", "still", "remains"]
