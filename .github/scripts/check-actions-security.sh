@@ -166,7 +166,9 @@ jobs = workflow.fetch("jobs")
 curate = jobs.fetch("curate-and-stage")
 abort "FAIL: Pages curation job does not cover 60-minute policy plus setup" if curate.fetch("timeout-minutes") < 65
 steps = jobs.fetch("deploy").fetch("steps")
-ids = [
+required_steps = [
+  "Checkout policy for live verification",
+  "Verify GitHub Pages serves the policy's canonical domain",
   "Download verified binary (producer attempt identity)",
   "Download staged reference (producer attempt identity)",
   "Download proposed Focus state (if fresh run)",
@@ -178,8 +180,42 @@ ids = [
   "Require current main and stage the verified state for persistence",
   "Save committed Focus state after live read-back confirmation"
 ]
-positions = ids.map { |name| steps.index { |step| step["name"] == name } }
-abort "FAIL: Pages deployment preflight order changed" if positions.any?(&:nil?) || positions != positions.sort
+positions = required_steps.map do |name|
+  matches = steps.each_index.select { |index| steps[index]["name"] == name }
+  abort "FAIL: expected one Pages step named #{name}" unless matches.size == 1
+  matches.first
+end
+abort "FAIL: Pages deployment preflight order changed" unless positions == positions.sort
+
+proposal_only = [
+  "Download proposed Focus state (if fresh run)",
+  "Require current main and stage the verified state for persistence",
+  "Save committed Focus state after live read-back confirmation"
+]
+by_name = required_steps.zip(positions.map { |index| steps.fetch(index) }).to_h
+by_name.each do |name, step|
+  expected_if = proposal_only.include?(name) ? "needs.curate-and-stage.outputs.has_proposed_state == 'true'" : nil
+  abort "FAIL: unexpected Pages step condition for #{name}" unless step["if"] == expected_if
+  abort "FAIL: Pages step can ignore failure: #{name}" if step.key?("continue-on-error") && step["continue-on-error"] != false
+end
+
+preflight = by_name.fetch("Require validated binary, staged files and proposal before publishing")
+commands = preflight.fetch("run").lines.map(&:strip)
+strict_shell = commands.first == "set -euo pipefail"
+package_check = 'python3 .github/scripts/check-pages-package.py "$RUNNER_TEMP/verify/pages/artifact.tar" "$staged_dir"'
+abort "FAIL: Pages package check is missing from strict preflight" unless strict_shell && commands.include?(package_check)
+
+revision_guard = by_name.fetch("Require current main immediately before publishing")
+abort "FAIL: Pages revision guard does not verify artifacts" unless revision_guard["run"] == "bash .github/scripts/require-current-main.sh --verify-artifacts"
+
+download = by_name.fetch("Download the exact Pages package to verify before publishing")
+deploy = by_name.fetch("Deploy to GitHub Pages")
+artifact = '${{ needs.curate-and-stage.outputs.pages_artifact }}'
+abort "FAIL: Pages download and deploy must use the same staged artifact" unless
+  download.fetch("with").fetch("name") == artifact &&
+  deploy.fetch("with").fetch("artifact_name") == artifact &&
+  deploy.fetch("uses").start_with?("actions/deploy-pages@")
+
 no_op_steps = curate.fetch("steps")
 guard = no_op_steps.index { |step| step["name"] == "Require current main before saving no-op state" }
 save = no_op_steps.index { |step| step["name"] == "Save committed Focus state on exact-match no-op fresh run" }
@@ -193,14 +229,31 @@ mkdir "$STAGED"
 for file in index.html styles.css robots.txt sitemap.xml; do
   printf 'fixture: %s\n' "$file" > "$STAGED/$file"
 done
-COPYFILE_DISABLE=1 tar -C "$STAGED" -cf "$TMP_DIR/pages-control.tar" .
-python3 "$SCRIPT_DIR/check-pages-package.py" "$TMP_DIR/pages-control.tar" "$STAGED"
+CONTROL_TAR="$TMP_DIR/pages-control.tar"
+COPYFILE_DISABLE=1 tar -C "$STAGED" -cf "$CONTROL_TAR" .
+python3 "$SCRIPT_DIR/check-pages-package.py" "$CONTROL_TAR" "$STAGED"
+
+require_package_rejection() {
+  local archive="$1" diagnostic="$2"
+  if python3 "$SCRIPT_DIR/check-pages-package.py" "$archive" "$STAGED" > "$TMP_DIR/pages-control.log" 2>&1; then
+    echo "FAIL: Pages package control unexpectedly accepted: $diagnostic" >&2
+    exit 1
+  fi
+  grep -Fq "$diagnostic" "$TMP_DIR/pages-control.log"
+}
+COPYFILE_DISABLE=1 tar -C "$STAGED" -cf "$TMP_DIR/pages-missing.tar" index.html styles.css robots.txt
+require_package_rejection "$TMP_DIR/pages-missing.tar" 'Pages package is missing staged file(s)'
+
+printf 'additional fixture\n' > "$STAGED/extra.txt"
+COPYFILE_DISABLE=1 tar -C "$STAGED" -cf "$TMP_DIR/pages-extra.tar" .
+rm -- "$STAGED/extra.txt"
+require_package_rejection "$TMP_DIR/pages-extra.tar" 'Pages package contains an unexpected entry'
+
+printf 'short\n' > "$STAGED/index.html"
+require_package_rejection "$CONTROL_TAR" 'length differs for index.html'
 printf 'fixture; index.html\n' > "$STAGED/index.html"
-if python3 "$SCRIPT_DIR/check-pages-package.py" "$TMP_DIR/pages-control.tar" "$STAGED" > "$TMP_DIR/pages-control.log" 2>&1; then
-  echo "FAIL: differing staged file was accepted as the Pages package" >&2
-  exit 1
-fi
-grep -Fq 'bytes differ for index.html' "$TMP_DIR/pages-control.log"
+require_package_rejection "$CONTROL_TAR" 'bytes differ for index.html'
+echo "PASS: Pages package rejects missing, extra, differently sized, and differently valued files"
 
 # Drive the production revision guard with a local gh stub; no API writes,
 # run reruns, or deploy commands are involved.
