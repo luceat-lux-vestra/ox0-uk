@@ -39,6 +39,7 @@ import Ox0.Evidence.Collectors
   , isHubFeedUrl
   , parseOwnerRepoName
   , rankFocusCandidates
+  , scoreImpactBody
   )
 import Ox0.Evidence.Types
   ( CollectionStatus (..)
@@ -58,7 +59,8 @@ import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), me
 import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runValidateProposedState, runVerifyLiveAndCommit)
 import Ox0.Net.Uri (validateCanonicalUrl, validateHostOnly)
 import Ox0.Policy
-  ( Policy (..)
+  ( ImpactConfig (impMinScore)
+  , Policy (..)
   , PublicationsConfig (..)
   , publicationHosts
   , RuntimeLimits (..)
@@ -540,6 +542,22 @@ main = do
   assert "measurement grammar accepts one decimal separator and one sentence period"
     (all (elem SigMeasurement . detectImpactSignals) ["24ms.", "1.5 GB.", ".5 sec"]
       && all (notElem SigMeasurement . detectImpactSignals) ["24ms...", "1.2.3 GB", "3..2ms", "1.5 GB..."])
+
+  let hookReport = "Steps to reproduce: register before and after hooks. Expected both callbacks to run. Actual result: neither callback ran. "
+        <> "The registration and callback order are identical whether the component is mounted alone or as part of the ordinary settings screen."
+      impactConfig = polImpact pol
+      (hookScore, hookLabels) = scoreImpactBody impactConfig hookReport
+      (benchmarkScore, _) = scoreImpactBody impactConfig (hookReport <> " Benchmark data was collected.")
+      disputedKinds = [SigReproduction, SigTechnicalAnalysis, SigEmpirical]
+      deniesEvidence = detectImpactSignals "No reproduction is available; root cause unknown; benchmark not performed."
+      pendingEvidence = detectImpactSignals "No reliable reproducer. Root cause is still unknown. Benchmark has not yet been performed."
+      independentEvidence = detectImpactSignals "No reproduction is attached here. A separate reproducer is available. Root cause is documented. Benchmark completed."
+  assert "temporal hooks do not invent a benchmark or qualify an otherwise below-threshold Impact report"
+    (hookScore < impMinScore impactConfig && "empirical benchmark" `notElem` hookLabels
+      && benchmarkScore >= impMinScore impactConfig)
+  assert "local evidence denials do not count or suppress independently affirmative evidence"
+    (all (`notElem` deniesEvidence) disputedKinds && all (`notElem` pendingEvidence) disputedKinds
+      && all (`elem` independentEvidence) disputedKinds)
 
   -- 12. Single-pass template slot substitution (no re-scanning inserted content)
   tmplRaw <- BS.readFile "../templates/index.html"

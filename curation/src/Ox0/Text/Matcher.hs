@@ -11,6 +11,7 @@ module Ox0.Text.Matcher
   ) where
 
 import Data.Char (isAlphaNum, isDigit)
+import Data.List (isPrefixOf, stripPrefix)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -28,17 +29,45 @@ data ImpactSignalKey
 -- | Linear-time detection of evidence quality signals in an upstream issue/PR body.
 detectImpactSignals :: Text -> [ImpactSignalKey]
 detectImpactSignals body =
-  let tokens = tokenize body
-      matches phrase = phraseInTokens phrase tokens
+  let clauses = map tokenize (T.split (`elem` (".;!?\n\r" :: String)) body)
+      matches phrase = any (hasAffirmativePhrase (tokenize phrase)) clauses
   in concat
     [ [SigReproduction      | any matches ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]]
-    , [SigExpectedActual    | hasExpectedActual tokens]
+    , [SigExpectedActual    | hasExpectedActual (concat clauses)]
     , [SigTechnicalAnalysis | any matches ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]]
     , [SigEnvironment       | any matches ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]]
-    , [SigEmpirical         | any matches ["benchmark", "measurement", "controlled experiment", "measured latency", "measured throughput", "measured memory", "before and after"]]
+    , [SigEmpirical         | any matches ["benchmark", "measurement", "controlled experiment", "measured latency", "measured throughput", "measured memory"]]
     , [SigCodeBlock         | "```" `T.isInfixOf` body]
     , [SigMeasurement       | hasNumericMeasurement body]
     ]
+
+-- Recognize direct denials and pending evidence in the same short clause.
+-- This is deliberately a local deterministic heuristic, not a prose classifier:
+-- an explicitly absent occurrence must not hide a separate, affirmative one.
+hasAffirmativePhrase :: [Text] -> [Text] -> Bool
+hasAffirmativePhrase needle = go []
+  where
+    go _ [] = False
+    go previous wordsHere@(word:rest) =
+      case stripPrefix needle wordsHere of
+        Just after | not (negativeBefore previous || negativeAfter after) -> True
+        _ -> go (word : take 2 previous) rest
+
+    negativeBefore reversed =
+      any (`isPrefixOf` reversed)
+        [ ["no"], ["without"], ["not"]
+        , ["reliable", "no"], ["known", "no"], ["available", "no"]
+        ]
+
+    negativeAfter =
+      startsNegative . dropWhile (`elem` auxiliary) . take 6
+    auxiliary = ["is", "are", "was", "were", "has", "have", "had", "been", "yet", "still", "remains"]
+    startsNegative ("not":rest) =
+      case dropWhile (`elem` auxiliary) rest of
+        (status:_) -> status `elem` ["available", "known", "provided", "included", "found", "identified", "performed", "run", "completed"]
+        [] -> False
+    startsNegative (word:_) = word `elem` ["no", "unknown", "unavailable", "pending", "missing", "absent"]
+    startsNegative [] = False
 
 -- | Case-insensitive whole-word phrase check in O(n) without regex backtracking.
 hasWordPhrase :: Text -> Text -> Bool
