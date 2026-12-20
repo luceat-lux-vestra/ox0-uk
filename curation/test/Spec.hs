@@ -346,6 +346,13 @@ main = do
   assert "parseFeedEntries parses valid RSS item"
     (case parseFeedEntries 65536 10 rssXml of Right [_] -> True; _ -> False)
 
+  let cdataFeed = "<rss><channel><item><title><![CDATA[Glossary: <!DOCTYPE and <!ENTITY]]></title><link>https://blog.ox0.uk/report/</link></item></channel></rss>"
+      lowercaseCdataFeed = "<rss><channel><item><title><![cdata[Report]]></title><link>https://blog.ox0.uk/report/</link></item></channel></rss>"
+  assert "RSS CDATA is case-sensitive and declaration words in ordinary CDATA remain text"
+    (case (parseFeedEntries 65536 10 cdataFeed, parseFeedEntries 65536 10 lowercaseCdataFeed) of
+       (Right [e], Left _) -> feTitle e == "Glossary: <!DOCTYPE and <!ENTITY"
+       _ -> False)
+
   let ordinaryPi = "<?xml-example label=\"demo\"note?><rss><channel><item><title>Report</title><link>https://blog.ox0.uk/report/</link></item></channel></rss>"
       invalidDecl = "<?xml version=\"1.0\"encoding=\"UTF-8\"?><rss><channel/></rss>"
   assert "only the actual XML declaration is checked for pseudo-attribute separators"
