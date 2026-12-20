@@ -318,13 +318,19 @@ jobs:
         run: |
           set -euo pipefail
           canonical="$(jq -er '.site.canonical_url' config/curation.json)"
+          shopt -s nocasematch
+          # The package serves exactly four files at the root, not under a path prefix.
+          if [[ ! "$canonical" =~ ^https://[^/]+/$ ]]; then
+            echo "::error::The GitHub Pages four-file package requires a root HTTPS canonical URL (https://domain/)."
+            exit 1
+          fi
           host="${canonical#*://}"
           host="${host%/}"
           if ! actual="$(gh api "repos/$GH_REPO/pages" --jq '.cname // ""')"; then
             echo "::error::Could not verify the GitHub Pages custom domain through the repository Pages API."
             exit 1
           fi
-          if [[ "${actual,,}" != "${host,,}" ]]; then
+          if [[ "$actual" != "$host" ]]; then
             echo "::error::Set the GitHub Pages custom domain to the canonical domain from config/curation.json before publishing."
             exit 1
           fi

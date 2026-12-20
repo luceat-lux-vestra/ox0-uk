@@ -21,6 +21,7 @@
 
 3. **Layer 3 — Zero-JS 4-File Public Site (`site/` + `templates/index.html`)**
    - Strictly `index.html`, `styles.css`, `robots.txt`, and `sitemap.xml`
+   - GitHub Pages serves the four files at the site root. Its canonical URL must be a root HTTPS URL on the configured custom domain; an alternate path supported by the portable renderer is not a Pages deployment target.
    - `site/index.html` is a checked-in preview snapshot for local contract tests, not the publication input. Pages renders current evidence from `templates/index.html` into a separate stage and verifies the staged package before publishing. Snapshot figures and cards are not live metrics.
    - Zero `<script>`, zero `<iframe>`, zero inline event handlers, zero internal operations hosts
    - IndieWeb `h-card`, `rel="me"`, and Schema.org Microdata without runtime JavaScript
