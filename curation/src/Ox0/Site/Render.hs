@@ -239,13 +239,17 @@ renderFocusCards _ cards = T.intercalate "\n" (map renderOne cards)
            , "              <p class=\"meta-line\">" <> metaLine <> "</p>"
            , "              <h3><a href=\"" <> escapeHtml (fcardRepoUrl c) <> "\">"
                <> escapeHtml (fcardName c) <> " <span aria-hidden=\"true\">↗</span></a></h3>"
-           , "              <p class=\"card-desc\">" <> escapeHtml (fcardDescription c) <> "</p>"
-           , "              <details class=\"evidence-disclosure\">"
-           , "                <summary>Evidence summary</summary>"
-           , "                <p>" <> escapeHtml (fcardHighlight c) <> "</p>"
-           , "              </details>"
-           , "            </article>"
            ]
+           <> T.unlines
+                [ "              <p class=\"card-desc\">Recent commit: " <> escapeHtml (fcardRecentChange c) <> "</p>"
+                | not (T.null (fcardRecentChange c))
+                ]
+           <> T.unlines
+                [ "              <p class=\"card-desc\">" <> escapeHtml (fcardHighlight c) <> "</p>"
+                , "              <a class=\"text-link\" href=\"" <> escapeHtml (fcardRepoUrl c <> "/commits")
+                    <> "\">View commit history <span aria-hidden=\"true\">↗</span></a>"
+                , "            </article>"
+                ]
 
 renderFeaturedCards :: Text -> [FeaturedCard] -> Text
 renderFeaturedCards owner [] =

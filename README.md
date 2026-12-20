@@ -50,3 +50,7 @@ cabal run ox0-curation -- validate-site ../config/curation.json ../site
 - [Engineering, Dependency, and Verification Policy](docs/engineering/engineering-policy.md)
 - [Portable Agent Execution Policy (EG-AI-001 v2)](docs/engineering/agent-execution-policy.md)
 - [Agent Recovery & Exact Evidence](docs/engineering/agent-recovery.md)
+
+### Home page curation
+
+Current Focus shows recent public default-branch commit subjects and bounded activity evidence. It does not use cumulative adoption or repeat repository descriptions. Featured Projects uses public repository descriptions and ranks tools by documentation, stable releases, and adoption. A project can appear in both when it meets both independent criteria.

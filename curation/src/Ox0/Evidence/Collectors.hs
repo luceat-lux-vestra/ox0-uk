@@ -273,6 +273,7 @@ data PackageAdoption = PackageAdoption
 
 data ProjectEvidence = ProjectEvidence
   { peRecentCommits     :: !(Maybe Integer)
+  , peRecentChange      :: !(Maybe (UTCTime, Text))
   , peActiveDays        :: !Integer
   , peCommitsLowerBound :: !Bool
   , peCommitPageCapped  :: !Bool
@@ -281,7 +282,7 @@ data ProjectEvidence = ProjectEvidence
   } deriving (Eq, Show)
 
 emptyEvidence :: ProjectEvidence
-emptyEvidence = ProjectEvidence Nothing 0 False False False Nothing
+emptyEvidence = ProjectEvidence Nothing Nothing 0 False False False Nothing
 
 data JetBrainsLocator
   = JbPluginId !Integer
@@ -513,7 +514,7 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
         | p <- projects
         , let ev = Map.findWithDefault emptyEvidence (dpId p) evMap
         , peCommitPageCapped ev
-        , let score evidence = computeFocusScore now fc baseWt proofWt relWt p evidence repoMap pkgMap
+        , let score evidence = computeFocusScore now fc baseWt proofWt relWt p evidence repoMap
               upperEvidence = ev { peRecentCommits = Just (fcMinimumCompleted fc)
                                  , peActiveDays = fcLookbackDays fc + 1 }
         , score ev /= score upperEvidence
@@ -525,7 +526,7 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
         | p <- projects
         , dpId p > 0
         , let ev = Map.findWithDefault emptyEvidence (dpId p) evMap
-              sc = computeFocusScore now fc baseWt proofWt relWt p ev repoMap pkgMap
+              sc = computeFocusScore now fc baseWt proofWt relWt p ev repoMap
         , sc > 0
         ]
 
@@ -548,14 +549,13 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
 
       focusCards =
         [ let ev = Map.findWithDefault emptyEvidence (dpId p) evMap
-              mPkg = Map.lookup (dpId p) pkgMap
           in FocusCard
                { fcardName        = dpDisplayName p
                , fcardRepoUrl     = ghrHtmlUrl (dpRepo p)
                , fcardLanguage    = dpLanguage p
                , fcardCategory    = dpCategory p
-               , fcardDescription = T.take (pcMaxDescChars (polPortfolio pol)) (dpDescription p)
-               , fcardHighlight   = describeFocusEvidence fc p ev mPkg repoMap now
+               , fcardRecentChange = maybe "" snd (peRecentChange ev)
+               , fcardHighlight   = describeFocusEvidence fc p ev repoMap now
                , fcardScoreMp     = Map.findWithDefault 0 fid scoreByFamily
                }
         | fid <- fsSelected focusState
@@ -829,9 +829,8 @@ computeFocusScore
   -> DiscoveredProject
   -> ProjectEvidence
   -> Map.Map Text GhRepo
-  -> Map.Map Integer PackageAdoption
   -> Integer
-computeFocusScore now fc baseWt proofWt relWt proj ev repoMap pkgMap =
+computeFocusScore now fc baseWt proofWt relWt proj ev repoMap =
   let repo = dpRepo proj
       ageDays =
         case ghrPushedAt repo of
@@ -849,7 +848,6 @@ computeFocusScore now fc baseWt proofWt relWt proj ev repoMap pkgMap =
         case peStableRelease ev >>= grlPublishedAt of
           Just ts -> ts <= now && diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
           Nothing -> False
-      verifiedAdoption = maybe 0 paDownloads (Map.lookup (dpId proj) pkgMap) > 0
       activeDayPts = max 0 (peActiveDays ev) * fcActiveDayWeightMp fc
       rawPts =
         if not hasCompletedWork && not recentRelease
@@ -857,7 +855,7 @@ computeFocusScore now fc baseWt proofWt relWt proj ev repoMap pkgMap =
           else
             (if hasCompletedWork then baseWt + activeDayPts else 0)
               + (if supportActive then proofWt else 0)
-              + (if recentRelease || verifiedAdoption then relWt else 0)
+              + (if recentRelease then relWt else 0)
       capped = applyDailyCap (fcDailyCapMp fc) (max 0 rawPts)
   in if ageDays > fcLookbackDays fc || capped == 0
        then 0
@@ -867,11 +865,10 @@ describeFocusEvidence
   :: FocusConfig
   -> DiscoveredProject
   -> ProjectEvidence
-  -> Maybe PackageAdoption
   -> Map.Map Text GhRepo
   -> UTCTime
   -> Text
-describeFocusEvidence fc proj ev mPkg repoMap now =
+describeFocusEvidence fc proj ev repoMap now =
   let commitPart =
         case peRecentCommits ev of
           Nothing -> "commit activity unavailable"
@@ -881,14 +878,11 @@ describeFocusEvidence fc proj ev mPkg repoMap now =
                     then T.pack (show n) <> "+"
                     else T.pack (show n)
             in countTxt <> " commits in the last " <> T.pack (show (fcLookbackDays fc)) <> " days"
-      relPart = case peStableRelease ev of
-        Just r  -> "; latest release " <> grlTagName r
-        Nothing -> case mPkg >>= paVersion of
-                     Just v  -> "; published v" <> v
-                     Nothing -> ""
-      pkgPart = case mPkg of
-        Just pa | paDownloads pa > 0 ->
-          "; " <> T.pack (show (paDownloads pa)) <> "+ " <> paSourceName pa <> " downloads"
+      relPart = case peStableRelease ev >>= grlPublishedAt of
+        Just ts
+          | ts <= now
+          , diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400 ->
+              "; stable release published " <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d" ts)
         _ -> ""
       activeSupports =
         [ sr
@@ -900,8 +894,8 @@ describeFocusEvidence fc proj ev mPkg repoMap now =
       proofPart =
         if null activeSupports
           then ""
-          else "; active validation suite (" <> T.intercalate ", " activeSupports <> ")"
-  in "Verified public activity: " <> commitPart <> relPart <> pkgPart <> proofPart <> "."
+          else "; recent activity in companion repos (" <> T.intercalate ", " activeSupports <> ")"
+  in "Verified public activity: " <> commitPart <> relPart <> proofPart <> "."
 
 ghHeaders :: Maybe BS.ByteString -> [(BS.ByteString, BS.ByteString)]
 ghHeaders mToken =
@@ -1191,10 +1185,10 @@ fetchProjectEvidence pol now ctx mToken projects = do
           pure (RepoEvResult (dpId p) emptyEvidence [CollectionWarning (dpName p) "collection time budget exhausted before project evidence"] [])
         else do
           let baseRepoUrl = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> dpName p
-          ((mCommitsN, activeDaysN, isLowerBound), w1, wasCapped) <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
+          ((mCommitsN, activeDaysN, isLowerBound), mChange, w1, wasCapped) <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
           (hasDoc,   w2) <- fetchHasReadme (baseRepoUrl <> "/readme")
           (mRel,     w3) <- fetchStableRelease (baseRepoUrl <> "/releases/latest")
-          let ev = ProjectEvidence mCommitsN activeDaysN isLowerBound wasCapped hasDoc mRel
+          let ev = ProjectEvidence mCommitsN mChange activeDaysN isLowerBound wasCapped hasDoc mRel
           pure (RepoEvResult (dpId p) ev (w1 <> w2 <> w3) [])
 
     extractCommitTime val =
@@ -1216,7 +1210,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
            then 0
            else (unfilled + w - 1) `div` w
 
-    fetchCommitActivity baseUrl = goPage (1 :: Int) False 0 Set.empty []
+    fetchCommitActivity baseUrl = goPage (1 :: Int) False 0 Set.empty Nothing []
       where
         maxCommitPages = 5
         partialResult hasAny countAcc daysAcc =
@@ -1224,9 +1218,9 @@ fetchProjectEvidence pol now ctx mToken projects = do
             then (Just countAcc, toInteger (Set.size daysAcc), True)
             else (Nothing, 0, False)
 
-        goPage page hasAny countAcc daysAcc warnsAcc
+        goPage page hasAny countAcc daysAcc changeAcc warnsAcc
           | page > maxCommitPages =
-              pure ((Just countAcc, toInteger (Set.size daysAcc), True), reverse warnsAcc, True)
+              pure ((Just countAcc, toInteger (Set.size daysAcc), True), changeAcc, reverse warnsAcc, True)
           | otherwise = do
               let url = baseUrl <> "&page=" <> T.pack (show page)
               res <- budgetedRequest ctx (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
@@ -1237,6 +1231,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
                       let validTimes   = mapMaybe extractCommitTime arr
                           malformed    = length validTimes /= length arr
                           inWindow     = filter (\ts -> ts >= lookbackStart && ts <= now) validTimes
+                          nextChange   = foldl' max changeAcc (map recentChange arr)
                           nextCount    = countAcc + toInteger (length inWindow)
                           nextDays     = Set.union daysAcc (Set.fromList (map utctDay inWindow))
                           nextHasAny   = hasAny || not (null validTimes)
@@ -1247,14 +1242,23 @@ fetchProjectEvidence pol now ctx mToken projects = do
                           exhausted    = length arr < 100
                           saturated    = nextCount >= minCompleted && toInteger (Set.size nextDays) >= maxUsefulDays
                       in if exhausted
-                           then pure ((Just nextCount, toInteger (Set.size nextDays), not (null nextWarns)), reverse nextWarns, False)
+                           then pure ((Just nextCount, toInteger (Set.size nextDays), not (null nextWarns)), nextChange, reverse nextWarns, False)
                            else if saturated
-                             then pure ((Just nextCount, toInteger (Set.size nextDays), True), reverse nextWarns, False)
-                             else goPage (page + 1) nextHasAny nextCount nextDays nextWarns
-                    Left err -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), False)
-                Right resp | hresStatus resp == 409 && page == 1 -> pure ((Just 0, 0, False), reverse warnsAcc, False)
-                Right resp -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc), False)
-                Left err   -> pure (partialResult hasAny countAcc daysAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), False)
+                             then pure ((Just nextCount, toInteger (Set.size nextDays), True), nextChange, reverse nextWarns, False)
+                             else goPage (page + 1) nextHasAny nextCount nextDays nextChange nextWarns
+                    Left err -> pure (partialResult hasAny countAcc daysAcc, changeAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), False)
+                Right resp | hresStatus resp == 409 && page == 1 -> pure ((Just 0, 0, False), changeAcc, reverse warnsAcc, False)
+                Right resp -> pure (partialResult hasAny countAcc daysAcc, changeAcc, reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc), False)
+                Left err   -> pure (partialResult hasAny countAcc daysAcc, changeAcc, reverse (CollectionWarning url (T.pack err) : warnsAcc), False)
+
+    recentChange val = do
+      ts <- extractCommitTime val
+      String message <- lookupPath ["commit", "message"] val
+      let subject = T.unwords (T.words (T.takeWhile (/= '\n') message))
+      if ts < lookbackStart || ts > now || T.null subject
+          || containsForbiddenHost (polSite pol) subject
+        then Nothing
+        else Just (ts, T.take (pcMaxDescChars (polPortfolio pol)) subject)
 
     fetchHasReadme url = do
       res <- budgetedRequest ctx (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))

@@ -40,7 +40,7 @@ data FocusCard = FocusCard
   , fcardRepoUrl     :: !Text
   , fcardLanguage    :: !Text
   , fcardCategory    :: !(Maybe Text)
-  , fcardDescription :: !Text
+  , fcardRecentChange :: !Text
   , fcardHighlight   :: !Text
   , fcardScoreMp     :: !Integer
   } deriving (Eq, Show)

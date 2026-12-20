@@ -467,7 +467,7 @@ main = do
       maliciousData = CuratedSiteData
         { csdGeneratedAt  = "2026-12-17T00:00:00Z"
         , csdOverview     = sampleOverview
-        , csdFocus        = [FocusCard "OxideBatch" "https://github.com/luceat-lux-vestra/oxide-batch" "Rust" Nothing "Desc" "Ev" 4000]
+        , csdFocus        = [FocusCard "OxideBatch" "https://github.com/luceat-lux-vestra/oxide-batch" "Rust" Nothing "Fix <recovery>" "Verified activity" 4000]
         , csdFeatured     = [FeaturedCard "OxideBatch" "https://github.com/luceat-lux-vestra/oxide-batch" "Rust" (Just "Systems") "Desc" (Just "v0.7.0") (Just "crates.io") 10 4 0 5144]
         , csdPublications = [PublicationCard "Writing" "blog.ox0.uk" "Literal {{FOCUS_ITEMS}} Title" "https://blog.ox0.uk/post/" "2026-12-17" "en"]
         , csdImpact       = []
@@ -482,6 +482,9 @@ main = do
             ("Literal {{FOCUS_ITEMS}} Title" `T.isInfixOf` htmlOut)
           assert "renderPublicSite renders focus-card strictly once"
             (length (T.splitOn "class=\"focus-card\"" htmlOut) == 2)
+          assert "renderPublicSite escapes Focus commit subjects and links to commit history"
+            ("Recent commit: Fix &lt;recovery&gt;" `T.isInfixOf` htmlOut
+              && "/oxide-batch/commits\"" `T.isInfixOf` htmlOut)
           assert "renderPublicSite renders formatted overview installs and crates.io badge"
             ("7,245+" `T.isInfixOf` htmlOut && "v0.7.0" `T.isInfixOf` htmlOut && "crates.io downloads" `T.isInfixOf` htmlOut)
 
@@ -851,8 +854,8 @@ main = do
           _ -> pure (Right (HttpResponse 200 [] "<rss><channel></channel></rss>"))
 
   (bNoEp, _) <- collectCuratedData pol mockCollectorTransport Nothing Nothing Nothing Nothing
-  assert "forbidden host in ghrDescription falls back to safe description"
-    (all (\c -> not ("stats.ox0.uk" `T.isInfixOf` fcardDescription c)) (csdFocus (ebSiteData bNoEp)))
+  assert "Focus activity does not repeat a repository description"
+    (not (null (csdFocus (ebSiteData bNoEp))) && all (T.null . fcardRecentChange) (csdFocus (ebSiteData bNoEp)))
   assert "Marketplace numeric and XML-ID aliases sharing id deduplicate in omTotalInstalls"
     (omTotalInstalls (csdOverview (ebSiteData bNoEp)) == 5000)
   assert "XML-ID direct 503 preserves warning when search fallback finds no exact match"
@@ -977,7 +980,10 @@ main = do
       && any (\w -> "malformed commit" `T.isInfixOf` cwReason w) (ebWarnings bBadCommits))
 
   let commitPayload = BL.toStrict . Aeson.encode . map (\ts ->
-        Aeson.object ["commit" Aeson..= Aeson.object ["author" Aeson..= Aeson.object ["date" Aeson..= ts]]])
+        Aeson.object ["commit" Aeson..= Aeson.object
+          [ "author" Aeson..= Aeson.object ["date" Aeson..= ts]
+          , "message" Aeson..= (if ts > now then "Future work" else if ts == now then "Verify dashboard recovery <report>\nInternal detail" else "Previous change" :: T.Text)
+          ]])
       mixedTimes = [now, addUTCTime (-86400) now, addUTCTime (-(86400 * 180)) now, addUTCTime 60 now]
       withSyntheticCommits times = HttpTransport $ \req ->
         case hreqUrl req of
@@ -994,6 +1000,10 @@ main = do
   assert "Focus excludes old and future commit timestamps from published counts"
     (not (null (focusEvidence mixedCommits))
       && all (T.isInfixOf "2 commits in the last") (focusEvidence mixedCommits))
+  assert "Focus selects the newest in-window commit subject, never its body or a future subject"
+    (all ((== "Verify dashboard recovery <report>") . fcardRecentChange) (csdFocus (ebSiteData mixedCommits)))
+  assert "Focus does not publish cumulative downloads"
+    (not (any (T.isInfixOf "downloads") (focusEvidence mixedCommits)))
   let saturatedTimes = concatMap (\day -> replicate 10 (addUTCTime (negate (fromIntegral day) * 86400) now)) [0 .. 9 :: Int]
   (saturatedCommits, _) <- collectSynthetic saturatedTimes
   assert "completed-work base plus ten active days saturates Focus while count stays a lower bound"
