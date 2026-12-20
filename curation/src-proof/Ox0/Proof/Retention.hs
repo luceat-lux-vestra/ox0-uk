@@ -148,7 +148,7 @@ lemmaRetainedNeverDeploys exactMatch =
   case decidePublication ModeRetained exactMatch of
     PublicationDecision _ _ -> ()
 
--- | Theorem 5: Degraded mode never overwrites a healthy live site.
+-- | Theorem 5: Degraded mode never deploys, regardless of the live match.
 {-@ lemmaDegradedNeverDeploys :: exactMatch:Bool
       -> {v:() | not (pdDeploy (decidePublication ModeDegraded exactMatch))} @-}
 lemmaDegradedNeverDeploys :: Bool -> ()

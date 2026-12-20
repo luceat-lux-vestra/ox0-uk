@@ -15,6 +15,7 @@ module Ox0.Policy
   , MarketplaceConfig (..)
   , PublicationsConfig (..)
   , PublicationSource (..)
+  , publicationHosts
   , ImpactConfig (..)
   , RuntimeLimits (..)
   , EventKind (..)
@@ -28,6 +29,7 @@ import Control.Exception (IOException, try)
 import Control.Monad (unless, when)
 import Data.Aeson (FromJSON (..), withObject, (.:))
 import qualified Data.ByteString as BS
+import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -229,6 +231,10 @@ data PublicationsConfig = PublicationsConfig
   , pubMaxSitemapUrls   :: !Int
   , pubSources          :: ![PublicationSource]
   } deriving (Eq, Show)
+
+-- | Count publishing sites, not individual feeds configured for those sites.
+publicationHosts :: PublicationsConfig -> [Text]
+publicationHosts = nubOrd . map psHost . pubSources
 
 instance FromJSON PublicationsConfig where
   parseJSON = withObject "PublicationsConfig" $ \o -> do

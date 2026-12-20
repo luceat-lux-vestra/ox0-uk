@@ -73,16 +73,17 @@ validateCanonicalUrl raw = do
 -- query, or fragment (e.g. @ek.ox0.uk@, @crates.io@).
 validateHostOnly :: Text -> Either String Text
 validateHostOnly raw =
-  let h = T.toLower (T.strip raw)
+  let h = T.strip raw
       validChar c = isAscii c && (isAlphaNum c || c == '-' || c == '.')
       labels = T.splitOn "." h
       validLabel l =
         not (T.null l)
+          && T.length l <= 63
           && not ("-" `T.isPrefixOf` l)
           && not ("-" `T.isSuffixOf` l)
-  in if T.null h || T.any (not . validChar) h || not (all validLabel labels)
+  in if T.null h || T.length h > 253 || T.any (not . validChar) h || not (all validLabel labels)
        then Left ("invalid bare hostname: " <> T.unpack raw)
-       else Right h
+       else Right (T.toLower h)
 
 -- | Lowercased host name of a validated URI (empty if authority is absent).
 uriHostLower :: URI -> Text

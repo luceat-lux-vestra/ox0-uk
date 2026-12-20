@@ -53,8 +53,11 @@ import Ox0.Evidence.Types
   )
 import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), mergeHeaders)
 import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runValidateProposedState, runVerifyLiveAndCommit)
+import Ox0.Net.Uri (validateCanonicalUrl, validateHostOnly)
 import Ox0.Policy
   ( Policy (..)
+  , PublicationsConfig (..)
+  , publicationHosts
   , RuntimeLimits (..)
   , decodePolicyBytes
   , loadPolicy
@@ -289,6 +292,24 @@ main = do
     _ -> putStrLn "FAIL: config/curation.json did not decode as JSON Object" >> exitFailure
   assert "decodePolicyBytes rejects canonical_url with query component"
     (case decodePolicyBytes queryCanonPol of Left _ -> True; Right _ -> False)
+
+  let dnsLabel = T.replicate 63 "a"
+      hostnameAtLimit = T.intercalate "." [dnsLabel, dnsLabel, dnsLabel, T.replicate 61 "b"]
+      hostnameOverLimit = hostnameAtLimit <> "b"
+      isInvalidHost = either (const True) (const False) . validateHostOnly
+  assert "bare DNS hostname preserves ASCII contract and byte limits before normalization"
+    (validateHostOnly ("EXAMPLE." <> dnsLabel) == Right ("example." <> dnsLabel)
+      && validateHostOnly hostnameAtLimit == Right hostnameAtLimit
+      && isInvalidHost hostnameOverLimit
+      && isInvalidHost (dnsLabel <> "b.example")
+      && isInvalidHost ("\x212A" <> ".example"))
+  assert "canonical URL rejects credentials and page fragments"
+    (all (either (const True) (const False) . validateCanonicalUrl)
+      [httpsP <> "reader@" <> oxHost <> "/", httpsP <> oxHost <> "/#fragment"])
+  let pConfig = polPublications pol
+      configuredSources = pubSources pConfig
+  assert "publishing domain count is stable when the same host provides more than one feed"
+    (publicationHosts (pConfig { pubSources = configuredSources <> configuredSources }) == publicationHosts pConfig)
 
   -- 8. Pure-Haskell StrictXml: XXE, malformed/truncated sitemap, misplaced <loc>, Atom rel=alternate
   let xxeXml = "<?xml version=\"1.0\"?><!DOCTYPE foo [<!ENTITY xxe \"leak\">]><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://ox0.uk/</loc></url></urlset>"

@@ -612,8 +612,9 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
       totalInstalls =
         sum (Map.elems (Map.fromListWith max [(paPackageKey pa, max 0 (paDownloads pa)) | pa <- Map.elems pkgMap]))
       activeCount   = toInteger (length projects)
-      domainCount   = toInteger (length (pubSources (polPublications pol)))
-      domainHosts   = formatDomainHosts (map psHost (pubSources (polPublications pol)))
+      hosts         = publicationHosts (polPublications pol)
+      domainCount   = toInteger (length hosts)
+      domainHosts   = formatDomainHosts hosts
       langSummary   = summarizeTopLanguages 4 projects
       scopeLabel    = case epScope of
         EpScoped _     -> "EP public repos"

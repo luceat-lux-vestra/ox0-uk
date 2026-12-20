@@ -17,7 +17,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Text.Foreign (lengthWord8)
 import Ox0.Evidence.Types
-import Ox0.Policy (Policy (..), PublicationSource (..), PublicationsConfig (..), SitePolicy (..))
+import Ox0.Policy (Policy (..), PublicationSource (..), PublicationsConfig (..), SitePolicy (..), publicationHosts)
 import Ox0.Site.Contract (PublicArtifactSet (..))
 
 requiredSlots :: [Text]
@@ -102,7 +102,7 @@ assembleArtifactSet pol cssBytes renderedHtml =
 
 renderSafeShellOverview :: Policy -> Text
 renderSafeShellOverview pol =
-  let hosts = map psHost (pubSources (polPublications pol))
+  let hosts = publicationHosts (polPublications pol)
       domainCount = toInteger (length hosts)
       domainNote =
         if null hosts

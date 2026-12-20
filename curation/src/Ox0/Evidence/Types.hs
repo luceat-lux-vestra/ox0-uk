@@ -108,7 +108,7 @@ data EvidenceBundle = EvidenceBundle
   , ebCollectionStatus    :: !CollectionStatus
   } deriving (Eq, Show)
 
--- | Dependency-injected runtime environment (HTTPS transport, monotonic/wall
+-- | Dependency-injected runtime environment (HTTPS transport, wall
 -- clock, and pacing delay) enabling deterministic fake-clock budget testing.
 data RuntimeEnv = RuntimeEnv
   { reTransport :: !HttpTransport
