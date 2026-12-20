@@ -143,3 +143,18 @@ test-suite ox0-curation-test
     , scientific
     , text
     , time
+
+-- Experimental artifact-worker verifier. This branch is not a Pages input.
+executable ox0-impact-verify
+  import:          warnings
+  hs-source-dirs:  pilot
+  main-is:         ImpactVerify.hs
+  build-depends:
+    , aeson
+    , base
+    , bytestring
+    , containers
+    , ox0-curation
+    , text
+    , time
+    , vector

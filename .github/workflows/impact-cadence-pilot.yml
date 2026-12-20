@@ -1,0 +1,59 @@
+name: Experimental oMLX Impact cadence
+
+on:
+  push:
+    branches: [experiment/ox0-impact-shadow-a6c6438]
+    paths:
+      - experiment/impact-shadow/**
+      - curation/pilot/**
+      - curation/ox0-curation.cabal
+      - .github/workflows/impact-cadence-pilot.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ox0-impact-cadence-pilot
+  cancel-in-progress: false
+
+jobs:
+  contract-fixture:
+    name: Verify the separate Impact classifier contract
+    if: github.ref == 'refs/heads/experiment/ox0-impact-shadow-a6c6438'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OX0_IMPACT_INTERVAL: ${{ vars.OX0_IMPACT_INTERVAL || '1d' }}
+    steps:
+      - name: Check out the pilot
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve the existing verified Stackage toolchain
+        id: lts
+        run: bash .github/scripts/resolve-stackage-lts.sh
+      - name: Set up the proof-compatible toolchain
+        uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
+        with:
+          ghc-version: ${{ steps.lts.outputs.ghc_version }}
+          cabal-version: latest
+          cabal-update: false
+      - name: Compile the isolated Haskell verifier
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y z3
+          cd curation
+          cabal update
+          cabal build exe:ox0-impact-verify --ghc-options=-Werror -j2
+      - name: Run native closed fixtures and validate repository cadence
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$(cd curation && cabal list-bin exe:ox0-impact-verify)"
+          bash experiment/impact-shadow/native/test-cli.sh "$bin"
+          "$bin" due "$OX0_IMPACT_INTERVAL" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" -
+          {
+            echo '### Opt-in Impact classification pilot'
+            echo '- Native verifier fixtures only; no model, upstream fetch, result artifact, deployment or scheduled wake.'
+            echo '- A due cadence result does not start inference.'
+          } >> "$GITHUB_STEP_SUMMARY"
