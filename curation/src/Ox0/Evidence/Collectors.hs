@@ -20,7 +20,6 @@ module Ox0.Evidence.Collectors
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (bracket_)
-import Control.Monad (when)
 import Data.Aeson (FromJSON (..), Value (..), encode, object, withObject, (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
@@ -645,6 +644,8 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
 
       allWarnings = ghWarns <> epWarns <> visWarns <> evWarns <> capWarns <> pkgWarns <> pubWarns <> impWarns
   budgetHit <- readIORef budgetHitRef
+  -- Finishing after the collection cutoff still consumes the time reserved
+  -- for live revalidation; completed inputs do not authorize fresh publication.
   afterCollection <- remainingMicros ctx
   let colStatus
         | budgetHit || afterCollection <= 0 = CollectionBudgetExhausted
@@ -985,22 +986,25 @@ confirmMissingLiveRepos pol ctx mToken names =
           let url = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> n
           res <- budgetedRequest ctx (mkGetRequest url hdrs (512 * 1024) (10 * 1000 * 1000))
           afterUs <- remainingMicros ctx
-          when (afterUs <= 0) (writeIORef (bcHit ctx) True)
-          let late = afterUs <= 0
-              timedOut = uncertain || late
-          case res of
-            Right resp | hresStatus resp == 404 ->
-              go ns True rec warns timedOut
-            Right resp | hresStatus resp == 200 ->
-              case decodeStrictJson (512 * 1024) (hresBody resp) :: Either String GhRepo of
-                Right r | ghrPrivate r -> go ns True rec warns timedOut
-                Right _ | late         -> go ns lost rec warns True
-                Right r                -> go ns lost (r : rec) warns uncertain
-                Left err               -> go ns lost rec (CollectionWarning url (T.pack err) : warns) timedOut
-            Right resp ->
-              go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns) timedOut
-            Left err ->
-              go ns lost rec (CollectionWarning url (T.pack err) : warns) timedOut
+          if afterUs <= 0
+            then do
+              -- The confirmation is outside this run's observation window.
+              -- Keep any earlier conclusive loss, but do not classify this link.
+              writeIORef (bcHit ctx) True
+              let warning = CollectionWarning url "live visibility response arrived after the collection deadline"
+              pure (LiveConfirmResult lost (reverse rec) True (reverse (warning : warns)))
+            else case res of
+              Right resp | hresStatus resp == 404 ->
+                go ns True rec warns uncertain
+              Right resp | hresStatus resp == 200 ->
+                case decodeStrictJson (512 * 1024) (hresBody resp) :: Either String GhRepo of
+                  Right r | ghrPrivate r -> go ns True rec warns uncertain
+                  Right r                -> go ns lost (r : rec) warns uncertain
+                  Left err               -> go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
+              Right resp ->
+                go ns lost rec (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warns) uncertain
+              Left err ->
+                go ns lost rec (CollectionWarning url (T.pack err) : warns) uncertain
 
 
 -- | Query GitHub Project v2 (EP #2) via GraphQL when @EP_READ_TOKEN@ is

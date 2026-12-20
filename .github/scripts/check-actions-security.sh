@@ -96,6 +96,19 @@ if ruby "$SCRIPT_DIR/read-action-pins.rb" "$PIN_FIXTURE.missing" > "$PIN_FIXTURE
 fi
 grep -Fq 'missing exact release tag annotation' "$PIN_FIXTURE.log"
 
+sed 's/# v1.2.3$/# v1..2/' "$PIN_FIXTURE" > "$PIN_FIXTURE.invalid"
+if ruby "$SCRIPT_DIR/read-action-pins.rb" "$PIN_FIXTURE.invalid" > "$PIN_FIXTURE.log" 2>&1; then
+  echo "FAIL: an invalid upstream Git tag annotation was accepted" >&2
+  exit 1
+fi
+grep -Fq 'invalid upstream Git tag annotation' "$PIN_FIXTURE.log"
+sed 's/# v1.2.3$/# v1/' "$PIN_FIXTURE" > "$PIN_FIXTURE.alias"
+if ruby "$SCRIPT_DIR/read-action-pins.rb" "$PIN_FIXTURE.alias" > "$PIN_FIXTURE.log" 2>&1; then
+  echo "FAIL: a moving version alias was accepted as an exact release tag" >&2
+  exit 1
+fi
+grep -Fq 'exact release tag, not a moving version alias' "$PIN_FIXTURE.log"
+
 PINS_FILE="$TMP_DIR/action-pins.tsv"
 ruby "$SCRIPT_DIR/read-action-pins.rb" "${WORKFLOWS[@]}" > "$PINS_FILE"
 python3 - "$PINS_FILE" <<'PY'

@@ -1285,25 +1285,54 @@ main = do
 
   -- With one live repository missing from discovery, exhaust the budget
   -- inside that final confirmation (there is no next iteration to detect it).
-  writeIORef fakeClockRef now
   confirmationTimeoutRef <- newIORef Nothing
-  let finalConfirmationTransport = HttpTransport $ \req ->
-        case hreqUrl req of
-          u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "[]"))
-          u | u == httpsP <> "api.github.com/repos/luceat-lux-vestra/vanished-repo" -> do
-            let timeoutUs = hreqTimeoutMicro req
-            writeIORef confirmationTimeoutRef (Just timeoutUs)
-            advanceFake (fromIntegral timeoutUs / 1000000.0)
-            pure (Left "simulated visibility request timeout")
-          _ -> pure (Left "unneeded request after confirmation exhausted the budget")
-      finalConfirmationEnv = fakeEnv { reTransport = finalConfirmationTransport }
-  (bFinalConfirmation, _) <- collectCuratedDataWithEnv pol finalConfirmationEnv tightDeadline Nothing Nothing Nothing (Just liveHtmlWithVanished)
+  let collectFinalConfirmation atCutoff result = do
+        writeIORef fakeClockRef now
+        let transport = HttpTransport $ \req ->
+              case hreqUrl req of
+                u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "[]"))
+                u | u == httpsP <> "api.github.com/repos/luceat-lux-vestra/vanished-repo" -> do
+                  let timeoutUs = hreqTimeoutMicro req
+                  writeIORef confirmationTimeoutRef (Just timeoutUs)
+                  when atCutoff (advanceFake (fromIntegral timeoutUs / 1000000.0))
+                  pure result
+                _ -> pure (Left "unneeded request after final visibility confirmation")
+            env = fakeEnv { reTransport = transport }
+        fst <$> collectCuratedDataWithEnv pol env tightDeadline Nothing Nothing Nothing (Just liveHtmlWithVanished)
+      privateRepo = TE.encodeUtf8 $ T.concat
+        [ "{\"id\":1001,\"name\":\"vanished-repo\",\"html_url\":\""
+        , httpsP, ghHost, "luceat-lux-vestra/vanished-repo\",\"archived\":false,\"fork\":false,\"private\":true}"
+        ]
+      notFound = Right (HttpResponse 404 [] "Not Found")
+      nowPrivate = Right (HttpResponse 200 [] privateRepo)
+      uncertainAtDeadline bundle =
+        ebCollectionStatus bundle == CollectionBudgetExhausted
+          && ebVisibilityUncertain bundle
+          && not (ebVisibilityFailure bundle)
+  bFinalConfirmation <- collectFinalConfirmation True (Left "simulated visibility request timeout")
   confirmationTimeout <- readIORef confirmationTimeoutRef
   assert "final live visibility timeout at the shared deadline is uncertain, not a confirmed loss"
-    (confirmationTimeout == Just 6000000
-      && ebCollectionStatus bFinalConfirmation == CollectionBudgetExhausted
-      && ebVisibilityUncertain bFinalConfirmation
-      && not (ebVisibilityFailure bFinalConfirmation))
+    (confirmationTimeout == Just 6000000 && uncertainAtDeadline bFinalConfirmation)
+  lateNotFound <- collectFinalConfirmation True notFound
+  latePrivate <- collectFinalConfirmation True nowPrivate
+  assert "responses received at the collection cutoff cannot confirm a newly private or missing link"
+    (uncertainAtDeadline lateNotFound && uncertainAtDeadline latePrivate)
+  privateWithinBudget <- collectFinalConfirmation False nowPrivate
+  assert "a successfully decoded private repository inside the budget still confirms loss"
+    (ebVisibilityFailure privateWithinBudget && not (ebVisibilityUncertain privateWithinBudget))
+
+  writeIORef fakeClockRef now
+  let finalSearchTransport = HttpTransport $ \req ->
+        case hreqUrl req of
+          u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "[]"))
+          u | "/search/issues" `T.isInfixOf` u -> do
+            advanceFake 6
+            pure (Right (HttpResponse 200 [] "{\"total_count\":0,\"incomplete_results\":false,\"items\":[]}"))
+          _ -> pure (Right (HttpResponse 200 [] "<rss><channel></channel></rss>"))
+      finalSearchEnv = fakeEnv { reTransport = finalSearchTransport }
+  (bCompletedAtCutoff, _) <- collectCuratedDataWithEnv pol finalSearchEnv tightDeadline Nothing Nothing Nothing Nothing
+  assert "even warning-free evidence observed at the collection cutoff is not fresh"
+    (null (ebWarnings bCompletedAtCutoff) && ebCollectionStatus bCompletedAtCutoff == CollectionBudgetExhausted)
 
   writeIORef fakeClockRef now
   enrichCalledRef <- newIORef False

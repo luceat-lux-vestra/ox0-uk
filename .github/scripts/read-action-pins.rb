@@ -6,6 +6,7 @@ require 'psych'
 
 PIN = %r{\A([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)(?:/[a-z0-9_./-]+)?@([0-9a-f]{40})\z}i
 TAG = /\A\s*#\s+(\S+)\s*\z/i
+MOVING_VERSION_ALIAS = /\Av?\d+(?:\.\d+)?\z/i
 DOCKER_PIN = %r{\Adocker://\S+@sha256:[0-9a-f]{64}\z}
 
 def mapping(node, path)
@@ -41,6 +42,7 @@ def read_pin(node, path, lines)
   unless system("git", "check-ref-format", "refs/tags/#{tag[1]}", out: File::NULL, err: File::NULL)
     raise "#{location}: invalid upstream Git tag annotation"
   end
+  raise "#{location}: use an exact release tag, not a moving version alias" if MOVING_VERSION_ALIAS.match?(tag[1])
 
   puts [path, node.start_line + 1, match[1], tag[1], match[2]].join("\t")
 end
