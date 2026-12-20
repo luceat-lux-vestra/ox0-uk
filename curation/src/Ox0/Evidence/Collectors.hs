@@ -315,9 +315,9 @@ extractJetBrainsLocator expectedHost rawUrl =
                    _ -> Nothing
 
 -- | Minimal consumer defense for downstream RSS feeds (e.g. Quartz hubs).
--- Drops strictly exact root (@/@) and @/tags/@ listing paths while leaving
--- other folder hubs (e.g. @/concepts/@) and upstream feed metadata to source
--- repositories.
+-- Recognizes root (@/@) and @/tags/@ listing paths after decoding
+-- percent-encoded ASCII unreserved characters for comparison only. Other
+-- folder hubs (e.g. @/concepts/@) and original article links are unchanged.
 isHubFeedUrl :: Text -> Text -> Bool
 isHubFeedUrl host rawUrl =
   case parseStrictHttpsUri (T.strip rawUrl) of

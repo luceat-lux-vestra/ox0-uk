@@ -100,9 +100,11 @@ Transitive dependencies can use bundled native code.
     private). Confirmed visibility loss short-circuits enrichment and routes to
     a dedicated static SafeShell with approved links only.
   - **Defensive Feed & Impact Filtering**: Applies a minimal consumer defense
-    on downstream RSS feeds — dropping strictly exact root (`/`), `/tags/`
-    listing paths, and empty titles without over-filtering other folder hubs
-    (such as `/concepts/`). Upstream Quartz repositories own frontmatter
+    on downstream RSS feeds: it drops root (`/`) and `/tags/` listing
+    paths after decoding percent-encoded ASCII unreserved characters for
+    comparison only. It leaves other folder hubs (such as `/concepts/`)
+    and article links unchanged and drops entries with empty titles.
+    Upstream Quartz repositories own frontmatter
     `title`/`date` and `CreatedModifiedDate` metadata; `Ox0.Proof.Selection`
     enforces per-source `sourceKey` distinctness so each configured publication
     source retains its own slot while ordering uniformly by feed timestamp.
