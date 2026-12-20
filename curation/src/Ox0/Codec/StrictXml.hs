@@ -129,7 +129,7 @@ rejectDtdOrEntity original = Bifunctor.first reportPosition (go original)
                       when (target /= "xml" && T.toLower target == "xml") $
                         Left (afterPi, "reserved XML processing instruction target; XML declaration must be lowercase")
                       when (target == "xml") $
-                        Bifunctor.first (rest,) (checkPseudoAttrSep piBody)
+                        Bifunctor.first (\(suffix, message) -> (suffix <> after, message)) (checkPseudoAttrSep piBody)
                       go (T.drop 2 after)
              else if "<!--" `T.isPrefixOf` rest
                then
@@ -158,7 +158,7 @@ rejectDtdOrEntity original = Bifunctor.first reportPosition (go original)
                           then Left (rest, "XML whitespace immediately after '<' or '</' is forbidden")
                           else scanStartTag afterLt
 
-    checkPseudoAttrSep :: Text -> Either String ()
+    checkPseudoAttrSep :: Text -> Either (Text, String) ()
     checkPseudoAttrSep = loop Nothing
       where
         loop mQuote s =
@@ -172,7 +172,7 @@ rejectDtdOrEntity original = Bifunctor.first reportPosition (go original)
                         Nothing               -> Right ()
                         Just (nextC, _)
                           | isSpace nextC     -> loop Nothing r
-                          | otherwise         -> Left "missing required whitespace between XML declaration pseudo-attributes"
+                          | otherwise         -> Left (r, "missing required whitespace between XML declaration pseudo-attributes")
                   | otherwise -> loop mQuote r
                 Nothing
                   | c == '"' || c == '\'' -> loop (Just c) r

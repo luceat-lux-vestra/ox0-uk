@@ -1814,8 +1814,10 @@ main = do
          "XML at line 2, column 24: missing required whitespace between XML attributes" == attrs
            && "XML at line 3, column 3: invalid XML comment" == comment
        _ -> False)
-  assert "parseSitemapUrls rejects missing whitespace between XML declaration pseudo-attributes"
-    (case parseSitemapUrls 4096 10 (TE.encodeUtf8 ("<?xml version=\"1.0\"encoding=\"UTF-8\"?><urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> oxBase <> "</loc></url></urlset>")) of Left _ -> True; Right _ -> False)
+  assert "parseSitemapUrls locates missing whitespace between XML declaration pseudo-attributes"
+    (case parseSitemapUrls 4096 10 (TE.encodeUtf8 ("<?xml version=\"1.0\"encoding=\"UTF-8\"?><urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> oxBase <> "</loc></url></urlset>")) of
+       Left message -> message == "XML at line 1, column 20: missing required whitespace between XML declaration pseudo-attributes"
+       Right _ -> False)
   assert "XML rejects comments with invalid hyphen separators and invalid qualified names"
     (all (\doc -> case parseFeedEntries 4096 10 doc of Left _ -> True; Right _ -> False)
       [ "<rss><channel><!-- ordinary--comment --></channel></rss>"
