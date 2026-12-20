@@ -9,8 +9,11 @@ Read the repository-local authorities before work:
 - [Curation policy schema](config/curation.json)
 
 `EG-AI-001` owns the shared execution lifecycle (4-unit bounded work model,
-authoritative reconciliation, review-bot budgeting, and CI observation rules);
-`agent-recovery.md` owns durable checkpoint state. Domain contracts in
+authoritative reconciliation, read-only review boundaries, and CI observation
+rules); `agent-recovery.md` owns durable checkpoint state. This repository has
+not adopted the optional Layer 2 operational contract. Review triggers, quotas,
+and finding consolidation follow the repository-owned controls in Sections 2–3
+of the execution policy and this file. Domain contracts in
 `docs/architecture.md`, `docs/engineering/engineering-policy.md`, and
 `config/curation.json` own the `ox0.uk` 4-file Zero-JS public surface,
 LiquidHaskell (PwTP) proof invariants, EP #2 dynamic project discovery, and

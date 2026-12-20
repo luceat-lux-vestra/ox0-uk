@@ -6,6 +6,7 @@ module Ox0.Evidence.Collectors
   ( EpRepoMeta (..)
   , collectCuratedData
   , collectCuratedDataWithEnv
+  , deduplicateBilingualEntries
   , rankFocusCandidates
   , scoreImpactBody
   , extractJetBrainsLocator

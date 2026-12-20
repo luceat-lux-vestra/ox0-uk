@@ -77,7 +77,7 @@ jobs:
           restore-keys: |
             cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-
             cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-
-            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_major }}-
+            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_major }}.
             cabal-store-v3-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-
             cabal-store-v4-${{ runner.os }}-
 

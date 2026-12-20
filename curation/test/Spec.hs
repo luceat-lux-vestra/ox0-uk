@@ -12,7 +12,9 @@ import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit)
+import Data.Foldable (toList)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (sort)
 import Data.Maybe (isJust, isNothing, maybeToList)
 import Data.Scientific (scientific)
 import qualified Data.Text as T
@@ -28,6 +30,7 @@ import Ox0.Evidence.Collectors
   ( EpRepoMeta (..)
   , collectCuratedData
   , collectCuratedDataWithEnv
+  , deduplicateBilingualEntries
   , extractEpPublicRepoMeta
   , extractJetBrainsLocator
   , extractLiveOwnerRepos
@@ -944,8 +947,16 @@ main = do
 
   -- A repository renamed while the listing is moving can appear under two
   -- names with the same native ID and different adoption scores.
-  let renamedRepos = TE.encodeUtf8 (T.replace "\"id\":102" "\"id\":101" (TE.decodeUtf8 reposJson))
-      renameTransport = HttpTransport $ \req ->
+  let renameTarget (Object row) = KM.lookup "name" row == Just (String "alpha-alias")
+                               && KM.lookup "id" row == Just (Number 102)
+      renameTarget _ = False
+      setNativeId (Object row) | renameTarget (Object row) = Object (KM.insert "id" (Number 101) row)
+      setNativeId other = other
+  renamedRepos <- case Aeson.eitherDecodeStrict' reposJson of
+    Right (Array rows) | length (filter renameTarget (toList rows)) == 1 ->
+      pure (BL.toStrict (Aeson.encode (Array (fmap setNativeId rows))))
+    _ -> putStrLn "FAIL: rename fixture must identify exactly one alpha-alias row" >> exitFailure
+  let renameTransport = HttpTransport $ \req ->
         if "/repos?type=owner" `T.isInfixOf` hreqUrl req
           then pure (Right (HttpResponse 200 [] renamedRepos))
           else runHttpRequest mockCollectorTransport req
@@ -1135,13 +1146,23 @@ main = do
     (omActiveProjects (csdOverview (ebSiteData bEpFail)) == 0 && not (null (ebWarnings bEpFail)))
   assert "older merged PR with short body is excluded from Impact Reports"
     (null (csdImpact (ebSiteData bEpFail)))
-  assert "publication dedup preserves slash-distinct paths and prefers English for opted-in sources"
+  assert "one card per source: timestamp picks the slash form, and locale grouping picks English for Writing"
     (let urls = map pubUrl (csdPublications (ebSiteData bEpFail))
      in (httpsP <> "ek.ox0.uk/api/") `elem` urls
           && ((httpsP <> "ek.ox0.uk/api") `notElem` urls)
           && (httpsP <> "r2a.ox0.uk/API") `elem` urls
           && (httpsP <> "blog.ox0.uk/post-en/") `elem` urls
           && ((httpsP <> "blog.ox0.uk/post-ko/") `notElem` urls))
+
+  let directFeedEntry link = FeedEntry "Fixture title" link ""
+      exactPaths = [httpsP <> "ek.ox0.uk/api", httpsP <> "ek.ox0.uk/api/", httpsP <> "ek.ox0.uk/API"]
+      localePaths = [httpsP <> "blog.ox0.uk/post-ko/", httpsP <> "blog.ox0.uk/post-en/"]
+      dedupUrls paired = map feLink . deduplicateBilingualEntries paired . map directFeedEntry
+  assert "publication dedup preserves case and trailing slash before the per-source cap"
+    (sort (dedupUrls False exactPaths) == sort exactPaths)
+  assert "locale opt-out retains both variants before the per-source cap"
+    (sort (dedupUrls False localePaths) == sort localePaths
+      && dedupUrls True localePaths == [httpsP <> "blog.ox0.uk/post-en/"])
 
   let collectWithPolicy policyText writingHost =
         case decodePolicyBytes (TE.encodeUtf8 policyText) of

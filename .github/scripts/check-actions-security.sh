@@ -301,6 +301,27 @@ EXPECTED_SHA=0123456789abcdef0123456789abcdef01234567
   grep -Fq 'require a valid main-branch workflow revision' "$TMP_DIR/not-main.log"
 )
 
+# Check caching policy from the actual workflows, not the fixture.
+ruby -rpsych - "$WORKFLOW_DIR/ci.yml" "$WORKFLOW_DIR/pages.yml" <<'RUBY'
+ci, pages = ARGV.map { |path| Psych.safe_load_file(path) }
+step_named = ->(workflow, name) {
+  workflow.fetch("jobs").fetch("prove-and-test").fetch("steps").find { |step| step["name"] == name }.fetch("with")
+}
+analyzer_restore = step_named.call(ci, "Restore static analysis tools cache (HLint, Weeder, Stan)")
+analyzer_save = step_named.call(ci, "Save static analysis tools cache (HLint, Weeder, Stan)")
+analyzer_key = analyzer_restore.fetch("key")
+inputs = %w[runner.os runner.arch steps.lts.outputs.ghc_version steps.lts.outputs.snapshot .github/workflows/ci.yml curation/.hlint.yaml curation/.stan.toml curation/weeder.toml]
+abort "FAIL: static analyzer cache lost exact input identity" unless
+  analyzer_key == analyzer_save.fetch("key") && !analyzer_restore.key?("restore-keys") &&
+    inputs.all? { |input| analyzer_key.include?(input) }
+[ci, pages].each do |workflow|
+  store = step_named.call(workflow, "Restore Cabal store and Hackage index cache")
+  prefix = store.fetch("restore-keys").lines.map(&:strip).find { |entry| entry.include?("ghc_major") }
+  abort "FAIL: GHC series store cache prefix must match its patch separator" unless prefix&.end_with?("}}.")
+end
+puts "PASS: workflow cache identities include tool inputs and valid GHC series prefixes"
+RUBY
+
 # Run the same resolver used by CI and Pages against local snapshot fixtures.
 mkdir "$TMP_DIR/mock-stackage"
 cat > "$TMP_DIR/mock-stackage/curl" <<'MOCK_CURL'
@@ -337,6 +358,16 @@ stackage_fixture() {
   grep -Fxq 'used_fallback=1' "$GITHUB_OUTPUT"
   grep -Fq 'snapshot/lts-24.73' "$MOCK_STACKAGE/selected"
 
+  # The local curl stub fails when the fixture is absent.
+  rm -- "$MOCK_STACKAGE/latest"
+  stackage_fixture lts-24.73 9.10.3 "$MOCK_STACKAGE/fallback"
+  : > "$GITHUB_OUTPUT"
+  bash "$SCRIPT_DIR/resolve-stackage-lts.sh" --output "$MOCK_STACKAGE/selected" > "$MOCK_STACKAGE/fetch-failure" 2>&1
+  grep -Fq 'Failed to fetch https://www.stackage.org/lts/cabal.config' "$MOCK_STACKAGE/fetch-failure"
+  grep -Fxq 'snapshot=lts-24.73' "$GITHUB_OUTPUT"
+  grep -Fxq 'used_fallback=1' "$GITHUB_OUTPUT"
+
+  stackage_fixture lts-25.0 9.12.5 "$MOCK_STACKAGE/latest"
   stackage_fixture lts-24.74 9.10.4 "$MOCK_STACKAGE/fallback"
   if bash "$SCRIPT_DIR/resolve-stackage-lts.sh" --output "$MOCK_STACKAGE/invalid" > "$MOCK_STACKAGE/error" 2>&1; then
     echo "FAIL: expected fallback identity mismatch to be rejected" >&2
@@ -345,4 +376,4 @@ stackage_fixture() {
   grep -Fq 'Could not resolve the expected verified fallback' "$MOCK_STACKAGE/error"
   test ! -e "$MOCK_STACKAGE/invalid"
 )
-echo "PASS: Stackage resolver follows the verified series and rejects a mismatched fallback"
+echo "PASS: Stackage resolver follows the verified series, checks fetch-error fallback and rejects a mismatched fallback"
