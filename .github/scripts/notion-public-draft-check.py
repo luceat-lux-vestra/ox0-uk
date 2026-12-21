@@ -67,8 +67,13 @@ def catalog(notion, source, database):
 def inventory(notion, query, source):
     ans = notion("POST", query, {"page_size": 26, "archive_status": "all"})
     require(ans["object"] == "list" and ans["has_more"] is False and ans["next_cursor"] is None
-            and ans["request_status"]["type"] == "complete" and not ans["request_status"].get("incomplete_reason")
             and isinstance(ans["results"], list) and len(ans["results"]) <= 25)
+    # Notion's SDK declares request_status optional. Capped results always
+    # include it with type=incomplete; reject that and any malformed marker.
+    if "request_status" in ans:
+        status = ans["request_status"]
+        require(isinstance(status, dict) and status.get("type") == "complete"
+                and status.get("incomplete_reason") is None)
     ids = set()
     for row in ans["results"]:
         require(row["object"] == "page" and row["parent"]["type"] == "data_source_id"

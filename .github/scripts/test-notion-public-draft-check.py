@@ -126,6 +126,29 @@ class MainDraftCheck(unittest.TestCase):
                 self.check((1, "BLOCKED stage=connection_config category=unexpected"))
                 self.assertEqual(self.fixture.calls, [])
 
+    def test_optional_query_status_accepts_only_a_complete_envelope(self):
+        # The provider SDK makes request_status optional, but a capped response
+        # must have an explicit incomplete marker. Pagination remains mandatory.
+        def without_status(data, method, path):
+            return {k: v for k, v in data.items() if k != "request_status"} if path.endswith("/query") else data
+        self.transform = without_status
+        self.check((0, "PASS readonly=true draft=true rows=0 writes=0"))
+        self.fixture.more = True
+        self.check((1, "BLOCKED stage=inventory category=invariant"))
+
+    def test_explicit_invalid_query_status_is_never_ignored(self):
+        bad_statuses = (
+            None, {}, "complete",
+            {"type": "incomplete", "incomplete_reason": "query_result_limit_reached"},
+            {"type": "complete", "incomplete_reason": "query_result_limit_reached"},
+        )
+        for status in bad_statuses:
+            with self.subTest(status=status):
+                self.transform = lambda data, method, path: (
+                    dict(data, request_status=status) if path.endswith("/query") else data
+                )
+                self.check((1, "BLOCKED stage=inventory category=invariant"))
+
     def test_http_failure_reveals_no_target_or_error_body(self):
         body = BytesIO(b"notion fixture response")
         def fail(data, method, path):
