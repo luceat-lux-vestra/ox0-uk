@@ -131,17 +131,6 @@ jobs:
           path: ~/.cabal/bin
           key: static-tools-v5-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('.github/workflows/ci.yml', 'curation/.hlint.yaml', 'curation/.stan.toml', 'curation/weeder.toml') }}
 
-      - name: Cache local Cabal build artifacts
-        if: steps.changes.outputs.run_haskell == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: curation/dist-newstyle
-          # Bind prefix restores to the active Cabal plan inputs. HIE consumers
-          # scan the tree recursively, including any obsolete package versions.
-          key: cabal-dist-v5-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project', 'curation/cabal.project.freeze') }}-${{ hashFiles('curation/src-proof/**', 'curation/src/**', 'curation/app/**', 'curation/test/**') }}
-          restore-keys: |
-            cabal-dist-v5-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project', 'curation/cabal.project.freeze') }}-
-
       - name: Prepare package index for fresh proof builds
         if: steps.changes.outputs.run_haskell == 'true'
         working-directory: curation
