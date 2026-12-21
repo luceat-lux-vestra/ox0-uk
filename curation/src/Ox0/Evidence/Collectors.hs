@@ -885,10 +885,10 @@ computeFocusScore now fc baseWt proofWt relWt proj ev repoMap =
         ])
       onDay points = maybe 0 (decayFocusDay now fc points)
       commitPoints = if completed then focusCommitPoints now fc baseWt (peCommitDays ev) else 0
-  in if not completed && not (isJust releaseDay)
-       then 0
-       else applyDailyCap (fcDailyCapMp fc)
+  in if completed || isJust releaseDay
+       then applyDailyCap (fcDailyCapMp fc)
               (commitPoints + onDay proofWt supportDay + onDay relWt releaseDay)
+       else 0
 
 describeFocusEvidence
   :: FocusConfig
