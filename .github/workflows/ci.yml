@@ -61,7 +61,7 @@ jobs:
             exit 0
           fi
           changed_files="$(git diff --no-renames --name-only "${BASE_SHA}...HEAD")"
-          if grep -Eq '^(curation/|config/|site/|templates/|\.github/workflows/(ci|pages)\.yml$|\.github/scripts/(resolve-stackage-lts|record-build-inputs)\.sh$)' \
+          if grep -Eq '^(curation/|config/|site/|templates/|\.github/workflows/(ci|pages)\.yml$|\.github/scripts/((resolve-stackage-lts|record-build-inputs)\.sh|check-stan\.py)$)' \
             <<<"$changed_files"; then
             echo "run_haskell=true" >> "$GITHUB_OUTPUT"
           else
@@ -183,14 +183,10 @@ jobs:
           "$HOME/.cabal/bin/hlint" --version
           "$HOME/.cabal/bin/weeder" --version
           "$HOME/.cabal/bin/stan" --version
-          "$HOME/.cabal/bin/hlint" src-proof src app test
+          source_dirs=(src-proof src app test)
+          "$HOME/.cabal/bin/hlint" "${source_dirs[@]}"
           "$HOME/.cabal/bin/weeder" --hie-directory dist-newstyle
-          stan_out="$("$HOME/.cabal/bin/stan" --hiedir dist-newstyle --cabal-file-path ox0-curation.cabal -s)"
-          printf '%s\n' "$stan_out"
-          if grep -Eq 'OBS-STAN-' <<<"$stan_out" || ! grep -Fq 'All clean!' <<<"$stan_out"; then
-            echo "ERROR: Stan reported observations." >&2
-            exit 1
-          fi
+          python3 ../.github/scripts/check-stan.py "$HOME/.cabal/bin/stan" "${source_dirs[@]}"
 
       - name: Save static analysis tools cache (HLint, Weeder, Stan)
         if: always() && steps.changes.outputs.run_haskell == 'true' && steps.lts.outputs.ghc_version != '' && steps.static-tools-cache.outputs.cache-hit != 'true'

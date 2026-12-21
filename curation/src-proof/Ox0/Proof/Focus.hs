@@ -215,7 +215,8 @@ computeNextCount prevChallenge chalId weak sameDay =
     Just oldC
       | chChallenger oldC == chalId && chIncumbent oldC == weak ->
           if sameDay then chCount oldC else chCount oldC + 1
-    _ -> 1
+      | otherwise -> 1
+    Nothing -> 1
 
 -- | Advance the Focus selection state by one observation tick.
 -- Proves:

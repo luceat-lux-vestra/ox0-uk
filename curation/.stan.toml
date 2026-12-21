@@ -1,3 +1,74 @@
+# Production modules and proof-core retain STAN-0213; only the
+# explicitly enumerated legacy observations are allowed there.
+ignore = [
+  # app/Main.hs
+  { id = "OBS-STAN-0213-YrzpQi-79:9" },
+  { id = "OBS-STAN-0213-YrzpQi-124:5" },
+  # src/Ox0/Codec/StrictJson.hs
+  { id = "OBS-STAN-0213-bDlCGc-149:9" },
+  # src/Ox0/Codec/StrictXml.hs
+  { id = "OBS-STAN-0213-MXzJD4-153:32" },
+  { id = "OBS-STAN-0213-MXzJD4-154:28" },
+  { id = "OBS-STAN-0213-MXzJD4-205:25" },
+  { id = "OBS-STAN-0213-MXzJD4-225:5" },
+  { id = "OBS-STAN-0213-MXzJD4-276:13" },
+  { id = "OBS-STAN-0213-MXzJD4-331:9" },
+  { id = "OBS-STAN-0213-MXzJD4-337:5" },
+  # src/Ox0/Evidence/Collectors.hs
+  { id = "OBS-STAN-0213-/hPTZl-315:20" },
+  { id = "OBS-STAN-0213-/hPTZl-711:11" },
+  { id = "OBS-STAN-0213-/hPTZl-721:26" },
+  { id = "OBS-STAN-0213-/hPTZl-775:11" },
+  { id = "OBS-STAN-0213-/hPTZl-780:8" },
+  { id = "OBS-STAN-0213-/hPTZl-808:16" },
+  { id = "OBS-STAN-0213-/hPTZl-846:11" },
+  { id = "OBS-STAN-0213-/hPTZl-894:9" },
+  { id = "OBS-STAN-0213-/hPTZl-913:9" },
+  { id = "OBS-STAN-0213-/hPTZl-1077:36" },
+  { id = "OBS-STAN-0213-/hPTZl-1083:32" },
+  { id = "OBS-STAN-0213-/hPTZl-1085:25" },
+  { id = "OBS-STAN-0213-/hPTZl-1102:5" },
+  { id = "OBS-STAN-0213-/hPTZl-1112:7" },
+  { id = "OBS-STAN-0213-/hPTZl-1129:19" },
+  { id = "OBS-STAN-0213-/hPTZl-1130:15" },
+  { id = "OBS-STAN-0213-/hPTZl-1134:15" },
+  { id = "OBS-STAN-0213-/hPTZl-1152:9" },
+  { id = "OBS-STAN-0213-/hPTZl-1154:16" },
+  { id = "OBS-STAN-0213-/hPTZl-1155:5" },
+  { id = "OBS-STAN-0213-/hPTZl-1164:5" },
+  { id = "OBS-STAN-0213-/hPTZl-1178:8" },
+  { id = "OBS-STAN-0213-/hPTZl-1305:9" },
+  { id = "OBS-STAN-0213-/hPTZl-1353:9" },
+  { id = "OBS-STAN-0213-/hPTZl-1474:5" },
+  { id = "OBS-STAN-0213-/hPTZl-1552:7" },
+  { id = "OBS-STAN-0213-/hPTZl-1716:33" },
+  # src/Ox0/Net/Uri.hs
+  { id = "OBS-STAN-0213-t7Dg6a-131:16" },
+  { id = "OBS-STAN-0213-t7Dg6a-133:5" },
+  # src/Ox0/Pipeline.hs
+  { id = "OBS-STAN-0213-/MZwB/-242:9" },
+  { id = "OBS-STAN-0213-/MZwB/-290:9" },
+  { id = "OBS-STAN-0213-/MZwB/-379:23" },
+  { id = "OBS-STAN-0213-/MZwB/-407:19" },
+  { id = "OBS-STAN-0213-/MZwB/-430:27" },
+  { id = "OBS-STAN-0213-/MZwB/-543:5" },
+  { id = "OBS-STAN-0213-/MZwB/-647:11" },
+  { id = "OBS-STAN-0213-/MZwB/-681:5" },
+  # src/Ox0/Site/Contract.hs
+  { id = "OBS-STAN-0213-NyR777-298:13" },
+  { id = "OBS-STAN-0213-NyR777-301:13" },
+  { id = "OBS-STAN-0213-NyR777-304:13" },
+  { id = "OBS-STAN-0213-NyR777-444:9" },
+  { id = "OBS-STAN-0213-NyR777-502:28" },
+  { id = "OBS-STAN-0213-NyR777-506:16" },
+  # src/Ox0/Site/Render.hs
+  { id = "OBS-STAN-0213-8tzOCF-279:13" },
+  { id = "OBS-STAN-0213-8tzOCF-285:23" },
+  # src/Ox0/Text/Matcher.hs
+  { id = "OBS-STAN-0213-KmNB49-153:13" },
+  { id = "OBS-STAN-0213-KmNB49-164:9" },
+]
+
 # Stan static analysis configuration for ox0-curation.
 #
 # All partial-function (STAN-0001..0018), ByteString.Char8 UTF-8 safety
@@ -25,8 +96,10 @@ type = "Exclude"
 id = "STAN-0105"
 scope = "all"
 
-# Intentional wildcard '_' branches in exhaustive parsers/validators
+# Test fixture catch-alls often mean “any unexpected outcome fails this test”.
+# Scope the style rule exception to this exact existing test file only.
+# No production module, proof module, directory, or other rule is excluded.
 [[check]]
-type = "Exclude"
+file = "test/Spec.hs"
 id = "STAN-0213"
-scope = "all"
+type = "Exclude"

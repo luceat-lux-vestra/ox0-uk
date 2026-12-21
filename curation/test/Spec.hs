@@ -196,6 +196,17 @@ main = do
   assert "advanceFocus commits swap on confirm day 3"
     (30 `elem` fsSelected st3 && 20 `notElem` fsSelected st3 && isNothing (fsChallenge st3))
 
+  let sameDay = advanceFocus 2 3 1500 True (fsSelected st2) (fsChallenge st2)
+      changedChallenger = sameDay (FocusCandidate 40 6000 : rankedFocus)
+      changedIncumbent = sameDay
+        [FocusCandidate 30 5000, FocusCandidate 20 4000, FocusCandidate 10 3000]
+  assert "advanceFocus does not advance a matching challenge twice on the same day"
+    (sameDay rankedFocus == FocusState [10, 20] (Just (Challenge 30 20 2)))
+  assert "advanceFocus resets confirmation for a changed challenger"
+    (changedChallenger == FocusState [10, 20] (Just (Challenge 40 20 1)))
+  assert "advanceFocus resets confirmation for a changed incumbent"
+    (changedIncumbent == FocusState [10, 20] (Just (Challenge 30 10 1)))
+
   -- 4. Proof.Featured tests & Policy closed-key checks
   assert "adoptionBand caps at maxBand" (adoptionBand 4 99999 [100, 500, 1000, 5000] == 4)
   ePol <- loadPolicy "../config/curation.json"
