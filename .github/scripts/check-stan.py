@@ -133,6 +133,7 @@ def main():
             log_excerpt("Stan stdout (tail)", output.stdout)
             log_excerpt("Stan stderr (tail)", output.stderr)
         return 1
+    log_excerpt("Stan stderr (tail)", output.stderr)
     print(f"Stan passed: {len(paths)} scanned source files; {ignored_count} configured ignores.")
     return 0
 

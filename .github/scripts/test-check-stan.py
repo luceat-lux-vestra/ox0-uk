@@ -55,6 +55,25 @@ class StanGateTests(unittest.TestCase):
         self.assertIn("1 configured ignores", result.stdout)
         self.assertEqual(result.stderr, "")
 
+    def test_clean_report_preserves_stan_warnings(self):
+        result = self.run_gate(self.clean_report(), stderr=b"Stan HIE warning\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Stan passed", result.stdout)
+        self.assertEqual(result.stderr, "Stan stderr (tail): Stan HIE warning\\n\n")
+
+    def test_nonzero_with_complete_report_preserves_diagnostics(self):
+        report = self.clean_report()
+        finding = {"file": "src/Main.hs", "id": "new-report"}
+        report["observations"] = [finding]
+        report["fileMap"][0][1]["observations"] = [finding]
+        result = self.run_gate(report, stderr=b"Analysis completed with findings", status=2)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Stan passed", result.stdout)
+        self.assertIn("Stan exited with status 2", result.stderr)
+        self.assertIn("Stan stdout (tail): {", result.stderr)
+        self.assertIn("new-report", result.stderr)
+        self.assertIn("Stan stderr (tail): Analysis completed with findings", result.stderr)
+
     def test_active_findings_are_still_rejected(self):
         report = self.clean_report()
         report["observations"] = [{"file": "src/Main.hs", "id": "new-report"}]

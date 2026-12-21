@@ -131,6 +131,66 @@ withTempDir prefix action = do
     ex <- doesDirectoryExist dir
     when ex (removeDirectoryRecursive dir)
 
+testFeaturedReleaseLabels :: Policy -> T.Text -> BS.ByteString -> IO ()
+testFeaturedReleaseLabels basePolicy template css = do
+  let reservedHost = "release-fixture.invalid"
+      site = polSite basePolicy
+      policy = basePolicy { polSite = site { siteForbiddenHosts = reservedHost : siteForbiddenHosts site } }
+      repoUrl name = "https://github.com/" <> polOwner policy <> "/" <> name
+      encode :: Aeson.ToJSON a => a -> BS.ByteString
+      encode = BL.toStrict . Aeson.encode
+      shownRepo repoId name lang = Aeson.object
+        [ "id" Aeson..= (repoId :: Integer)
+        , "name" Aeson..= name
+        , "html_url" Aeson..= repoUrl name
+        , "description" Aeson..= ("Demonstration project" :: T.Text)
+        , "language" Aeson..= (lang :: T.Text)
+        , "stargazers_count" Aeson..= (20 :: Integer)
+        , "archived" Aeson..= False
+        , "fork" Aeson..= False
+        , "private" Aeson..= False
+        ]
+      ghRepoName = "release-example"
+      crateName = "crate-example"
+      fixture githubTag crateVersion = HttpTransport $ \req -> pure $ Right $
+        case hreqUrl req of
+          u | "/repos?type=owner" `T.isInfixOf` u ->
+            HttpResponse 200 [] (encode [shownRepo 993 ghRepoName "Kotlin", shownRepo 994 crateName "Rust"])
+          u | ("/" <> ghRepoName <> "/releases/latest") `T.isSuffixOf` u ->
+            HttpResponse 200 [] (encode (Aeson.object
+              [ "tag_name" Aeson..= (githubTag :: T.Text), "draft" Aeson..= False, "prerelease" Aeson..= False ]))
+          u | "/releases/latest" `T.isSuffixOf` u -> HttpResponse 404 [] ""
+          u | ("/api/v1/crates/" <> crateName) `T.isSuffixOf` u ->
+            HttpResponse 200 [] (encode (Aeson.object ["crate" Aeson..= Aeson.object
+              [ "downloads" Aeson..= (5000 :: Integer)
+              , "max_stable_version" Aeson..= (crateVersion :: T.Text)
+              , "repository" Aeson..= repoUrl crateName
+              ]]))
+          u | "/readme" `T.isSuffixOf` u -> HttpResponse 200 [] "README"
+          u | "/commits?" `T.isInfixOf` u -> HttpResponse 200 [] "[]"
+          u | "/search/issues" `T.isInfixOf` u ->
+            HttpResponse 200 [] "{\"total_count\":0,\"incomplete_results\":false,\"items\":[]}"
+          _ -> HttpResponse 200 [] "<rss><channel></channel></rss>"
+      collect githubTag crateVersion =
+        ebSiteData . fst <$> collectCuratedData policy (fixture githubTag crateVersion) Nothing Nothing Nothing Nothing
+      tags dat = Map.fromList [(featName c, featReleaseTag c) | c <- csdFeatured dat]
+      withoutTags dat = [c { featReleaseTag = Nothing } | c <- csdFeatured dat]
+      noBadLabel dat = case renderPublicSite policy template css dat of
+        Right page -> not (TE.encodeUtf8 reservedHost `BS.isInfixOf` pasIndexHtml page)
+        Left _ -> False
+
+  clean <- collect "release-2" "1.2.3"
+  assert "Featured retains the public release label and the package fallback's v prefix"
+    (tags clean == Map.fromList [(ghRepoName, Just "release-2"), (crateName, Just "v1.2.3")])
+  hidden <- collect ("release2-" <> reservedHost) ("1.2.3+" <> reservedHost)
+  assert "Featured drops unsuitable labels from both origins without changing cards, score, order or rendering success"
+    (tags hidden == Map.fromList [(ghRepoName, Nothing), (crateName, Nothing)]
+      && withoutTags hidden == withoutTags clean
+      && noBadLabel hidden)
+  blank <- collect "   " " "
+  assert "Featured omits blank labels without manufacturing a bare v or affecting ranking"
+    (tags blank == tags hidden && withoutTags blank == withoutTags clean)
+
 main :: IO ()
 main = do
   putStrLn "Running ox0-curation PwTP & contract test suite..."
@@ -678,6 +738,7 @@ main = do
   tmplTxt <- case TE.decodeUtf8' tmplRaw of
     Right t  -> pure t
     Left err -> putStrLn ("FAIL: template utf8: " <> show err) >> exitFailure
+  testFeaturedReleaseLabels pol tmplTxt cssRaw
   let sampleOverview = OverviewMetrics 12 "EP public repos" 7245 "crates.io · JetBrains Marketplace" 3 "ek · r2a · blog.ox0.uk" 105
       maliciousData = CuratedSiteData
         { csdGeneratedAt  = "2026-12-17T00:00:00Z"

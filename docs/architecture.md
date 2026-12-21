@@ -90,14 +90,15 @@ Transitive dependencies can use bundled native code.
   - **Transient Outage Isolation & Direct Visibility Confirmation**: Network
     errors, HTTP 5xx, and 429 rate limits mark `sourcesDegraded = True` while
     keeping `visFailure = False`, so `decideRetention` protects a healthy live
-    `ox0.uk` deployment instead of overwriting it. Verified visibility loss is
-    raised either when an authoritative HTTP 200 owner listing proves a
-    previously active Focus repository disappeared/turned private, OR when
-    direct confirmation (`GET /repos/{owner}/{repo}`) for a repository linked by
-    live HTML but absent from discovery returns HTTP 404 or HTTP 200 with
-    `private = true`. Confirmation cap/budget exhaustion marks visibility
-    uncertain (blocking retention without asserting a repository turned
-    private). Confirmed visibility loss short-circuits enrichment and routes to
+    `ox0.uk` deployment instead of overwriting it. When live HTML is available,
+    the collector directly checks linked repos absent from the public listing
+    (`GET /repos/{owner}/{repo}`). HTTP 404 or HTTP 200 with `private = true`
+    confirms visibility loss. Only without a live HTML baseline does a
+    complete HTTP 200 owner listing establish loss when a previously
+    selected, non-expired Focus repository is no longer listed as public.
+    Confirmation cap/budget exhaustion marks visibility uncertain, blocking
+    retention without asserting a repository turned private. Confirmed
+    visibility loss short-circuits enrichment and routes to
     a dedicated static SafeShell with approved links only.
   - **Defensive Feed & Impact Filtering**: Applies a minimal consumer defense
     on downstream RSS feeds: it drops root (`/`) and `/tags/` listing

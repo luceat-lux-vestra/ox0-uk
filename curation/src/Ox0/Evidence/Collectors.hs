@@ -591,9 +591,10 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
       featuredCards =
         [ let ev   = Map.findWithDefault emptyEvidence (dpId p) evMap
               mPkg = Map.lookup (dpId p) pkgMap
+              releaseText = safePublicText (polSite pol)
               relTag = case peStableRelease ev of
-                         Just r  -> Just (grlTagName r)
-                         Nothing -> fmap (\v -> if "v" `T.isPrefixOf` v then v else "v" <> v) (mPkg >>= paVersion)
+                         Just r  -> releaseText (Just (grlTagName r))
+                         Nothing -> fmap (\v -> if "v" `T.isPrefixOf` v then v else "v" <> v) (releaseText (mPkg >>= paVersion))
           in FeaturedCard
                { featName          = T.take (pcMaxNameChars (polPortfolio pol)) (dpDisplayName p)
                , featRepoUrl       = ghrHtmlUrl (dpRepo p)
@@ -705,11 +706,6 @@ buildDiscoveredProjects pol repoMap epScope =
         ]
 
       sp = polSite pol
-      safePublicText mTxt =
-        case nonEmptyText mTxt of
-          Just t | not (containsForbiddenHost sp t) -> Just t
-          _                                         -> Nothing
-
       toDiscovered r =
         let nameLow  = T.toLower (ghrName r)
             mMeta    = case epScope of
@@ -719,12 +715,12 @@ buildDiscoveredProjects pol repoMap epScope =
             supports = case Map.lookup suppKey repoMap of
                          Just sr | not (ghrPrivate sr) && not (ghrArchived sr) -> [ghrName sr]
                          _ -> []
-            lang     = fromMaybe "" (safePublicText (ghrLanguage r))
-            dispName = fromMaybe (ghrName r) (safePublicText (mMeta >>= epDisplayName))
-            cat      = case safePublicText (mMeta >>= epCategory) of
+            lang     = fromMaybe "" (safePublicText sp (ghrLanguage r))
+            dispName = fromMaybe (ghrName r) (safePublicText sp (mMeta >>= epDisplayName))
+            cat      = case safePublicText sp (mMeta >>= epCategory) of
                          Just c  -> Just c
                          Nothing -> firstNonEmptyTopic (filter (not . containsForbiddenHost sp) (ghrTopics r))
-            desc     = fromMaybe ("Open-source repository " <> ghrName r <> ".") (safePublicText (ghrDescription r))
+            desc     = fromMaybe ("Open-source repository " <> ghrName r <> ".") (safePublicText sp (ghrDescription r))
         in DiscoveredProject
              { dpId           = ghrId r
              , dpName         = ghrName r
@@ -740,6 +736,12 @@ buildDiscoveredProjects pol repoMap epScope =
       -- name so evidence and every consumer see one deterministic project.
       byRecency = comparing (Down . ghrPushedAt . dpRepo) <> comparing dpId <> comparing dpName
   in nubOrdOn dpId (sortBy byRecency (map toDiscovered candidates))
+
+safePublicText :: SitePolicy -> Maybe Text -> Maybe Text
+safePublicText sp mTxt =
+  case nonEmptyText mTxt of
+    Just t | not (containsForbiddenHost sp t) -> Just t
+    _                                         -> Nothing
 
 nonEmptyText :: Maybe Text -> Maybe Text
 nonEmptyText Nothing = Nothing
