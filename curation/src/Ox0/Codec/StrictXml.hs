@@ -95,7 +95,6 @@ parseStrictXml maxBytes raw
 --   * @<!DOCTYPE@ and @<!ENTITY@ declarations
 --   * whitespace immediately after @<@ or @</@ or between @/@ and @>@
 --   * reserved case variants of the XML processing instruction target
---   * a literal @]]>@ in ordinary character data
 --   * missing whitespace between adjacent XML attributes or XML-declaration pseudo-attributes
 rejectDtdOrEntity :: Text -> Either String ()
 rejectDtdOrEntity original = Bifunctor.first reportPosition (go original)
@@ -115,12 +114,9 @@ rejectDtdOrEntity original = Bifunctor.first reportPosition (go original)
     advancePosition (!line, _, False) '\n' = (line + 1, 1, False)
     advancePosition (!line, !column, _) _ = (line, column + 1, False)
 
-    go t = do
-      let (raw, rest) = T.breakOn "<" t
-          (beforeTerminator, invalid) = T.breakOn "]]>" raw
-      unless (T.null invalid) $
-        Left (T.drop (T.length beforeTerminator) t, "literal ]]> in XML character data")
-      if T.null rest
+    go t =
+      let (_, rest) = T.breakOn "<" t
+      in if T.null rest
            then Right ()
            else if "<?" `T.isPrefixOf` rest
              then
