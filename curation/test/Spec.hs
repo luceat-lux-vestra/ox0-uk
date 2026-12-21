@@ -466,6 +466,17 @@ main = do
        (Right [e], Left _) -> feTitle e == "Glossary: <!DOCTYPE and <!ENTITY"
        _ -> False)
 
+  let atomWithTitle body = "<feed><entry><title>" <> body <> "</title><link href='https://example.invalid/article'/></entry></feed>"
+      readAtomTitle = parseFeedEntries 4096 10 . atomWithTitle
+  assert "XML rejects a literal CDATA closer only in ordinary character data"
+    (case (readAtomTitle "plain ]]> text", readAtomTitle "plain ]]&gt; text", readAtomTitle "<![CDATA[content]]>", readAtomTitle "<!-- ]]> -->ok") of
+       (Left diagnostic, Right [escaped], Right [cdata], Right [comment]) ->
+         diagnostic == "XML at line 1, column 27: literal ]]> in XML character data"
+           && feTitle escaped == "plain ]]> text"
+           && feTitle cdata == "content"
+           && feTitle comment == "ok"
+       _ -> False)
+
   let ordinaryPi = "<?xml-example label=\"demo\"note?><rss><channel><item><title>Report</title><link>https://blog.ox0.uk/report/</link></item></channel></rss>"
       invalidDecl = "<?xml version=\"1.0\"encoding=\"UTF-8\"?><rss><channel/></rss>"
   assert "only the actual XML declaration is checked for pseudo-attribute separators"
