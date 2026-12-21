@@ -1,16 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Strict pure-Haskell XML 1.0 + Namespaces 1.0 parser backed by @xml-conduit@.
+-- | Strict pure-Haskell XML 1.0 + Namespaces 1.0 parser using HXT and @xml-conduit@.
 --
 -- Security & correctness guarantees:
 --   * Bounded byte length and bounded element nesting depth.
 --   * Explicit fail-closed rejection of @<!DOCTYPE@ and @<!ENTITY@ declarations
 --     outside XML comments and CDATA sections (XXE / billion-laughs defense).
 --   * Strict UTF-8 validation.
---   * Full W3C XML 1.0 well-formedness, XML-only entity decoding
---     ('decodeXmlEntities', rejecting HTML-only entities such as @&sol;@),
---     case-sensitivity, attribute quoting/uniqueness, and XML Namespaces 1.0
---     resolution provided by @xml-conduit@ ('Text.XML.parseText'), plus explicit
---     rejection of undeclared element/attribute namespace prefixes.
+--   * HXT checks the syntax of the original XML without fetching resources.
+--   * @xml-conduit@ decodes XML entities and constructs the sole extraction
+--     tree. Namespace declarations and qualified names are checked below.
 module Ox0.Codec.StrictXml
   ( FeedEntry (..)
   , parseSitemapUrls
@@ -31,6 +29,10 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Lazy as TL
 import Data.XML.Types (Name (..))
 import Network.URI (URI, escapeURIString, parseURI, parseURIReference, relativeTo)
+import qualified Text.Parsec as P
+import Text.XML.HXT.Parser.XmlCharParser (withNormNewline)
+import qualified Text.XML.HXT.Parser.XmlParsec as HXT
+import qualified Text.XML.HXT.Parser.XmlTokenParser as Token
 import Text.XML
   ( Document (..)
   , Element (..)
@@ -68,6 +70,36 @@ rss1Ns = httpP <> "purl." <> "org/rss/1.0/"
 dcNs :: Text
 dcNs = httpP <> "purl." <> "org/dc/elements/1.1/"
 
+-- HXT's document parser commits to a declaration on any "<?xml" prefix,
+-- including xml-stylesheet. Backtrack only over the optional declaration.
+-- Use the XML 1.0 version literal because HXT's versionNum accepts any
+-- sequence of name characters. Omit the DTD production entirely.
+checkXmlSyntax :: Text -> Either String ()
+checkXmlSyntax txt =
+  case P.runParser syntax (withNormNewline ()) "XML" (T.unpack txt) of
+    Right () -> Right ()
+    Left err ->
+      let pos = P.errorPos err
+      in Left ("XML at line " <> show (P.sourceLine pos) <> ", column "
+            <> show (P.sourceColumn pos) <> ": malformed XML syntax")
+  where
+    syntax = do
+      P.optional (P.try declaration)
+      P.skipMany HXT.misc
+      _ <- HXT.element
+      P.skipMany HXT.misc
+      P.eof
+    declaration = do
+      _ <- P.string "<?xml"
+      Token.skipS
+      _ <- Token.keyword "version"
+      Token.eq
+      _ <- Token.quoted (P.string "1.0")
+      P.optional HXT.encodingDecl
+      P.optional HXT.sDDecl
+      Token.skipS0
+      P.string "?>"
+
 -- | Parse an XML document strictly with byte cap, DTD/ENTITY rejection, UTF-8
 -- validation, W3C XML 1.0 + Namespaces 1.0 parsing via @xml-conduit@, and
 -- bounded element nesting depth + undeclared namespace prefix rejection.
@@ -83,7 +115,8 @@ parseStrictXml maxBytes raw
                Right t  -> Right t
       let cleanTxt = fromMaybe txt (T.stripPrefix "\xFEFF" txt)
       rejectDtdOrEntity cleanTxt
-      let settings = def { psDecodeEntities = decodeXmlEntities }
+      checkXmlSyntax cleanTxt
+      let settings = def { psDecodeEntities = decodeXmlEntities, psRetainNamespaces = True }
       doc <- case parseText settings (TL.fromStrict cleanTxt) of
                Left err -> Left ("malformed XML: " <> show err)
                Right d  -> Right d
@@ -212,8 +245,29 @@ validateTree d el
       Left ("XML nesting depth exceeds limit " <> show maxXmlDepth)
   | otherwise = do
       checkQualifiedName (elementName el)
-      mapM_ checkQualifiedName (Map.keys (elementAttributes el))
+      mapM_ checkAttribute (Map.toList (elementAttributes el))
       mapM_ (validateTree (d + 1)) (childElements el)
+
+-- With psRetainNamespaces, xml-conduit represents a declaration as an
+-- unqualified attribute whose local name is "xmlns" or "xmlns:prefix".
+checkAttribute :: (Name, Text) -> Either String ()
+checkAttribute (name, value)
+  | name == Name "xmlns" Nothing Nothing = checkBinding ""
+  | isNothing (namePrefix name), isNothing (nameNamespace name)
+  , Just prefix <- T.stripPrefix "xmlns:" (nameLocalName name) = do
+      unless (isNcName prefix && prefix /= "xmlns" && not (T.null value)) $
+        Left "invalid XML namespace prefix declaration"
+      checkBinding prefix
+  | otherwise = checkQualifiedName name
+  where
+    checkBinding :: Text -> Either String ()
+    checkBinding prefix =
+      when ((prefix == "xml") /= (value == xmlNamespace)
+            || value == httpP <> "www.w3.org/2000/xmlns/") $
+        Left "invalid reserved XML namespace binding"
+
+xmlNamespace :: Text
+xmlNamespace = httpP <> "www.w3.org/XML/1998/namespace"
 
 checkQualifiedName :: Name -> Either String ()
 checkQualifiedName n = do
@@ -348,7 +402,7 @@ extractAtomEntry ns base el =
                 ]
   in FeedEntry title link pub
 
--- | Select only Atom links whose @rel@ is omitted or @"alternate"@; never
+-- | Select only Atom links with omitted, short or expanded alternate relations; never
 -- fall back to @rel="self"@ or @rel="enclosure"@ machine URLs.
 pickAtomLink :: Maybe Text -> Maybe URI -> [Element] -> Text
 pickAtomLink ns base kids =
@@ -360,7 +414,7 @@ pickAtomLink ns base kids =
         | e <- links
         , Just href <- [hrefOf e]
         , not (T.null href)
-        , relOf e `elem` [Nothing, Just "alternate"]
+        , relOf e `elem` [Nothing, Just "alternate", Just (httpP <> "www.iana.org/assignments/relation/alternate")]
         , Just h <- [T.pack . show <$> resolveAtomUrl (atomBase base e) href]
         ]
   in case alternates of
@@ -369,7 +423,7 @@ pickAtomLink ns base kids =
 
 atomBase :: Maybe URI -> Element -> Maybe URI
 atomBase prior el =
-  case Map.lookup (Name "base" (Just (httpP <> "www.w3.org/XML/1998/namespace")) (Just "xml")) (elementAttributes el) of
+  case Map.lookup (Name "base" (Just xmlNamespace) (Just "xml")) (elementAttributes el) of
     Nothing -> prior
     Just b  -> resolveAtomUrl prior (T.strip b)
 

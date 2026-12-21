@@ -12,6 +12,7 @@ import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit)
+import Data.Either (isLeft)
 import Data.Foldable (toList)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sort)
@@ -466,6 +467,38 @@ main = do
        (Right [e], Left _) -> feTitle e == "Glossary: <!DOCTYPE and <!ENTITY"
        _ -> False)
 
+  let atomTitle body = "<feed><entry><title>" <> body <> "</title></entry></feed>"
+      rssTitle body = "<rss><channel><item><title>" <> body <> "</title></item></channel></rss>"
+      readTitles xml = map feTitle <$> parseFeedEntries 4096 10 xml
+  forM_ [atomTitle, rssTitle] $ \wrap -> do
+    assert "ordinary feed text cannot contain a literal CDATA terminator"
+      (all (isLeft . readTitles . wrap) ["]]>", "plain ]]> text", "]]]]>"])
+    assert "feed data keeps CDATA, entity escapes and comment boundaries"
+      (readTitles (wrap "<![CDATA[content]]>") == Right ["content"]
+        && readTitles (wrap "plain ]]&gt; text") == Right ["plain ]]> text"]
+        && readTitles (wrap "]]&#62;") == Right ["]]>"]
+        && readTitles (wrap "<!-- ]]> -->ok") == Right ["ok"])
+  assert "XML grammar rejects malformed or misplaced declarations and invalid PI targets"
+    (all (isLeft . readTitles)
+      [ "<?xml?><rss><channel/></rss>"
+      , "<?xml encoding='UTF-8'?><rss><channel/></rss>"
+      , "<?xml version='invalid'?><rss><channel/></rss>"
+      , "<?xml version='1.0' standalone='maybe'?><rss><channel/></rss>"
+      , "<rss><?xml version='1.0'?><channel/></rss>"
+      , "<rss><?1bad?><channel/></rss>"
+      ])
+  assert "XML declaration and ordinary processing instructions can coexist"
+    (readTitles "<?xml version='1.0' encoding='UTF-8' standalone='yes'?><?xml-stylesheet href='x'?> <rss><?test:pi ok?><channel/></rss>" == Right [])
+  assert "feed namespace declarations respect reserved prefixes and namespace names"
+    (all (isLeft . readTitles)
+      [ "<rss xmlns:xml='urn:wrong'><channel/></rss>"
+      , "<rss><channel xmlns:xmlns='urn:x'/></rss>"
+      , "<rss xmlns:x='http://www.w3.org/XML/1998/namespace'><channel/></rss>"
+      , "<rss xmlns:x=''><channel/></rss>"
+      , "<rss xmlns:x='http://www.w3.org/2000/xmlns/'><channel/></rss>"
+      ]
+      && readTitles "<rss xmlns:xml='http://www.w3.org/XML/1998/namespace'><channel/></rss>" == Right [])
+
   let ordinaryPi = "<?xml-example label=\"demo\"note?><rss><channel><item><title>Report</title><link>https://blog.ox0.uk/report/</link></item></channel></rss>"
       invalidDecl = "<?xml version=\"1.0\"encoding=\"UTF-8\"?><rss><channel/></rss>"
   assert "only the actual XML declaration is checked for pseudo-attribute separators"
@@ -511,6 +544,16 @@ main = do
     (case parseFeedEntries 65536 10 atomWithSourceXml of
        Right [entry] -> feTitle entry == "Real Article" && feLink entry == realUrl && fePublishedAt entry == "2026-12-18"
        _             -> False)
+
+  let sitemapText body = parseSitemapUrls 4096 10 (TE.encodeUtf8
+        ("<urlset xmlns='" <> smapNs <> "'><url><loc>" <> realUrl <> body <> "</loc></url></urlset>"))
+  assert "sitemap parsing distinguishes raw terminators from escaped or CDATA text"
+    (isLeft (sitemapText "]]>") && sitemapText "]]&gt;" == Right [realUrl <> "]]>"]
+      && sitemapText "<![CDATA[post]]>" == Right [realUrl <> "post"])
+  let expandedAtom = TE.encodeUtf8 ("<feed><entry><title>Post</title><link rel='self' href='feed.xml'/>"
+        <> "<link rel='" <> httpP <> "www.iana.org/assignments/relation/alternate' href='" <> realUrl <> "'/></entry></feed>")
+  assert "Atom recognizes the expanded alternate relation"
+    (fmap (map feLink) (parseFeedEntries 4096 10 expandedAtom) == Right [realUrl])
 
   let bomSitemap = BS.append (BS.pack [0xEF, 0xBB, 0xBF]) (TE.encodeUtf8 ("<?xml version=\"1.0\"?><urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> httpsP <> oxHost <> "/</loc></url></urlset>"))
   assert "parseSitemapUrls accepts UTF-8 BOM-prefixed sitemap"

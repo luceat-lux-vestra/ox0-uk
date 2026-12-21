@@ -94,8 +94,10 @@ library
     , http-client
     , http-client-tls
     , http-types
+    , hxt
     , network-uri
     , ox0-curation:proof-core
+    , parsec
     , scientific
     , tagsoup
     , text

@@ -7,13 +7,13 @@ ignore = [
   # src/Ox0/Codec/StrictJson.hs
   { id = "OBS-STAN-0213-bDlCGc-149:9" },
   # src/Ox0/Codec/StrictXml.hs
-  { id = "OBS-STAN-0213-MXzJD4-153:32" },
-  { id = "OBS-STAN-0213-MXzJD4-154:28" },
-  { id = "OBS-STAN-0213-MXzJD4-205:25" },
-  { id = "OBS-STAN-0213-MXzJD4-225:5" },
-  { id = "OBS-STAN-0213-MXzJD4-276:13" },
-  { id = "OBS-STAN-0213-MXzJD4-331:9" },
-  { id = "OBS-STAN-0213-MXzJD4-337:5" },
+  { id = "OBS-STAN-0213-MXzJD4-186:32" },
+  { id = "OBS-STAN-0213-MXzJD4-187:28" },
+  { id = "OBS-STAN-0213-MXzJD4-238:25" },
+  { id = "OBS-STAN-0213-MXzJD4-279:5" },
+  { id = "OBS-STAN-0213-MXzJD4-330:13" },
+  { id = "OBS-STAN-0213-MXzJD4-385:9" },
+  { id = "OBS-STAN-0213-MXzJD4-391:5" },
   # src/Ox0/Evidence/Collectors.hs
   { id = "OBS-STAN-0213-/hPTZl-315:20" },
   { id = "OBS-STAN-0213-/hPTZl-719:26" },
