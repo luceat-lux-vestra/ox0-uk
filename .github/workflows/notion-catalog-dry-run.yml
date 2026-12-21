@@ -1,0 +1,98 @@
+name: Ox0 public catalog draft check
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/notion-catalog-dry-run.yml'
+      - '.github/scripts/notion-public-draft-check.py'
+      - '.github/scripts/test-notion-public-draft-check.py'
+      - 'docs/notion-public-hub-seed.md'
+
+permissions: {}
+
+jobs:
+  check-fixtures:
+    name: Notion draft contract (no credentials)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run draft inspection fixtures without credentials
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 .github/scripts/test-notion-public-draft-check.py
+      - name: Lint the workflow with pinned actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          dir="$(mktemp -d)"
+          trap 'rm -rf -- "$dir"' EXIT
+          curl -fsSLo "$dir/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$dir/$archive" | sha256sum -c -
+          tar -xzf "$dir/$archive" -C "$dir" actionlint
+          "$dir/actionlint" .github/workflows/notion-catalog-dry-run.yml
+      - name: Audit workflow security
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github/workflows/notion-catalog-dry-run.yml
+          online-audits: "false"
+          advanced-security: "false"
+          annotations: "true"
+          strict-collection: "true"
+
+  inspect-draft:
+    # Only a fresh, owner-dispatched run of the reviewed default branch.
+    if: >-
+      github.repository == 'luceat-lux-vestra/ox0-uk' &&
+      github.repository_owner_id == '7198776' &&
+      github.actor_id == github.repository_owner_id &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    environment: notion-catalog-read
+    concurrency:
+      group: ox0-public-notion-catalog
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the diagnostic without credentials
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 .github/scripts/test-notion-public-draft-check.py
+      - name: Refuse a stale or mismatched main checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          checkout="$(git rev-parse HEAD)"
+          if ! [[ "$GITHUB_SHA" == "$WORKFLOW_SHA" && "$GITHUB_SHA" == "$checkout" && "$GITHUB_SHA" == "$latest" ]]; then
+            echo "::error::Inspect the draft from a fresh run on current main."
+            exit 1
+          fi
+      - name: Read back the draft identity, schema and row count
+        env:
+          OX0_NOTION_DRAFT_CHECK_ON: ${{ vars.OX0_NOTION_DRAFT_CHECK_ON }}
+          NOTION_PUBLIC_SOURCE_ID: ${{ vars.NOTION_PUBLIC_SOURCE_ID }}
+          NOTION_PUBLIC_DATABASE_ID: ${{ vars.NOTION_PUBLIC_DATABASE_ID }}
+          NOTION_PUBLIC_LANDING_ID: ${{ vars.NOTION_PUBLIC_LANDING_ID }}
+          NOTION_PUBLIC_TOKEN: ${{ secrets.NOTION_HUB_READ_TOKEN }}
+        run: python3 .github/scripts/notion-public-draft-check.py
