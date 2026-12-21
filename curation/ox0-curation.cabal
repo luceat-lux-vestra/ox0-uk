@@ -89,6 +89,7 @@ library
     , bytestring
     , case-insensitive
     , containers
+    , deepseq
     , directory
     , filepath
     , http-client

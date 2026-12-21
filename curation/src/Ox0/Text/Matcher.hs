@@ -31,7 +31,8 @@ data ImpactSignalKey
 detectImpactSignals :: Text -> [ImpactSignalKey]
 detectImpactSignals body =
   let clauses = map tokenizeClause (T.split (`elem` (".;!?\n\r" :: String)) body)
-      tokenizeClause = intercalate [":"] . map tokenize . T.splitOn ":"
+      tokenizeClause = intercalate [":"] . map commaList . T.splitOn ":"
+      commaList = intercalate [","] . map tokenize . T.splitOn ","
       reproduction = ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]
       technical = ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]
       environment = ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]
@@ -42,7 +43,7 @@ detectImpactSignals body =
         in any (hasAffirmativePhrase allNeedles needles) clauses
   in concat
     [ [SigReproduction      | matches reproduction]
-    , [SigExpectedActual    | hasExpectedActual (concatMap (filter (/= ":")) clauses)]
+    , [SigExpectedActual    | hasExpectedActual (concatMap (filter (`notElem` [":", ","])) clauses)]
     , [SigTechnicalAnalysis | matches technical]
     , [SigEnvironment       | matches environment]
     , [SigEmpirical         | matches empirical]
@@ -76,7 +77,8 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
       in any (\(term, _, denied) -> not denied && term `elem` needles) hits
          || go (pos + 1) (word : take 1 previous) pendingNext rest
 
-    coordinatedStart end (conjunction:_) | conjunction `elem` ["or", "nor"] = [end + 1]
+    coordinatedStart end (",":conjunction:_) | conjunction `elem` ["or", "nor", "and"] = [end + 2]
+    coordinatedStart end (separator:_) | separator `elem` [",", "or", "nor", "and"] = [end + 1]
     coordinatedStart _ _ = []
 
     negativeBefore reversed =

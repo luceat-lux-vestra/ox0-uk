@@ -97,7 +97,8 @@ Transitive dependencies can use bundled native code.
     for bounded concurrent GitHub/feed reads under a single shared collection
     deadline that reserves time for live revalidation and staging; budget
     exhaustion returns typed `CollectionBudgetExhausted` evidence and never
-    publishes `ModeFresh`.
+    publishes `ModeFresh`. The final clock sample follows evaluation of all
+    selected cards, metrics and collection diagnostics, including Impact scores.
   - **Transient Outage Isolation & Direct Visibility Confirmation**: Network
     errors, HTTP 5xx, and 429 rate limits mark `sourcesDegraded = True` while
     keeping `visFailure = False`, so `decideRetention` protects a healthy live
@@ -122,7 +123,10 @@ Transitive dependencies can use bundled native code.
     source retains its own slot while ordering uniformly by feed timestamp.
     Deduplicates `-en`/`-ko` pairs favoring English only for sources with
     `pair_locale_suffixes` enabled (currently Writing); other sources retain
-    exact path spelling, including trailing slashes. Requires
+    exact path spelling, including trailing slashes. Duplicate links retain
+    the newest observed entry within the same language preference. HTTPS
+    port 443 and the omitted port share an identity. Other ports remain
+    distinct, and the selected link keeps its original spelling. Requires
     merged PRs or completed high-signal fixes for `KindOutcome`.
 - `Ox0.Site.Render` & `Ox0.Site.Contract` & `Ox0.Site.Staging`: Single-pass
   slot substitution (`{{OVERVIEW_METRICS}}`, `{{FOCUS_ITEMS}}`,

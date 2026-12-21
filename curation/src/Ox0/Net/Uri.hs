@@ -10,6 +10,7 @@ module Ox0.Net.Uri
   , validateCanonicalUrl
   , validateHostOnly
   , uriHostLower
+  , httpsAuthorityKey
   , uriPathText
   , uriUnreservedPathText
   , uriQueryText
@@ -92,6 +93,20 @@ uriHostLower u =
   case uriAuthority u of
     Nothing   -> T.empty
     Just auth -> T.toLower (T.pack (uriRegName auth))
+
+-- | Comparison key for validated HTTPS URLs. The URI library includes
+-- the leading colon in a port. Normalize digits without parsing unbounded Ints.
+httpsAuthorityKey :: URI -> Text
+httpsAuthorityKey u = uriHostLower u <> portSuffix
+  where
+    raw = maybe "" uriPort (uriAuthority u)
+    portSuffix = case raw of
+      "" -> ""
+      ":" -> ""
+      port -> case dropWhile (== '0') (drop 1 port) of
+        "443" -> ""
+        "" -> ":0"
+        digits -> T.pack (':' : digits)
 
 -- | Path component of a URI as 'Text'.
 uriPathText :: URI -> Text

@@ -1,3 +1,5 @@
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | Collected public evidence structures, dynamic overview metrics, runtime
 -- execution environment, and persisted Focus hysteresis state passed between
@@ -19,9 +21,11 @@ module Ox0.Evidence.Types
   ) where
 
 import Control.Concurrent (threadDelay)
+import Control.DeepSeq (NFData)
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:), (.:?), (.=))
 import Data.Text (Text)
 import Data.Time (Day, UTCTime, getCurrentTime)
+import GHC.Generics (Generic)
 import Ox0.Net.Http (HttpTransport)
 
 data OverviewMetrics = OverviewMetrics
@@ -32,7 +36,8 @@ data OverviewMetrics = OverviewMetrics
   , omPublishingDomains :: !Integer
   , omDomainsNote       :: !Text
   , omUpstreamCount     :: !Integer
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show, Generic)
+    deriving anyclass (NFData)
 
 data FocusCard = FocusCard
   { fcardName        :: !Text
@@ -42,7 +47,8 @@ data FocusCard = FocusCard
   , fcardRecentChange :: !Text
   , fcardHighlight   :: !Text
   , fcardScoreMp     :: !Integer
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show, Generic)
+    deriving anyclass (NFData)
 
 data FeaturedCard = FeaturedCard
   { featName          :: !Text
@@ -56,7 +62,8 @@ data FeaturedCard = FeaturedCard
   , featBand          :: !Integer
   , featStars         :: !Integer
   , featDownloads     :: !Integer
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show, Generic)
+    deriving anyclass (NFData)
 
 data PublicationCard = PublicationCard
   { pubSource      :: !Text
@@ -65,7 +72,8 @@ data PublicationCard = PublicationCard
   , pubUrl         :: !Text
   , pubPublishedAt :: !Text
   , pubLanguage    :: !Text
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show, Generic)
+    deriving anyclass (NFData)
 
 data ImpactCard = ImpactCard
   { impKindLabel :: !Text
@@ -75,7 +83,8 @@ data ImpactCard = ImpactCard
   , impDate      :: !Text
   , impScore     :: !Integer
   , impSignals   :: ![Text]
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show, Generic)
+    deriving anyclass (NFData)
 
 data CuratedSiteData = CuratedSiteData
   { csdGeneratedAt  :: !Text
@@ -84,7 +93,8 @@ data CuratedSiteData = CuratedSiteData
   , csdFeatured     :: ![FeaturedCard]
   , csdPublications :: ![PublicationCard]
   , csdImpact       :: ![ImpactCard]
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show, Generic)
+    deriving anyclass (NFData)
 
 -- | Typed collection completeness status preventing budget-exhausted or partial
 -- runs from ever being treated as fresh.
@@ -97,7 +107,8 @@ data CollectionStatus
 data CollectionWarning = CollectionWarning
   { cwOrigin :: !Text
   , cwReason :: !Text
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show, Generic)
+    deriving anyclass (NFData)
 
 data EvidenceBundle = EvidenceBundle
   { ebSiteData            :: !CuratedSiteData

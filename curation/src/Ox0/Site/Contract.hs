@@ -27,7 +27,7 @@ module Ox0.Site.Contract
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.Char (chr, digitToInt, isAlphaNum, isAscii, isDigit, isHexDigit)
+import Data.Char (chr, digitToInt, isAlphaNum, isAscii, isAsciiLower, isAsciiUpper, isDigit, isHexDigit)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -114,7 +114,7 @@ validateCssStrict raw = do
   let stripped        = stripCssComments raw
       decoded         = T.toLower (decodeCssEscapes stripped)
       compact         = T.filter (\c -> c > '\x20' && c /= '\x7f') decoded
-      unquotedDecoded = T.toLower (decodeCssEscapes (stripCssCommentsAndStrings raw))
+      unquotedDecoded = T.toLower (decodeCss ForMediaRule (stripCssCommentsAndStrings raw))
   when ("@import" `T.isInfixOf` decoded || "@import" `T.isInfixOf` compact) $
     Left (ContractError "CSS @import is forbidden in static styles.css")
   when ("url(" `T.isInfixOf` decoded || "url(" `T.isInfixOf` compact) $
@@ -210,9 +210,8 @@ validateHtml :: SitePolicy -> Text -> Either ContractError ()
 validateHtml sp htmlTxt = do
   -- Validate the literal declaration before TagSoup projects it into an
   -- ordinary tag record, discarding the original declaration syntax.
-  let htmlSpace c = c `elem` [' ', '\t', '\r', '\n', '\f']
-      (declaration, remainder) = T.breakOn ">" (T.dropWhile htmlSpace htmlTxt)
-      declarationWords = filter (not . T.null) (T.split htmlSpace (T.toLower declaration))
+  let (declaration, remainder) = T.breakOn ">" (T.dropWhile space htmlTxt)
+      declarationWords = filter (not . T.null) (T.split space (T.toLower declaration))
   unless (declarationWords == ["<!doctype", "html"] && not (T.null remainder)) $
     Left (ContractError "index.html must begin with an HTML5 doctype")
   let body = T.drop 1 remainder
@@ -246,15 +245,39 @@ validateHtml sp htmlTxt = do
   unless (null brokenFragments) $
     Left (ContractError ("broken fragment link(s): " <> T.intercalate ", " brokenFragments))
   where
-    -- Keep this source-level contract independent of TagSoup's declaration
-    -- handling. Allow ordinary comment delimiters but do not skip comment text.
+    -- TagSoup loses declaration syntax. Skip only complete comments and
+    -- quoted attribute values in start tags. The raw host check covers both.
     hasUnexpectedDeclaration txt =
-      case T.breakOn "<" txt of
-        (_, suffix)
-          | T.null suffix -> False
-          | "<!--" `T.isPrefixOf` suffix -> hasUnexpectedDeclaration (T.drop 4 suffix)
-          | "<!" `T.isPrefixOf` suffix || "<?" `T.isPrefixOf` suffix -> True
-          | otherwise -> hasUnexpectedDeclaration (T.drop 1 suffix)
+      let (_, suffix) = T.breakOn "<" txt
+      in case T.uncons (T.drop 1 suffix) of
+           Nothing -> False
+           Just ('!', rest) | Just body <- T.stripPrefix "--" rest ->
+             let (comment, end) = T.breakOn "-->" body
+             in ">" `T.isPrefixOf` comment || "->" `T.isPrefixOf` comment
+                || T.null end || "--!>" `T.isInfixOf` comment || "<!--" `T.isInfixOf` comment
+                || hasUnexpectedDeclaration (T.drop 3 end)
+           Just (ch, rest)
+             | ch == '!' || ch == '?' -> True
+             | isAsciiLower ch || isAsciiUpper ch -> scanTag (T.dropWhile nameChar rest)
+             | otherwise -> hasUnexpectedDeclaration rest
+
+    nameChar c = not (space c || c `elem` ("=<>/\"'" :: String))
+    space c = c `elem` (" \t\r\n\f" :: String)
+    scanTag t =
+      let rest = T.dropWhile space t
+          (name, after) = T.span nameChar rest
+      in if T.null name
+           then hasUnexpectedDeclaration rest
+           else case T.stripPrefix "=" (T.dropWhile space after) of
+             Nothing -> scanTag after
+             Just value ->
+               case T.uncons (T.dropWhile space value) of
+                 Just (quote, content) | quote == '"' || quote == '\'' ->
+                   let end = T.dropWhile (/= quote) content
+                   in T.null end || scanTag (T.drop 1 end)
+                 Just _ -> scanTag (T.dropWhile (\c -> not (space c || c == '<' || c == '>'))
+                                           (T.dropWhile space value))
+                 Nothing -> True
 
     foldTags [] st     = pure st
     foldTags (t:ts) st = stepTag t st >>= foldTags ts
@@ -435,10 +458,10 @@ decodeHtmlEntities = T.pack . go . T.unpack
     go ('&':rest) =
       case scanNamedEntity 32 [] rest of
         Just (ent, after) | not (null ent) ->
-          case lookupNamedEntity ent of
+          case lookupNamedEntity (ent <> ";") of
             Just decoded -> decoded <> go after
             Nothing ->
-              case lookupNamedEntity (T.unpack (T.toLower (T.pack ent))) of
+              case lookupNamedEntity (T.unpack (T.toLower (T.pack ent)) <> ";") of
                 Just decoded -> decoded <> go after
                 Nothing      -> '&' : go rest
         _ -> '&' : go rest
@@ -487,11 +510,27 @@ percentDecode :: Text -> Text
 percentDecode = TE.decodeLatin1 . urlDecode False . TE.encodeUtf8
 
 decodeCssEscapes :: Text -> Text
-decodeCssEscapes = T.pack . go . T.unpack
+decodeCssEscapes = decodeCss ForContent
+
+data CssContext = ForContent | ForMediaRule
+
+-- Escaped punctuation is identifier data. Only literal delimiters may
+-- introduce a rule, block or feature. Content checks still decode everything.
+decodeCss :: CssContext -> Text -> Text
+decodeCss ctx = T.pack . go . T.unpack
   where
+    escaped c rest = case ctx of
+      ForContent -> c : rest
+      ForMediaRule
+        | isAlphaNum c || c == '-' -> c : rest
+        | otherwise -> '\xfffd' : rest
+    continuation rest = case ctx of
+      ForContent -> go rest
+      ForMediaRule -> '\xfffd' : go rest
+
     go [] = []
-    go ('\\':'\r':'\n':rest) = go rest
-    go ('\\':c:rest) | c `elem` ("\n\r\f" :: String) = go rest
+    go ('\\':'\r':'\n':rest) = continuation rest
+    go ('\\':c:rest) | c `elem` ("\n\r\f" :: String) = continuation rest
     go ('\\':rest) =
       case span isHexDigit (take 6 rest) of
         (hex@(_:_), _) ->
@@ -502,10 +541,10 @@ decodeCssEscapes = T.pack . go . T.unpack
                            _ -> afterHex
           in case readHex hex of
                [(n, "")] | n > 0 && n <= 0x10FFFF && not (n >= 0xD800 && n <= 0xDFFF) ->
-                 chr n : go afterWs
+                 escaped (chr n) (go afterWs)
                _ -> '\\' : go rest
         ([], _) ->
           case rest of
-            (c:cs) -> c : go cs
+            (c:cs) -> escaped c (go cs)
             []     -> ['\\']
     go (c:rest) = c : go rest

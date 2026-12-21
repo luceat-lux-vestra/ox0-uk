@@ -2,7 +2,7 @@
 -- | Unit & contract verification test suite for ox0-curation (Layer 1 + Layer 2).
 module Main (main) where
 
-import Control.Exception (IOException, finally, try)
+import Control.Exception (IOException, finally, throw, try)
 import Control.Monad (forM_, unless, when)
 import Data.Aeson (Value (..))
 import qualified Data.Aeson as Aeson
@@ -26,6 +26,7 @@ import Data.Time.Format (defaultTimeLocale, formatTime)
 import Ox0.Codec.StrictJson (decodeStrictJson, requireExactInteger, requireStrictlyAscending)
 import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries, parseFeedEntriesFrom, parseSitemapUrls)
 import Ox0.Crypto.Sha256 (sha256, sha256Hex)
+import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
 import Ox0.Evidence.Collectors
   ( EpRepoMeta (..)
@@ -60,7 +61,7 @@ import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), me
 import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runValidateProposedState, runVerifyLiveAndCommit)
 import Ox0.Net.Uri (parseStrictHttpsUri, uriPathText, uriUnreservedPathText, validateCanonicalUrl, validateHostOnly)
 import Ox0.Policy
-  ( ImpactConfig (impMinScore)
+  ( ImpactConfig (impMinScore, impSignalPoints)
   , Policy (..)
   , PublicationsConfig (..)
   , SitePolicy (..)
@@ -114,6 +115,7 @@ import Ox0.Text.Matcher
 import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink, doesDirectoryExist, doesFileExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
+import System.IO.Error (ioeGetErrorString)
 import Text.Read (readMaybe)
 
 assert :: String -> Bool -> IO ()
@@ -555,6 +557,11 @@ main = do
   assert "Atom recognizes the expanded alternate relation"
     (fmap (map feLink) (parseFeedEntries 4096 10 expandedAtom) == Right [realUrl])
 
+  let wrongRel = TE.encodeUtf8 (T.replace "/relation/alternate" "/relation/ALTERNATE" (TE.decodeUtf8 expandedAtom))
+  assert "Atom expanded relation paths are case-sensitive and duplicate href attributes are invalid"
+    (fmap (map feLink) (parseFeedEntries 4096 10 wrongRel) == Right [""]
+      && isLeft (parseFeedEntries 4096 10 "<feed><entry><link href='one' href='two'/></entry></feed>"))
+
   let bomSitemap = BS.append (BS.pack [0xEF, 0xBB, 0xBF]) (TE.encodeUtf8 ("<?xml version=\"1.0\"?><urlset xmlns=\"" <> smapNs <> "\"><url><loc>" <> httpsP <> oxHost <> "/</loc></url></urlset>"))
   assert "parseSitemapUrls accepts UTF-8 BOM-prefixed sitemap"
     (parseSitemapUrls 65536 10 bomSitemap == Right [httpsP <> oxHost <> "/"])
@@ -778,6 +785,17 @@ main = do
       && scoreWithExtra "No measurement or benchmark was performed. A later benchmark was recorded."
         >= impMinScore impactConfig)
 
+  let deniedLists =
+        [ "No benchmark, measurement, or stack trace was provided."
+        , "Without a fix. No stack trace, benchmark or measurement was available."
+        , "No benchmark, stack trace, and measurement."
+        ]
+  assert "comma-separated denials cannot qualify a report or hide independent evidence"
+    (all (\body -> scoreWithExtra body < impMinScore impactConfig
+             && all (`notElem` detectImpactSignals body) [SigEmpirical, SigTechnicalAnalysis]) deniedLists
+      && SigTechnicalAnalysis `elem` detectImpactSignals "No benchmark, measurement, or stack trace. A stack trace follows."
+      && SigEmpirical `elem` detectImpactSignals "No stack trace, but a benchmark was published.")
+
   let overlapSignals = detectImpactSignals "We measured memory leak growth."
       deniedOverlapSignals = detectImpactSignals "No measured memory leak evidence was provided."
   assert "overlapping affirmative terms survive without reviving denied subphrases"
@@ -845,6 +863,21 @@ main = do
   let leakedEntArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<p>stats&#46;ox0.uk</p>" }
   assert "validatePublicSite rejects HTML-entity-encoded forbidden ops host"
     (case validatePublicSite pol leakedEntArt of Left _ -> True; Right _ -> False)
+
+  let checkExtraHtml extra = validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> extra })
+  assert "raw host checks decode named and unterminated numeric entities before HTML projection"
+    (all (isLeft . checkExtraHtml)
+      [ "<p>stats&period;ox0.uk</p>", "<!-- stats&period;ox0.uk -->"
+      , "<p>stats&#46ox0.uk</p>", "<!-- stats&#x2eox0.uk -->" ])
+  assert "out-of-range numeric entities never wrap to a dot or hide a later host"
+    (checkExtraHtml "<!-- stats&#18446744073709551662;ox0.uk -->" == Right ()
+      && checkExtraHtml "<p>stats&#x110000;ox0.uk</p>" == Right ()
+      && isLeft (checkExtraHtml "<!-- &#1114112; stats&period;ox0.uk -->"))
+  assert "literal declaration text in comments and quoted attributes is inert"
+    (checkExtraHtml "<!-- example: <!note> --verbose -->" == Right ()
+      && checkExtraHtml "<p class=example title='example: <!note> or <?pi?>'>ok</p>" == Right ()
+      && all (isLeft . checkExtraHtml)
+         ["<!-- ok --><!note>", "<p title='ok'><?pi?></p>", "<!--><!note> -->", "<!-- x --!><!note> -->", "<!-- unclosed"])
 
   let splitTagArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<p>stats<span>&#46;</span>ox0.uk</p>" }
   assert "validatePublicSite rejects forbidden ops host split across inline HTML tags"
@@ -1251,7 +1284,8 @@ main = do
   let renameTarget (Object row) = KM.lookup "name" row == Just (String "alpha-alias")
                                && KM.lookup "id" row == Just (Number 102)
       renameTarget _ = False
-      setNativeId (Object row) | renameTarget (Object row) = Object (KM.insert "id" (Number 101) row)
+      setNativeId (Object row) | renameTarget (Object row) =
+        Object (KM.insert "pushed_at" Null (KM.insert "id" (Number 101) row))
       setNativeId other = other
   renamedRepos <- case Aeson.eitherDecodeStrict' reposJson of
     Right (Array rows) | length (filter renameTarget (toList rows)) == 1 ->
@@ -1263,9 +1297,10 @@ main = do
           else runHttpRequest mockCollectorTransport req
       aliases = map (\name -> httpsP <> ghHost <> "luceat-lux-vestra/" <> name) ["alpha-tool", "alpha-alias"]
   (bRenamed, _) <- collectCuratedData pol renameTransport Nothing Nothing Nothing Nothing
-  assert "portfolio publishes one Featured card per native repository ID after listing rename"
+  assert "a renamed repository keeps one Featured card and prefers the alias with a known push"
     (omActiveProjects (csdOverview (ebSiteData bRenamed)) == 2
-      && length (filter ((`elem` aliases) . featRepoUrl) (csdFeatured (ebSiteData bRenamed))) == 1)
+      && filter (`elem` aliases) (map featRepoUrl (csdFeatured (ebSiteData bRenamed)))
+           == [httpsP <> ghHost <> "luceat-lux-vestra/alpha-tool"])
 
   (bEmptyEp, _) <- collectCuratedData pol mockCollectorTransport Nothing (Just "fake-ep-token") Nothing Nothing
   assert "authoritative empty EP project keeps 0 discovered projects instead of falling back to public owner repos"
@@ -1476,6 +1511,23 @@ main = do
     (case [pubUrl card | card <- csdPublications (ebSiteData bUnicodePub), pubHost card == blogHost] of
        [u] -> u `elem` [relativeUnicodeUrl, absoluteUnicodeUrl]
        _   -> False)
+
+  let article port path = FeedEntry "News" (httpsP <> blogHost <> port <> path)
+      older = article "" "/post" "2026-12-01"
+      newer = article ":443" "/post" "2026-12-03"
+      differentPort = article ":8443" "/post" "2026-12-02"
+      english = article "" "/post-en/" "2026-12-01"
+      englishUpdate = article "" "/post-en/" "2026-12-02"
+      korean = article "" "/post-ko/" "2026-12-03"
+      chosenEntries paired = sort . map feLink . deduplicateBilingualEntries paired
+  assert "publication identity normalizes HTTPS default ports and keeps non-default ports"
+    (chosenEntries False [older, differentPort, newer] == sort [feLink newer, feLink differentPort]
+      && chosenEntries True [newer, differentPort, older] == sort [feLink newer, feLink differentPort]
+      && deduplicateBilingualEntries False [older, article ":0443" "/post" ""] == [older])
+  assert "newest duplicate wins within a locale while the English preference stays source-specific"
+    (deduplicateBilingualEntries True [english, korean, englishUpdate] == [englishUpdate]
+      && deduplicateBilingualEntries True [korean, englishUpdate, english] == [englishUpdate]
+      && deduplicateBilingualEntries False [english, englishUpdate] == [englishUpdate])
 
   let directFeedEntry link = FeedEntry "Fixture title" link ""
       exactPaths = [httpsP <> "ek.ox0.uk/api", httpsP <> "ek.ox0.uk/api/", httpsP <> "ek.ox0.uk/API"]
@@ -2081,6 +2133,17 @@ main = do
       , "@media (prefers-reduced-motion) { html { animation: none } }"
       , "@media \"screen\" (prefers-reduced-motion: reduce) { html { animation: none } }"
       ])
+  let checkCss rule = validatePublicSite pol (art { pasStylesCss = rule <> " { html { animation: none } }" })
+  assert "CSS identifier escapes never synthesize at-rule or media query delimiters"
+    (all (isLeft . checkCss)
+       [ "\\40 media (prefers-reduced-motion: reduce)"
+       , "\\@media (prefers-reduced-motion: reduce)"
+       , "@media \\28 prefers-reduced-motion: reduce)"
+       , "@media (prefers-reduced-motion\\3a reduce)"
+       , "@media (prefers-reduced-motion: reduce\\29 "
+       , "x\\3b @media (prefers-reduced-motion: reduce)"
+       ]
+      && checkCss "@m\\65 dia (prefers-reduced-motion: r\\65 duce)" == Right ())
   let htmlBody = BS.drop (BS.length "<!doctype html>") (pasIndexHtml art)
       validateIndex html = validatePublicSite pol (art { pasIndexHtml = html })
   let indexWithTitle title = TE.encodeUtf8 $
@@ -2111,7 +2174,7 @@ main = do
   assert "URL query string does not hide -ko/ language suffix on path"
     (any (\p -> pubUrl p == httpsP <> "blog.ox0.uk/article-ko/?ref=feed" && pubLanguage p == "ko") (csdPublications (ebSiteData bQueryLang)))
 
-  -- The Impact search currently has 105 real results. Exercise two pages,
+  -- Simulate 105 search results across two pages,
   -- with a moving-search overlap and useful candidates only on page two.
   observedSearchPages <- newIORef ([] :: [Int])
   let observed = UTCTime (fromGregorian 2026 12 19) (secondsToDiffTime (4 * 3600))
@@ -2207,6 +2270,39 @@ main = do
     (any (\card -> pubTitle card == "Observed RSS article"
                 && pubPublishedAt card == "19 Dec 2026 13:00 +0900")
          fixturePublications)
+
+  let repeatedRss = TE.encodeUtf8 $ "<rss><channel>" <> T.concat
+        [ "<item><title>" <> title <> "</title><link>" <> httpsP <> "ek.ox0.uk/" <> slug
+            <> "</link><pubDate>2026-12-" <> day <> "</pubDate></item>"
+        | (title, slug, day) <- [("Old A", "a", "01"), ("B", "b", "02"), ("New A", "a", "03")]
+        ] <> "</channel></rss>"
+  (dedupedFeed, _) <- collectFixtureWithEkFeed repeatedRss (const (searchResponse 0 False False []))
+  assert "a newer duplicate participates in cross-article ranking"
+    ([pubTitle c | c <- csdPublications (ebSiteData dedupedFeed), pubHost c == "ek.ox0.uk"] == ["New A"])
+
+  -- A lazy test weight makes evaluation order observable without wall-clock timing.
+  -- Sampling the final clock before scoring would return normally or set the flag.
+  writeIORef observedSearchPages []
+  sampledAfterSearch <- newIORef False
+  let watchedClock = do
+        pages <- readPages
+        unless (null pages) (writeIORef sampledAfterSearch True)
+        pure observed
+      probeWeight = throw (userError "Impact weight evaluated")
+      probePolicy = pol { polImpact = impactConfig
+        { impSignalPoints = LazyMap.insert SigEmpirical probeWeight (impSignalPoints impactConfig) } }
+      withBenchmark (Object row) = Object (KM.insert "body" (String "A benchmark was recorded.") row)
+      withBenchmark other = other
+      probeSearch = const (searchResponse 1 False False [withBenchmark (impactMerged 1 observed)])
+      probeEnv = RuntimeEnv (fixtureTransport datedRss probeSearch) watchedClock (const (pure ()))
+  scoring <- try @IOException (collectCuratedDataWithEnv probePolicy probeEnv
+    (addUTCTime 60 observed) Nothing Nothing Nothing Nothing)
+  sampled <- readIORef sampledAfterSearch
+  searchPages <- readPages
+  assert "Impact scoring runs after search and before the final collection clock sample"
+    (searchPages == [1] && not sampled && case scoring of
+       Left err -> ioeGetErrorString err == "Impact weight evaluated"
+       Right _ -> False)
 
   (futureOnly, _) <- collectFixtureWithEkFeed futureRss (const (searchResponse 0 False False []))
   assert "Future RSS items with second or minute precision are excluded without a same-source competitor"

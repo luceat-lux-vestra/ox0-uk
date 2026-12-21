@@ -408,13 +408,17 @@ pickAtomLink :: Maybe Text -> Maybe URI -> [Element] -> Text
 pickAtomLink ns base kids =
   let links = filter (hasName ns "link") kids
       hrefOf e = fmap T.strip (attrValue "href" e)
-      relOf e  = fmap (T.toLower . T.strip) (attrValue "rel" e)
+      isAlternate Nothing = True
+      isAlternate (Just raw) =
+        let rel = T.strip raw
+        in T.toLower rel == "alternate"
+           || rel == httpP <> "www.iana.org/assignments/relation/alternate"
       alternates =
         [ h
         | e <- links
         , Just href <- [hrefOf e]
         , not (T.null href)
-        , relOf e `elem` [Nothing, Just "alternate", Just (httpP <> "www.iana.org/assignments/relation/alternate")]
+        , isAlternate (attrValue "rel" e)
         , Just h <- [T.pack . show <$> resolveAtomUrl (atomBase base e) href]
         ]
   in case alternates of

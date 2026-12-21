@@ -21,7 +21,8 @@ module Ox0.Evidence.Collectors
 import Control.Applicative ((<|>))
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
-import Control.Exception (bracket_)
+import Control.DeepSeq (force)
+import Control.Exception (bracket_, evaluate)
 import Data.Aeson (FromJSON (..), Value (..), encode, object, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
@@ -55,7 +56,8 @@ import Ox0.Net.Http
   , mkPostJsonRequest
   )
 import Ox0.Net.Uri
-  ( parseStrictHttpsUri
+  ( httpsAuthorityKey
+  , parseStrictHttpsUri
   , uriHostLower
   , uriPathText
   , uriUnreservedPathText
@@ -650,6 +652,9 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
         }
 
       allWarnings = ghWarns <> epWarns <> visWarns <> evWarns <> capWarns <> pkgWarns <> pubWarns <> impWarns
+  -- Charge scoring, selection and the complete card payloads to collection.
+  -- Strict list fields alone only evaluate the first list constructor.
+  _ <- evaluate (force (siteData, allWarnings, evNotices))
   budgetHit <- readIORef budgetHitRef
   -- Finishing after the collection cutoff still consumes the time reserved
   -- for live revalidation; completed inputs do not authorize fresh publication.
@@ -1558,26 +1563,24 @@ deduplicateBilingualEntries isBilingual entries =
   Map.elems (L.foldl' insertPreferred Map.empty entries)
   where
     insertPreferred acc e =
-      let k = canonicalSlugKey isBilingual (feLink e)
-      in case Map.lookup k acc of
-           Nothing -> Map.insert k e acc
-           Just prev ->
-             if isBilingual && detectEntryLanguage e == "en" && detectEntryLanguage prev /= "en"
-               then Map.insert k e acc
-               else acc
+      Map.insertWith prefer (canonicalSlugKey isBilingual (feLink e)) e acc
+    prefer incoming previous
+      | priority incoming > priority previous = incoming
+      | otherwise = previous
+    priority e = (isBilingual && detectEntryLanguage e == "en", parseFeedTimestamp (fePublishedAt e))
 
 canonicalSlugKey :: Bool -> Text -> Text
 canonicalSlugKey isBilingual url =
   case parseStrictHttpsUri (T.strip url) of
     Right u ->
-      let hostLow  = uriHostLower u
+      let authority = httpsAuthorityKey u
           pathRaw  = uriPathText u
           qRaw     = uriQueryText u
           normPath =
             if isBilingual
               then stripLangSuffix (T.dropWhileEnd (== '/') pathRaw)
               else pathRaw
-      in hostLow <> normPath <> qRaw
+      in authority <> normPath <> qRaw
     Left _ ->
       let trimmed = T.strip url
       in if isBilingual then stripLangSuffix (T.dropWhileEnd (== '/') trimmed) else trimmed
