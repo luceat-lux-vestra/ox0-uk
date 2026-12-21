@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import sys
@@ -94,7 +95,60 @@ def diagnose(args, env, client=SEED["client"], now=None):
         return 1, report_error(stage, error)
 
 
+def inspect_draft(env, client=SEED["client"]):
+    """Check the target from reviewed default main, with no EP or write step.
+
+    Query is Notion's read operation even though its HTTP verb is POST.
+    Every other method/path is denied before the transport sees it.
+    """
+    stage = "guard"
+    try:
+        sha = env.get("GITHUB_SHA", "")
+        SEED["require"](re.fullmatch(r"[a-f0-9]{40}", sha))
+        SEED["require"](all(env.get(k) == v for k, v in {
+            "GITHUB_WORKFLOW_SHA": sha, "GITHUB_REPOSITORY": SEED["REPO"],
+            "GITHUB_ACTOR_ID": "7198776", "GITHUB_REF": "refs/heads/main",
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+            "OX0_NOTION_DRAFT_CHECK_ON": "true",
+        }.items()))
+        stage = "connection_config"
+        source, database, landing = (
+            SEED["uuid_text"](env[k]) for k in (
+                "NOTION_PUBLIC_SOURCE_ID", "NOTION_PUBLIC_DATABASE_ID", "NOTION_PUBLIC_LANDING_ID",
+            )
+        )
+        token = env["NOTION_PUBLIC_WRITE_TOKEN"]
+        SEED["require"](token and len({source, database, landing}) == 3)
+        notion = client("https://api.notion.com/v1", token)
+        allowed_get = {
+            "/pages/" + landing: "landing",
+            "/databases/" + database: "database",
+            "/data_sources/" + source: "schema",
+        }
+        query = "/data_sources/" + source + "/query"
+
+        def read_only(method, path, body=None):
+            nonlocal stage
+            if method == "GET" and path in allowed_get and body is None:
+                stage = allowed_get[path]
+                return notion(method, path)
+            if method == "POST" and path == query and body == {"page_size": 26, "archive_status": "all"}:
+                stage = "inventory"
+                return notion(method, path, body)
+            raise RuntimeError("request disallowed by diagnostic")
+
+        SEED["draft_target"](read_only, source, database, landing)
+        count = len(SEED["inventory"](read_only, query, source))
+        # Existing rows are not classified as owned and are never touched.
+        return 0, f"PASS readonly=true draft=true rows={count} writes=0"
+    except Exception as error:
+        return 1, report_error(stage, error)
+
+
 if __name__ == "__main__":
-    status, message = diagnose(sys.argv[1:], os.environ)
+    if sys.argv[1:] == ["--target-only"]:
+        status, message = inspect_draft(os.environ)
+    else:
+        status, message = diagnose(sys.argv[1:], os.environ)
     print(message, file=sys.stderr if status else sys.stdout)
     sys.exit(status)

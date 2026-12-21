@@ -139,7 +139,7 @@ def verify(page, source, ids, expected):
     return uuid_text(page["id"])
 
 
-def seed(notion, github, source, database, landing, projects, managed_forks):
+def draft_target(notion, source, database, landing):
     root = notion("GET", "/pages/" + landing)
     require(root["object"] == "page" and uuid_text(root["id"]) == landing
             and root["parent"]["type"] == "workspace" and root["parent"]["workspace"] is True
@@ -149,7 +149,11 @@ def seed(notion, github, source, database, landing, projects, managed_forks):
             and db["public_url"] is None and db["in_trash"] is False
             and db["parent"]["type"] == "page_id" and uuid_text(db["parent"]["page_id"]) == landing
             and [uuid_text(d["id"]) for d in db["data_sources"]] == [source])
-    path, ids = catalog(notion, source, database)
+    return catalog(notion, source, database)
+
+
+def seed(notion, github, source, database, landing, projects, managed_forks):
+    path, ids = draft_target(notion, source, database, landing)
     query = path + "/query"
     require(not inventory(notion, query, source))
     intended = []
