@@ -7,6 +7,27 @@ import sys
 import tomllib
 
 
+MAX_DIAGNOSTIC_CHARS = 2048
+
+
+def log_excerpt(label, diagnostic):
+    """Escape subprocess diagnostics so each bounded excerpt is one log line."""
+    if isinstance(diagnostic, bytes):
+        # Failed tools typically write their most useful detail last. Limit the
+        # bytes decoded as well as the number of escaped characters logged.
+        truncated = len(diagnostic) > MAX_DIAGNOSTIC_CHARS
+        diagnostic = diagnostic[-MAX_DIAGNOSTIC_CHARS:].decode("utf-8", errors="replace")
+    else:
+        truncated = len(diagnostic) > MAX_DIAGNOSTIC_CHARS
+        diagnostic = diagnostic[-MAX_DIAGNOSTIC_CHARS:]
+    if not diagnostic:
+        return
+    escaped = json.dumps(diagnostic, ensure_ascii=True)[1:-1]
+    truncated = truncated or len(escaped) > MAX_DIAGNOSTIC_CHARS
+    omitted = " [truncated]" if truncated else ""
+    print(f"{label}{omitted}: {escaped[-MAX_DIAGNOSTIC_CHARS:]}", file=sys.stderr)
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -87,6 +108,7 @@ def require_clean_report(payload, expected_paths, allowed_ignores):
 def main():
     if len(sys.argv) < 3:
         raise SystemExit("usage: check-stan.py STAN_BINARY SOURCE_ROOT ...")
+    output = None
     try:
         config_path = Path(".stan.toml")
         with config_path.open("rb") as config:
@@ -100,13 +122,16 @@ def main():
                 "--no-default", "--config-file", str(config_path),
                 "--json-output",
             ],
-            check=True,
-            stdout=subprocess.PIPE,
-            encoding="utf-8",
+            capture_output=True,
         )
-        ignored_count = require_clean_report(output.stdout, paths, allowed_ignores)
-    except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
-        print(f"ERROR: Stan verification failed: {error}", file=sys.stderr)
+        if output.returncode:
+            raise ValueError(f"Stan exited with status {output.returncode}")
+        ignored_count = require_clean_report(output.stdout.decode("utf-8"), paths, allowed_ignores)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        log_excerpt("ERROR: Stan verification failed", str(error))
+        if output is not None:
+            log_excerpt("Stan stdout (tail)", output.stdout)
+            log_excerpt("Stan stderr (tail)", output.stderr)
         return 1
     print(f"Stan passed: {len(paths)} scanned source files; {ignored_count} configured ignores.")
     return 0
