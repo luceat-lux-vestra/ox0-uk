@@ -93,3 +93,85 @@ jobs:
       - name: Remove temporary manifest data
         if: always()
         run: rm -f -- "$RUNNER_TEMP/ox0-catalog.json" "$RUNNER_TEMP/ox0-catalog.err" "$RUNNER_TEMP/ox0-notion-executable"
+
+  diagnose-seed:
+    # The failed first write is never retried. Only the immediate next owner
+    # push can inspect that same catalog, and the environment still pins the SHA.
+    # workflow_dispatch is unavailable until this path exists on default main.
+    if: >-
+      github.repository == 'luceat-lux-vestra/ox0-uk' &&
+      github.repository_owner_id == '7198776' &&
+      github.actor_id == github.repository_owner_id &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/experiment/ox0-notion-read' &&
+      github.event.created == false &&
+      github.event.before == 'd7c95a967b5a2c65d2c0057d29666d827353fd6b' &&
+      github.event.after == github.sha &&
+      github.event.deleted == false &&
+      github.event.forced == false &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: notion-catalog-read
+    steps:
+      - name: Require the exact approved diagnostic revision before reading secrets
+        env:
+          ENABLED: ${{ vars.OX0_PRIVATE_HUB_READ_ON }}
+          APPROVED_SHA: ${{ vars.OX0_PRIVATE_HUB_APPROVED_SHA }}
+        run: |
+          set -euo pipefail
+          if [[ "$ENABLED" != true || ! "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ \
+            || "$GITHUB_WORKFLOW_SHA" != "$APPROVED_SHA" || "$GITHUB_SHA" != "$APPROVED_SHA" ]]; then
+            echo "::error::The catalog diagnosis is not approved for this exact revision."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resolve the existing verified toolchain
+        id: lts
+        run: bash .github/scripts/resolve-stackage-lts.sh
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
+        with:
+          ghc-version: ${{ steps.lts.outputs.ghc_version }}
+          cabal-version: 'latest'
+      - name: Build the catalog command
+        working-directory: curation
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y z3
+          cabal build exe:ox0-curation --ghc-options=-Werror -j2
+          cabal list-bin exe:ox0-curation > "$RUNNER_TEMP/ox0-notion-executable"
+      - name: Verify read-only claim and seed contract without credentials
+        run: |
+          set -euo pipefail
+          export PYTHONDONTWRITEBYTECODE=1
+          python3 .github/scripts/test-notion-public-seed.py
+          python3 .github/scripts/test-notion-public-seed-diagnose.py
+      - name: Scope complete public catalog
+        working-directory: curation
+        env:
+          EP_READ_TOKEN: ${{ secrets.EP_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if ! "$(cat "$RUNNER_TEMP/ox0-notion-executable")" catalog-manifest ../config/curation.json \
+            > "$RUNNER_TEMP/ox0-catalog.json" 2> "$RUNNER_TEMP/ox0-catalog.err"; then
+            printf 'FAIL: public_catalog_manifest_unavailable\n' >&2
+            exit 1
+          fi
+          test ! -s "$RUNNER_TEMP/ox0-catalog.err"
+      - name: Inspect first seed preconditions without writing
+        env:
+          OX0_PUBLIC_SEED_ON: ${{ vars.OX0_PRIVATE_HUB_READ_ON }}
+          OX0_PUBLIC_SEED_SHA: ${{ vars.OX0_PRIVATE_HUB_APPROVED_SHA }}
+          NOTION_PUBLIC_SOURCE_ID: ${{ vars.NOTION_PUBLIC_SOURCE_ID }}
+          NOTION_PUBLIC_DATABASE_ID: ${{ vars.NOTION_PUBLIC_DATABASE_ID }}
+          NOTION_PUBLIC_LANDING_ID: ${{ vars.NOTION_PUBLIC_LANDING_ID }}
+          NOTION_PUBLIC_WRITE_TOKEN: ${{ secrets.NOTION_HUB_READ_TOKEN }}
+        run: python3 .github/scripts/notion-public-seed-diagnose.py "$RUNNER_TEMP/ox0-catalog.json" config/curation.json
+      - name: Remove temporary manifest data
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/ox0-catalog.json" "$RUNNER_TEMP/ox0-catalog.err" "$RUNNER_TEMP/ox0-notion-executable"
