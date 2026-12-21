@@ -152,13 +152,14 @@ testFeaturedReleaseLabels basePolicy template css = do
         ]
       ghRepoName = "release-example"
       crateName = "crate-example"
-      fixture githubTag crateVersion = HttpTransport $ \req -> pure $ Right $
+      githubRelease tag = HttpResponse 200 [] (encode (Aeson.object
+        [ "tag_name" Aeson..= (tag :: T.Text), "draft" Aeson..= False, "prerelease" Aeson..= False ]))
+      fixture githubTag crateVersion crateTag = HttpTransport $ \req -> pure $ Right $
         case hreqUrl req of
           u | "/repos?type=owner" `T.isInfixOf` u ->
             HttpResponse 200 [] (encode [shownRepo 993 ghRepoName "Kotlin", shownRepo 994 crateName "Rust"])
-          u | ("/" <> ghRepoName <> "/releases/latest") `T.isSuffixOf` u ->
-            HttpResponse 200 [] (encode (Aeson.object
-              [ "tag_name" Aeson..= (githubTag :: T.Text), "draft" Aeson..= False, "prerelease" Aeson..= False ]))
+          u | ("/" <> ghRepoName <> "/releases/latest") `T.isSuffixOf` u -> githubRelease githubTag
+          u | ("/" <> crateName <> "/releases/latest") `T.isSuffixOf` u, Just tag <- crateTag -> githubRelease tag
           u | "/releases/latest" `T.isSuffixOf` u -> HttpResponse 404 [] ""
           u | ("/api/v1/crates/" <> crateName) `T.isSuffixOf` u ->
             HttpResponse 200 [] (encode (Aeson.object ["crate" Aeson..= Aeson.object
@@ -171,25 +172,33 @@ testFeaturedReleaseLabels basePolicy template css = do
           u | "/search/issues" `T.isInfixOf` u ->
             HttpResponse 200 [] "{\"total_count\":0,\"incomplete_results\":false,\"items\":[]}"
           _ -> HttpResponse 200 [] "<rss><channel></channel></rss>"
-      collect githubTag crateVersion =
-        ebSiteData . fst <$> collectCuratedData policy (fixture githubTag crateVersion) Nothing Nothing Nothing Nothing
+      collect githubTag crateVersion crateTag =
+        ebSiteData . fst <$> collectCuratedData policy (fixture githubTag crateVersion crateTag) Nothing Nothing Nothing Nothing
       tags dat = Map.fromList [(featName c, featReleaseTag c) | c <- csdFeatured dat]
       withoutTags dat = [c { featReleaseTag = Nothing } | c <- csdFeatured dat]
       noBadLabel dat = case renderPublicSite policy template css dat of
         Right page -> not (TE.encodeUtf8 reservedHost `BS.isInfixOf` pasIndexHtml page)
         Left _ -> False
 
-  clean <- collect "release-2" "1.2.3"
+  clean <- collect "release-2" "1.2.3" Nothing
   assert "Featured retains the public release label and the package fallback's v prefix"
     (tags clean == Map.fromList [(ghRepoName, Just "release-2"), (crateName, Just "v1.2.3")])
-  hidden <- collect ("release2-" <> reservedHost) ("1.2.3+" <> reservedHost)
+  hidden <- collect ("release2-" <> reservedHost) ("1.2.3+" <> reservedHost) Nothing
   assert "Featured drops unsuitable labels from both origins without changing cards, score, order or rendering success"
     (tags hidden == Map.fromList [(ghRepoName, Nothing), (crateName, Nothing)]
       && withoutTags hidden == withoutTags clean
       && noBadLabel hidden)
-  blank <- collect "   " " "
+  blank <- collect "   " " " Nothing
   assert "Featured omits blank labels without manufacturing a bare v or affecting ranking"
     (tags blank == tags hidden && withoutTags blank == withoutTags clean)
+
+  fallback <- collect "release-2" "1.2.3" (Just ("release-3-" <> reservedHost))
+  assert "Featured uses a valid package label if the preferred GitHub label is unsuitable"
+    (tags fallback == tags clean && withoutTags fallback == withoutTags clean && noBadLabel fallback)
+  preferred <- collect "release-2" "1.2.3" (Just "release-3")
+  assert "Featured still prefers a valid GitHub label over a valid package label"
+    (tags preferred == Map.fromList [(ghRepoName, Just "release-2"), (crateName, Just "release-3")]
+      && withoutTags preferred == withoutTags clean)
 
 main :: IO ()
 main = do

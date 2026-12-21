@@ -592,9 +592,9 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
         [ let ev   = Map.findWithDefault emptyEvidence (dpId p) evMap
               mPkg = Map.lookup (dpId p) pkgMap
               releaseText = safePublicText (polSite pol)
-              relTag = case peStableRelease ev of
-                         Just r  -> releaseText (Just (grlTagName r))
-                         Nothing -> fmap (\v -> if "v" `T.isPrefixOf` v then v else "v" <> v) (releaseText (mPkg >>= paVersion))
+              packageVersion = releaseText (mPkg >>= paVersion)
+              relTag = releaseText (grlTagName <$> peStableRelease ev)
+                <|> fmap (\v -> if "v" `T.isPrefixOf` v then v else "v" <> v) packageVersion
           in FeaturedCard
                { featName          = T.take (pcMaxNameChars (polPortfolio pol)) (dpDisplayName p)
                , featRepoUrl       = ghrHtmlUrl (dpRepo p)
