@@ -4,6 +4,7 @@ module Main (main) where
 
 import Control.Exception (IOException, try)
 import Data.Aeson (encode)
+import Data.Char (isHexDigit)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy.Char8 as BLC
 import Data.List (isPrefixOf)
@@ -12,8 +13,8 @@ import qualified Data.Text.Encoding as TE
 import Ox0.Evidence.Collectors (collectPublicCatalog)
 import Ox0.Evidence.Types (defaultRuntimeEnv)
 import Ox0.Net.Http (liveHttpsTransport)
-import Ox0.NotionPlan (catalogCollisionReadSummary, catalogPlan)
-import Ox0.NotionRead (notionReadCode, readCollisionInventory, readNotionSnapshot)
+import Ox0.NotionPlan (catalogCollisionReadSummary, catalogPlan, catalogPublicInventoryCount, catalogStaleRowSummary, validatePublicInventorySource)
+import Ox0.NotionRead (notionReadCode, readCollisionInventory, readNotionSnapshot, readPublicClaimsInventory)
 import Ox0.Pipeline
   ( runCheckPolicy
   , runCurateAndStageWithState
@@ -24,7 +25,7 @@ import Ox0.Pipeline
 import Ox0.Policy (loadPolicy)
 import Data.Time (getCurrentTime)
 import System.Environment (getArgs, lookupEnv)
-import System.Exit (exitFailure)
+import System.Exit (ExitCode (ExitFailure), exitFailure, exitWith)
 import System.IO (IOMode (ReadMode), hPutStrLn, stderr, withBinaryFile)
 
 usage :: String
@@ -34,7 +35,9 @@ usage = unlines
   , "  catalog-manifest <policy.json>"
   , "  catalog-plan <policy.json> <catalog.json> <managed-fixture.json>"
   , "  catalog-plan-notion <policy.json> <catalog.json>"
+  , "  catalog-stale-summary <policy.json> <catalog.json> <expected-target> <expected-ledger-sha256> <inventory.json> <ledger.json>"
   , "  catalog-collision-notion <policy.json> <catalog.json>"
+  , "  catalog-public-count-notion <policy.json> <catalog.json>"
   , "  validate-site <policy.json> <site-dir>"
   , "  validate-proposed-state <policy.json> <staged-dir> <proposed.json>"
   , "  curate <policy.json> <template.html> <styles.css> <stage-dir> [--state <committed.json>] [--proposed-state <proposed.json>]"
@@ -134,6 +137,21 @@ main = do
           either (const (failWith "catalog or managed fixture failed contract validation")) (BLC.putStrLn . encode)
             (catalogPlan now pol digest catalog snapshot)
 
+    ["catalog-stale-summary", policyPath, manifestPath, expectedTarget, expectedLedgerSha, inventoryPath, ledgerPath] -> do
+      policy <- loadPolicy policyPath
+      case policy of
+        Left err -> failWith err
+        Right (digest, pol) -> do
+          now <- getCurrentTime
+          catalog <- readPlanInput manifestPath
+          inventory <- readPlanInput inventoryPath
+          ledger <- readPlanInput ledgerPath
+          case catalogStaleRowSummary now pol digest (T.pack expectedTarget) (T.pack expectedLedgerSha) catalog inventory ledger of
+            Left _ -> failWith "public catalog readiness inputs failed contract validation"
+            Right (clear, summary) -> do
+              BLC.putStrLn (encode summary)
+              if clear then pure () else exitWith (ExitFailure 2)
+
     ["catalog-plan-notion", policyPath, manifestPath] -> do
       trusted <- lookupEnv "GITHUB_REPOSITORY"
       allowed <- lookupEnv "OX0_PRIVATE_HUB_READ_ON"
@@ -156,6 +174,44 @@ main = do
                     Left code -> failWith (notionReadCode code)
                     Right snapshot -> either (const (failWith "notion_plan_contract_invalid"))
                       (BLC.putStrLn . encode) (catalogPlan now pol digest catalog (BLC.toStrict (encode snapshot)))
+            _ -> failWith "notion_config_missing"
+
+    ["catalog-public-count-notion", policyPath, manifestPath] -> do
+      trusted <- lookupEnv "GITHUB_REPOSITORY"
+      ref <- lookupEnv "GITHUB_REF"
+      actor <- lookupEnv "GITHUB_ACTOR_ID"
+      attempt <- lookupEnv "GITHUB_RUN_ATTEMPT"
+      event <- lookupEnv "GITHUB_EVENT_NAME"
+      allowed <- lookupEnv "OX0_PRIVATE_HUB_READ_ON"
+      approved <- lookupEnv "OX0_PRIVATE_HUB_APPROVED_SHA"
+      workflowSha <- lookupEnv "GITHUB_WORKFLOW_SHA"
+      checkoutSha <- lookupEnv "GITHUB_SHA"
+      let exactSha sha = length sha == 40 && all isHexDigit sha
+      if trusted /= Just "luceat-lux-vestra/ox0-uk" || ref /= Just "refs/heads/experiment/ox0-notion-read"
+        || actor /= Just "7198776" || attempt /= Just "1" || event /= Just "push" || allowed /= Just "true"
+        || not (maybe False exactSha approved) || workflowSha /= approved || checkoutSha /= approved
+        then failWith "notion_config_disabled"
+        else do
+          source <- lookupEnv "NOTION_HUB_SOURCE_ID"
+          credential <- lookupEnv "NOTION_HUB_READ_TOKEN"
+          case (source, credential) of
+            (Just sourceId, Just token) -> do
+              policy <- loadPolicy policyPath
+              case policy of
+                Left _ -> failWith "notion_config_policy_unavailable"
+                Right (digest, pol) -> do
+                  catalog <- readPlanInput manifestPath
+                  before <- getCurrentTime
+                  either (const (failWith "notion_public_count_contract_invalid")) pure
+                    (validatePublicInventorySource before pol digest catalog)
+                  transport <- liveHttpsTransport
+                  result <- readPublicClaimsInventory getCurrentTime transport (T.pack sourceId) (TE.encodeUtf8 (T.pack token))
+                  case result of
+                    Left code -> failWith (notionReadCode code)
+                    Right inventory -> do
+                      now <- getCurrentTime
+                      either (const (failWith "notion_public_count_contract_invalid")) (BLC.putStrLn . encode)
+                        (catalogPublicInventoryCount now pol digest (T.pack sourceId) catalog (BLC.toStrict (encode inventory)))
             _ -> failWith "notion_config_missing"
 
     ["catalog-collision-notion", policyPath, manifestPath] -> do

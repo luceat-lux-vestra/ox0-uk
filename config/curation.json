@@ -37,6 +37,7 @@
       "-workloads"
     ],
     "support_repo_suffix": "-workloads",
+    "notion_managed_forks": ["live-actions"],
     "crates_io": {
       "host": "crates.io",
       "max_bytes": 524288

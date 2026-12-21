@@ -60,8 +60,8 @@ import Ox0.Evidence.Types
 import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), mergeHeaders)
 import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runValidateProposedState, runVerifyLiveAndCommit)
 import Ox0.Net.Uri (validateCanonicalUrl, validateHostOnly)
-import Ox0.NotionPlan (catalogCollisionReadSummary, catalogPlan)
-import Ox0.NotionRead (notionReadCode, readCollisionInventory, readNotionSnapshot)
+import Ox0.NotionPlan (catalogCollisionReadSummary, catalogPlan, catalogPublicInventoryCount, catalogStaleRowSummary, validatePublicInventorySource)
+import Ox0.NotionRead (notionReadCode, readCollisionInventory, readNotionSnapshot, readPublicClaimsInventory)
 import Ox0.Policy
   ( ImpactConfig (impMinScore)
   , Policy (..)
@@ -1160,8 +1160,17 @@ main = do
         , catalogRepo "archived-entry" (repoUrl "archived-entry") 3 False True False
         , catalogRepo "fork-entry" (repoUrl "fork-entry") 4 False False True
         , catalogRepo "unenrolled-entry" (repoUrl "unenrolled-entry") 5 False False False
+        , catalogRepo "engineering-knowledge" (repoUrl "engineering-knowledge") 6 False False False
+        , catalogRepo "oxide-batch-workloads" (repoUrl "oxide-batch-workloads") 7 False False False
+        , catalogRepo "live-actions" (repoUrl "live-actions") 8 False False True
+        , omitCatalogFlag "archived" (catalogRepo "missing-archived" (repoUrl "missing-archived") 9 False False False)
+        , omitCatalogFlag "fork" (catalogRepo "missing-fork" (repoUrl "missing-fork") 10 False False False)
         ]
-      catalogNames name = [name, "private-entry", "archived-entry", "fork-entry"]
+      omitCatalogFlag field (Object fields) = Object (KM.delete field fields)
+      omitCatalogFlag _ value = value
+      catalogNames name =
+        [name, "private-entry", "archived-entry", "fork-entry", "engineering-knowledge",
+         "oxide-batch-workloads", "live-actions", "missing-archived", "missing-fork"]
       restReply = Right . HttpResponse 200 [] . BL.toStrict . Aeson.encode
       unexpectedCatalogRequest label = putStrLn ("FAIL: " <> label) >> exitFailure
       catalogTransport rest nested = HttpTransport $ \req ->
@@ -1174,15 +1183,27 @@ main = do
       enrolled name = map (catalogItem (Just False)) (catalogNames name)
       expectedCatalog name = Aeson.object
         [ "schema" Aeson..= ("ox0-public-catalog-v1" :: T.Text)
-        , "scope" Aeson..= ("ep-public-owned-v1" :: T.Text)
+        , "scope" Aeson..= ("ep-public-hub-v1" :: T.Text)
         , "policy_sha256" Aeson..= ("fixture-policy-digest" :: T.Text)
         , "observed_at" Aeson..= now
-        , "projects" Aeson..= [Aeson.object
-            [ "source_id" Aeson..= ("github-repository:9007199254740993" :: T.Text)
-            , "name" Aeson..= name, "repository" Aeson..= repoUrl name
-            , "language" Aeson..= ("Kotlin" :: T.Text)
-            ]]
+        , "projects" Aeson..=
+            [ catalogExpectedRow "6" "engineering-knowledge", catalogExpectedRow "7" "oxide-batch-workloads"
+            , catalogExpectedRow "8" "live-actions", catalogExpectedRow "9007199254740993" name ]
         ]
+      catalogExpectedRow ident name = Aeson.object
+        [ "source_id" Aeson..= ("github-repository:" <> ident :: T.Text)
+        , "name" Aeson..= name, "repository" Aeson..= repoUrl name
+        , "language" Aeson..= ("Kotlin" :: T.Text) ]
+      disabledFork archived privateRepo = catalogTransport
+        (restReply [fixtureRepo "original", catalogRepo "live-actions" (repoUrl "live-actions") 8 privateRepo archived True])
+        (enrolled "original")
+      withoutForkEnrollment = catalogTransport (restReply
+        [fixtureRepo "original", catalogRepo "live-actions" (repoUrl "live-actions") 8 False False True])
+        [catalogItem (Just False) "original"]
+      catalogProjects result = case result of
+        Right (Object o) -> KM.lookup "projects" o
+        _ -> Nothing
+      onlyOriginal = Just (Aeson.toJSON [catalogExpectedRow "9007199254740993" "original"])
       fakeToken = Just "fake-ep-token"
       oldCatalog = catalogTransport (restReply (catalogFixtures "original")) (enrolled "original")
       newCatalog = catalogTransport (restReply (catalogFixtures "renamed")) (enrolled "renamed")
@@ -1199,6 +1220,9 @@ main = do
       noNetwork = HttpTransport (const (unexpectedCatalogRequest "catalog used transport without EP token"))
   assert "catalog emits only minimal verified public metadata from complete enrollment"
     . (== Right (expectedCatalog "original")) =<< catalogCall oldCatalog fakeToken
+  assert "managed forks are never eligible when archived, private, or unenrolled"
+    . all ((== onlyOriginal) . catalogProjects)
+      =<< traverse (`catalogCall` fakeToken) [disabledFork True False, disabledFork False True, withoutForkEnrollment]
   assert "catalog uses exact decimal string ID above 2^53 and preserves it through rename"
     . (== Right (expectedCatalog "renamed")) =<< catalogCall newCatalog fakeToken
   assert "catalog fails closed when inner EP field pagination is incomplete"
@@ -1222,7 +1246,7 @@ main = do
       unmatched = notionRow "github-repository:99" "manual note" "not-for-output" Nothing
       publicManifest observed rows = Aeson.object
         [ "schema" Aeson..= ("ox0-public-catalog-v1" :: T.Text)
-        , "scope" Aeson..= ("ep-public-owned-v1" :: T.Text)
+        , "scope" Aeson..= ("ep-public-hub-v1" :: T.Text)
         , "policy_sha256" Aeson..= catalogDigest
         , "observed_at" Aeson..= (observed :: UTCTime)
         , "projects" Aeson..= (rows :: [Value])
@@ -1236,6 +1260,9 @@ main = do
       toBytes = BL.toStrict . Aeson.encode
       plan manifest target = catalogPlan now pol catalogDigest (toBytes manifest) (toBytes target)
       wanted = publicManifest now [desired]
+      previousHomepageScope = case wanted of
+        Object o -> Object (KM.insert "scope" (String "ep-public-owned-v1") o)
+        value -> value
       sandbox = notionSnapshot True types
       canonicalPlan action props = Aeson.object
         [ "schema" Aeson..= ("ox0-notion-dry-run-v1" :: T.Text)
@@ -1263,7 +1290,8 @@ main = do
       Left _ -> False)
   assert "Notion catalog denies stale, duplicate, outside-owner URL, incomplete or wrong property type"
     (all isRejected
-      [ plan (publicManifest (addUTCTime (-3601) now) [desired]) (sandbox [])
+      [ plan previousHomepageScope (sandbox [])
+      , plan (publicManifest (addUTCTime (-3601) now) [desired]) (sandbox [])
       , plan (publicManifest now [desired, desired]) (sandbox [])
       , plan (publicManifest now [notionRow stableId "renamed" "https://github.com/another-owner/renamed" Nothing]) (sandbox [])
       , plan (publicManifest now [notionRow stableId "renamed" (repoUrl "renamed") (Just "stats.ox0.uk")]) (sandbox [])
@@ -1272,6 +1300,82 @@ main = do
       , plan wanted (notionSnapshot True (Map.insert "Repository" "rich_text" types) [before])
       ])
 
+
+  let targetId = "11111111-2222-3333-4444-000000000001" :: T.Text
+      wrongTargetId = "11111111-2222-3333-4444-000000000002" :: T.Text
+      activePage = "11111111-2222-3333-4444-000000000003" :: T.Text
+      stalePage = "11111111-2222-3333-4444-000000000004" :: T.Text
+      manualPage = "11111111-2222-3333-4444-000000000005" :: T.Text
+      unverifiedPage = "11111111-2222-3333-4444-000000000006" :: T.Text
+      inactiveKey = "github-repository:19" :: T.Text
+      claim page key = Aeson.object
+        [ "page_id" Aeson..= (page :: T.Text), "claimed_source_id" Aeson..= (key :: Maybe T.Text) ]
+      binding page key = Aeson.object
+        [ "page_id" Aeson..= (page :: T.Text), "source_id" Aeson..= (key :: T.Text) ]
+      claimsOn target complete timestamp rows = Aeson.object
+        [ "schema" Aeson..= ("ox0-notion-public-claims-v1" :: T.Text), "target_id" Aeson..= (target :: T.Text)
+        , "complete" Aeson..= (complete :: Bool), "observed_at" Aeson..= (timestamp :: UTCTime)
+        , "rows" Aeson..= (rows :: [Value]) ]
+      ledgerOn target rows = Aeson.object
+        [ "schema" Aeson..= ("ox0-notion-ownership-ledger-v1" :: T.Text), "target_id" Aeson..= (target :: T.Text)
+        , "bindings" Aeson..= (rows :: [Value]) ]
+      report manifest inventory ledger = catalogStaleRowSummary now pol catalogDigest targetId (sha256Hex (toBytes ledger))
+        (toBytes manifest) (toBytes inventory) (toBytes ledger)
+      staleResult verified stale unowned manual clear = (clear, Aeson.object
+        [ "schema" Aeson..= ("ox0-notion-stale-row-counts-v1" :: T.Text)
+        , "verified_managed" Aeson..= (verified :: Int), "stale_managed" Aeson..= (stale :: Int)
+        , "unverified_claims" Aeson..= (unowned :: Int), "manual_rows" Aeson..= (manual :: Int)
+        , "no_stale_or_unverified" Aeson..= (clear :: Bool) ])
+      sourceClaims = [claim activePage (Just stableId), claim manualPage Nothing]
+      matchedBindings = [binding activePage stableId]
+      current = claimsOn targetId True now
+      bindings = ledgerOn targetId
+      claimsWithStale = sourceClaims <> [claim stalePage (Just inactiveKey)]
+      claimWithCopy = claimsWithStale <> [claim unverifiedPage (Just inactiveKey)]
+      ownedWithStale = matchedBindings <> [binding stalePage inactiveKey]
+  let readinessCount manifest inventory = catalogPublicInventoryCount now pol catalogDigest targetId
+        (toBytes manifest) (toBytes inventory)
+      countRows eligible rows claimsRequiringProvenance = Aeson.object
+        [ "schema" Aeson..= ("ox0-notion-public-inventory-counts-v1" :: T.Text)
+        , "eligible" Aeson..= (eligible :: Int), "rows_scanned" Aeson..= (rows :: Int)
+        , "claims_requiring_provenance" Aeson..= (claimsRequiringProvenance :: Int) ]
+  assert "public Notion count emits aggregate scope, rows, and unverified claim counts without any ledger"
+    (readinessCount wanted (current claimWithCopy) == Right (countRows 1 4 3))
+  assert "public Notion count confirms an empty inventory without claiming ownership or collision safety"
+    (readinessCount wanted (current []) == Right (countRows 1 0 0))
+  assert "public Notion count rejects the old scope and validates fresh source before live reading"
+    (isRejected (readinessCount previousHomepageScope (current []))
+      && isRejected (validatePublicInventorySource now pol catalogDigest
+        (toBytes (publicManifest (addUTCTime (-301) now) [desired]))))
+  assert "public Notion count rejects wrong target or incomplete inventory"
+    (all isRejected
+      [ readinessCount wanted (claimsOn wrongTargetId True now sourceClaims)
+      , readinessCount wanted (claimsOn targetId False now sourceClaims)
+      ])
+  assert "Notion public stale dry-run only flags rows paired to a matching target ownership ledger"
+    (report wanted (current claimWithCopy) (bindings ownedWithStale) == Right (staleResult 2 1 1 1 False))
+  assert "Notion public stale dry-run never adopts copied Source IDs or counts them as owned"
+    (report wanted (current claimsWithStale) (bindings matchedBindings) == Right (staleResult 1 0 1 1 False))
+  assert "Notion public stale dry-run leaves manual rows alone and identifies no outstanding managed claims"
+    (report wanted (current sourceClaims) (bindings matchedBindings) == Right (staleResult 1 0 0 1 True))
+  assert "Notion public stale dry-run rejects wrong or incomplete target, stale source, empty source, or uncertain identity"
+    (all isRejected
+      [ report wanted (claimsOn wrongTargetId True now sourceClaims) (bindings matchedBindings)
+      , report wanted (current sourceClaims) (ledgerOn wrongTargetId matchedBindings)
+      , report wanted (claimsOn targetId False now sourceClaims) (bindings matchedBindings)
+      , report wanted (claimsOn targetId True (addUTCTime (-1) now) sourceClaims) (bindings matchedBindings)
+      , report wanted (claimsOn targetId True (addUTCTime 1 now) sourceClaims) (bindings matchedBindings)
+      , report (publicManifest (addUTCTime (-301) now) [desired]) (current sourceClaims) (bindings matchedBindings)
+      , report (publicManifest now []) (current claimsWithStale) (bindings ownedWithStale)
+      , report wanted (current (claim activePage (Just stableId) : sourceClaims)) (bindings matchedBindings)
+      , report wanted (current sourceClaims) (bindings (matchedBindings <> [binding manualPage stableId]))
+      , report wanted (current sourceClaims) (bindings ownedWithStale)
+      , catalogStaleRowSummary now pol catalogDigest targetId (sha256Hex (toBytes (bindings [])))
+          (toBytes wanted) (toBytes (current sourceClaims)) (toBytes (bindings matchedBindings))
+      , report wanted (current [claim activePage (Just inactiveKey)]) (bindings matchedBindings)
+      , report (publicManifest now [desired, notionRow inactiveKey "renamed" (repoUrl "renamed") Nothing])
+          (current sourceClaims) (bindings matchedBindings)
+      ])
 
   let notionSource = "12345678-1234-1234-1234-123456789abc" :: T.Text
       otherSource = "12345678-1234-1234-1234-123456789abd" :: T.Text
@@ -1324,6 +1428,82 @@ main = do
       mockedNotion = notionApi (sourceMeta notionSource "url") frontNotion
         (apiPage False Nothing [notionPage notionSource "human-owned"])
       readMock t = readNotionSnapshot t notionSource "fixture-token"
+
+  scans <- newIORef (0 :: Int)
+  queryLog <- newIORef ([] :: [Value])
+  let claimsPage pid ident parentId = Aeson.object
+        [ "object" Aeson..= ("page" :: T.Text), "id" Aeson..= (pid :: T.Text), "in_trash" Aeson..= False
+        , "parent" Aeson..= Aeson.object [ "type" Aeson..= ("data_source_id" :: T.Text)
+          , "data_source_id" Aeson..= (parentId :: T.Text) ]
+        , "properties" Aeson..= Aeson.object ["Source ID" Aeson..= managedProp "src" "rich_text" "rich_text" (plain ident)]
+        ]
+      claimOne = claimsPage activePage stableId notionSource
+      claimTwo = claimsPage manualPage "synthetic private marker, do not emit" notionSource
+      queryA = Aeson.object ["page_size" Aeson..= (100 :: Int), "result_type" Aeson..= ("page" :: T.Text)]
+      queryB = Aeson.object ["page_size" Aeson..= (100 :: Int), "result_type" Aeson..= ("page" :: T.Text),
+        "start_cursor" Aeson..= ("cursor-1" :: T.Text)]
+      firstClaims = apiPage True (Just "cursor-1") [claimOne]
+      endClaims = apiPage False Nothing [claimTwo]
+      publicInventoryTransport batches = HttpTransport $ \req -> do
+        if notionSchemaRequest req then do
+          modifyIORef' scans (+1)
+          pure (notionReply (sourceMeta notionSource "url"))
+        else if hreqMethod req == "POST"
+          && hreqUrl req == "https://api.notion.com/v1/data_sources/" <> notionSource <> "/query?filter_properties=src"
+          && lookup "Notion-Version" (hreqHeaders req) == Just "2026-12-01"
+          && lookup "Authorization" (hreqHeaders req) == Just "Bearer fixture-token"
+          then case hreqBody req >>= either (const Nothing) Just . Aeson.eitherDecodeStrict' of
+            Just body | body == queryA || body == queryB -> do
+              modifyIORef' queryLog (<> [body])
+              n <- readIORef scans
+              pure (notionReply (batches n (body == queryB)))
+            _ -> unexpectedCatalogRequest "public claims request has a row filter or unexpected shape"
+          else unexpectedCatalogRequest "public claims attempted an unapproved URL/method"
+      replayClaims = publicInventoryTransport (\_ next -> if next then endClaims else firstClaims)
+      validPublicInventory = claimsOn notionSource True now
+        [ claim activePage (Just stableId), claim manualPage Nothing ]
+      runPublicInventory t = do
+        writeIORef scans 0
+        writeIORef queryLog []
+        readPublicClaimsInventory (pure now) t notionSource "fixture-token"
+      publicInventoryError label result = case result of
+        Left code -> notionReadCode code == label
+        Right _ -> False
+  assert "public Hub inventory scans twice with only projected Source ID; normalizes manual text away"
+    . (== Right validPublicInventory) =<< runPublicInventory replayClaims
+  assert "public Hub requests exact unfiltered pagination, no details or write routes"
+    . (== [queryA, queryB, queryA, queryB]) =<< readIORef queryLog
+  assert "stable live-read shape feeds the dry-run verifier without publishing identifiers"
+    (case catalogStaleRowSummary now pol catalogDigest notionSource (sha256Hex (toBytes (ledgerOn notionSource matchedBindings)))
+      (toBytes wanted) (toBytes validPublicInventory) (toBytes (ledgerOn notionSource matchedBindings)) of
+       Right (True, summary) -> summary == snd (staleResult 1 0 0 1 True)
+       _ -> False)
+  let drift = publicInventoryTransport (\n next -> case (n, next) of
+        (2, True) -> apiPage False Nothing [claimsPage manualPage inactiveKey notionSource]
+        (_, True) -> endClaims
+        _ -> firstClaims)
+      duplicatePage = publicInventoryTransport (\_ next -> if next then apiPage False Nothing [claimOne] else firstClaims)
+      cursorRepeat = publicInventoryTransport (\_ next -> if next then apiPage True (Just "cursor-1") [claimTwo] else firstClaims)
+      wrongParentClaims = publicInventoryTransport (\_ _ -> apiPage False Nothing [claimsPage activePage stableId otherSource])
+      badReserved = publicInventoryTransport (\_ _ -> apiPage False Nothing [claimsPage activePage " github-repository:0" notionSource])
+      claimOverProjection = case claimOne of
+        Object row | Just (Object props) <- KM.lookup "properties" row ->
+          Object (KM.insert "properties" (Object (KM.insert "Name" (String "must never be projected") props)) row)
+        row -> row
+      extraProperties = publicInventoryTransport (\_ _ -> apiPage False Nothing [claimOverProjection])
+      rateLimited = HttpTransport (\req ->
+        if notionSchemaRequest req then pure (notionReply (sourceMeta notionSource "url"))
+        else pure (Right (HttpResponse 429 [] "synthetic withheld response body")))
+  assert "public Hub inventory rejects observed drift between complete scans"
+    . publicInventoryError "notion_public_claims_not_stable" =<< runPublicInventory drift
+  assert "public Hub inventory rejects duplicate page, repeated cursor, wrong parent, or unexpected projection"
+    . all (publicInventoryError "notion_public_claims_invalid") =<< traverse runPublicInventory
+      [duplicatePage, cursorRepeat, wrongParentClaims, badReserved, extraProperties]
+  assert "public Hub inventory returns only coarse diagnostics for rate limits"
+    . publicInventoryError "notion_public_claims_query_rate_limited" =<< runPublicInventory rateLimited
+  assert "public Hub inventory rejects invalid source before requests"
+    . publicInventoryError "notion_public_claims_invalid"
+    =<< readPublicClaimsInventory (pure now) noNetwork "invalid-source" "fixture-token"
 
   calls <- newIORef ([] :: [T.Text])
   let firstManual = "12345678-1234-1234-1234-123456789aaa" :: T.Text

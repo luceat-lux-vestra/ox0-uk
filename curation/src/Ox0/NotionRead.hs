@@ -1,6 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Narrow, read-only adapter. POST is used only for Notion's query endpoint.
-module Ox0.NotionRead (NotionReadCode, notionReadCode, readNotionSnapshot, readCollisionInventory) where
+module Ox0.NotionRead
+  ( NotionReadCode, notionReadCode, readNotionSnapshot, readCollisionInventory, readPublicClaimsInventory
+  ) where
 
 import Control.Monad (unless, when)
 import Data.Aeson (Value, encode, object, withObject, (.:), (.=))
@@ -9,14 +11,17 @@ import Data.Aeson.Types (Parser, parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isControl, isHexDigit)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Time (UTCTime, diffUTCTime)
 import Ox0.Codec.StrictJson (checkClosedKeys, decodeStrictJson)
 import Ox0.Net.Http
 import Ox0.Net.Uri (urlEncodeSegment)
+import Ox0.NotionPlan (validSourceKey)
 
 managed :: [(Text, Text)]
 managed = [("Name", "title"), ("Repository", "url"), ("Source ID", "rich_text"), ("Language", "rich_text")]
@@ -249,3 +254,101 @@ collisionPage source fields = withObject "collision query list" $ \o -> do
           chunks <- o .: Key.fromText kind
           T.concat <$> traverse (withObject "Notion projected text" (.: "plain_text")) chunks >>= pure . Just) val
       pure (name, content)
+
+
+-- | Internal read adapter for the fixture-only public-Hub readiness contract.
+-- Both complete, unfiltered, minimally projected scans must agree. Notion
+-- pagination is not transactional; this detects observed drift or ambiguity,
+-- not a change that begins and ends invisibly between reads.
+-- Its caller must keep the inventory internal and expose aggregate counts only.
+readPublicClaimsInventory
+  :: IO UTCTime -> HttpTransport -> Text -> BS.ByteString -> IO (Either NotionReadCode Value)
+readPublicClaimsInventory clock transport source token
+  | not (validId source) || BS.null token || BS.length token > 512
+      || BS.any (\b -> b <= 32 || b >= 127) token = pure bad
+  | otherwise = do
+    started <- clock
+    first <- scan
+    case first of
+      Left err -> pure (Left err)
+      Right a -> do
+        second <- scan
+        finished <- clock
+        pure $ case second of
+          Left err -> Left err
+          Right b | a == b && finished >= started && diffUTCTime finished started <= 120 ->
+            Right (object
+              [ "schema" .= ("ox0-notion-public-claims-v1" :: Text), "target_id" .= T.toLower source
+              , "complete" .= True, "observed_at" .= finished
+              , "rows" .= map claim (Map.toAscList (snd b)) ])
+          _ -> Left (NotionReadCode "notion_public_claims_not_stable")
+  where
+    bad = Left (NotionReadCode "notion_public_claims_invalid")
+    uri = "https://api.notion.com/v1/data_sources/" <> source
+    headers = [("Authorization", "Bearer " <> token), ("Notion-Version", "2026-12-01")]
+    cap = 524288
+    timeout = 8000000
+    request phase req parser = do
+      reply <- runHttpRequest transport req
+      pure $ case reply of
+        Left _ -> Left (NotionReadCode ("notion_public_claims_" <> phase <> "_transport"))
+        Right res | hresStatus res == 200 ->
+          either (const bad) Right (decodeStrictJson cap (hresBody res) >>= parseEither parser)
+        Right res -> Left (NotionReadCode ("notion_public_claims_" <> phase <> "_" <> statusCode (hresStatus res)))
+    scan = do
+      meta <- request "schema" (mkGetRequest uri headers cap timeout) (parseSchema source)
+      case meta of
+        Left err -> pure (Left err)
+        Right fields -> case [pid | (name, typ, pid) <- fields, name == "Source ID", typ == "rich_text"] of
+          [pid] -> fmap (fmap (\rows -> (pid, rows))) (pages pid Nothing Set.empty Map.empty (5 :: Int))
+          _ -> pure bad
+    pages pid current cursors prior remaining = do
+      let target = uri <> "/query?filter_properties=" <> urlEncodeSegment pid
+          body = object (["page_size" .= (100 :: Int), "result_type" .= ("page" :: Text)]
+            <> ["start_cursor" .= cursor | Just cursor <- [current]])
+      result <- request "query" (mkPostJsonRequest target headers (BL.toStrict (encode body)) cap timeout)
+        (publicClaimsPage source pid)
+      case result of
+        Left err -> pure (Left err)
+        Right (rows, more, after) -> do
+          let currentPage = Map.fromList rows
+              allRows = Map.union prior currentPage
+          if Map.size currentPage /= length rows || not (Map.disjoint prior currentPage)
+            then pure bad
+            else case (more, after) of
+              (False, Nothing) -> pure (Right allRows)
+              (True, Just next)
+                | remaining > 1 && not (null rows) && sensible next && Set.notMember next cursors ->
+                    pages pid (Just next) (Set.insert next cursors) allRows (remaining - 1)
+              _ -> pure bad
+    claim (page, key) = object ["page_id" .= page, "claimed_source_id" .= key]
+
+publicClaimsPage :: Text -> Text -> Value -> Parser ([(Text, Maybe Text)], Bool, Maybe Text)
+publicClaimsPage source propertyId = withObject "public Hub claims page" $ \o -> do
+  kind <- o .: "object"
+  rows <- o .: "results"
+  unless (kind == ("list" :: Text) && length (rows :: [Value]) <= 100) $ fail "invalid claims page"
+  claims <- traverse (withObject "public Hub claim" $ \row -> do
+    page <- T.toLower <$> row .: "id"
+    parent <- row .: "parent"
+    parentType <- parent .: "type"
+    parentId <- parent .: "data_source_id"
+    pageType <- row .: "object"
+    trashed <- row .: "in_trash"
+    unless (validId page && pageType == ("page" :: Text) && not trashed
+      && parentType == ("data_source_id" :: Text) && sameId source parentId) $ fail "invalid claim parent"
+    props <- row .: "properties"
+    checkClosedKeys ["Source ID"] props
+    property <- props .: "Source ID"
+    key <- withObject "projected Source ID" (\p -> do
+      pid <- p .: "id"
+      typ <- p .: "type"
+      chunks <- p .: "rich_text"
+      unless (pid == propertyId && typ == ("rich_text" :: Text) && length (chunks :: [Value]) < 25) $
+        fail "bad Source ID property or possibly truncated text"
+      raw <- T.concat <$> traverse (withObject "Notion plain text" (.: "plain_text")) chunks
+      if "github-repository:" `T.isPrefixOf` T.strip raw
+        then if validSourceKey raw then pure (Just raw) else fail "malformed managed claim"
+        else pure Nothing) property
+    pure (page, key)) rows
+  (,,) claims <$> o .: "has_more" <*> o .: "next_cursor"

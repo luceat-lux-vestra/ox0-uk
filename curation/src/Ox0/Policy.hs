@@ -27,8 +27,9 @@ module Ox0.Policy
 
 import Control.Exception (IOException, try)
 import Control.Monad (unless, when)
-import Data.Aeson (FromJSON (..), withObject, (.:))
+import Data.Aeson (FromJSON (..), withObject, (.:), (.:?), (.!=))
 import qualified Data.ByteString as BS
+import Data.Char (isAlphaNum, isAscii)
 import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -83,6 +84,7 @@ data DiscoveryConfig = DiscoveryConfig
   , dcExcludeRepos           :: ![Text]
   , dcExcludeSuffixes        :: ![Text]
   , dcSupportRepoSuffix      :: !Text
+  , dcNotionManagedForks     :: ![Text]
   , dcCratesIo               :: !CratesConfig
   } deriving (Eq, Show)
 
@@ -93,6 +95,7 @@ instance FromJSON DiscoveryConfig where
       , "exclude_repos"
       , "exclude_suffixes"
       , "support_repo_suffix"
+      , "notion_managed_forks"
       , "crates_io"
       ]
       o
@@ -100,6 +103,12 @@ instance FromJSON DiscoveryConfig where
     exRep <- o .: "exclude_repos"            >>= mapM requireNonEmptyText
     exSuf <- o .: "exclude_suffixes"         >>= mapM requireNonEmptyText
     supSf <- o .: "support_repo_suffix"      >>= requireNonEmptyText
+    forks <- o .:? "notion_managed_forks" .!= []
+    let validFork n = n `notElem` ["", ".", ".."] && T.length n <= 100
+          && T.all (\c -> isAscii c && (isAlphaNum c || c `elem` ("._-" :: String))) n
+        normalizedForks = map T.toLower forks
+    unless (all validFork forks && nubOrd normalizedForks == normalizedForks) $
+      fail "notion_managed_forks must contain unique unqualified repository names"
     crCfg <- o .: "crates_io"
     pure
       (DiscoveryConfig
@@ -107,6 +116,7 @@ instance FromJSON DiscoveryConfig where
         (map T.toLower exRep)
         (map T.toLower exSuf)
         (T.toLower supSf)
+        normalizedForks
         crCfg)
 
 data FocusConfig = FocusConfig

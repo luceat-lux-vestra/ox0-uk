@@ -100,8 +100,8 @@ data GhRepo = GhRepo
   , ghrTopics      :: ![Text]
   , ghrStars       :: !Integer
   , ghrPushedAt    :: !(Maybe UTCTime)
-  , ghrArchived    :: !Bool
-  , ghrFork        :: !Bool
+  , ghrArchivedFlag :: !(Maybe Bool)
+  , ghrForkFlag     :: !(Maybe Bool)
   , ghrPrivate     :: !Bool
   } deriving (Eq, Show)
 
@@ -117,9 +117,14 @@ instance FromJSON GhRepo where
       <*> (fromMaybe [] <$> o .:? "topics")
       <*> (fromMaybe 0 <$> o .:? "stargazers_count")
       <*> o .:? "pushed_at"
-      <*> (fromMaybe False <$> o .:? "archived")
-      <*> (fromMaybe False <$> o .:? "fork")
+      <*> o .:? "archived"
+      <*> o .:? "fork"
       <*> o .: "private"
+
+-- Preserve historical homepage behavior for incomplete listing metadata.
+ghrArchived, ghrFork :: GhRepo -> Bool
+ghrArchived = fromMaybe False . ghrArchivedFlag
+ghrFork = fromMaybe False . ghrForkFlag
 
 data GhRelease = GhRelease
   { grlTagName     :: !Text
@@ -457,16 +462,16 @@ collectPublicCatalog pol policyDigest env mGhToken mEpToken@(Just token)
           (scope, enrollmentWarnings) <- fetchEpProjectMetadata pol ctx mEpToken
           remaining <- remainingMicros ctx
           case scope of
-            EpScoped _ | null enrollmentWarnings && remaining > 0 ->
+            EpScoped enrolled | null enrollmentWarnings && remaining > 0 ->
               pure $ do
-                let projects = sortBy (comparing dpId) (buildDiscoveredProjects pol repos scope)
+                let projects = notionCatalogRepos pol repos enrolled
                 if null projects
                   then Left "no eligible public enrolled catalog projects"
                   else do
-                    rows <- traverse (catalogRow pol . dpRepo) projects
+                    rows <- traverse (catalogRow pol) projects
                     Right (object
                       [ "schema" .= ("ox0-public-catalog-v1" :: Text)
-                      , "scope" .= ("ep-public-owned-v1" :: Text)
+                      , "scope" .= ("ep-public-hub-v1" :: Text)
                       , "policy_sha256" .= policyDigest
                       , "observed_at" .= observed
                       , "projects" .= rows
@@ -474,6 +479,24 @@ collectPublicCatalog pol policyDigest env mGhToken mEpToken@(Just token)
             _ -> pure (Left "Engineering Portfolio catalog discovery is incomplete")
   where
     owner = polOwner pol
+
+-- The public Hub is not the homepage: its scope is EP enrollment and
+-- verified public, non-archived owner repositories. Only explicitly managed
+-- forks join that set. Never publish a row with missing visibility metadata.
+notionCatalogRepos :: Policy -> Map.Map Text GhRepo -> Map.Map Text EpRepoMeta -> [GhRepo]
+notionCatalogRepos pol repos enrolled =
+  sortBy (comparing ghrId) . nubOrdOn ghrId . sortBy recency $
+    [ r
+    | (name, r) <- Map.toList repos
+    , ghrId r > 0
+    , not (ghrPrivate r)
+    , ghrArchivedFlag r == Just False
+    , ghrForkFlag r == Just False || (ghrForkFlag r == Just True && Set.member name managedForks)
+    , Map.member name enrolled
+    ]
+  where
+    managedForks = Set.fromList (dcNotionManagedForks (polDiscovery pol))
+    recency = comparing (Down . ghrPushedAt) <> comparing ghrId <> comparing ghrName
 
 catalogRow :: Policy -> GhRepo -> Either String Value
 catalogRow pol repo

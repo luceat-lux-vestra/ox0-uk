@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Pure planning only: no Notion transport, secrets, or destructive operations.
-module Ox0.NotionPlan (catalogPlan, catalogCollisionReadSummary) where
+module Ox0.NotionPlan (catalogPlan, catalogCollisionReadSummary, catalogStaleRowSummary, catalogPublicInventoryCount, validatePublicInventorySource, validSourceKey) where
 
 import Control.Monad (unless, when)
 import Data.Aeson (Value, object, withObject, (.:), (.=))
@@ -15,6 +15,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time (UTCTime, diffUTCTime)
 import Ox0.Codec.StrictJson (checkClosedKeys, decodeStrictJson)
+import Ox0.Crypto.Sha256 (sha256Hex)
 import Ox0.Policy (Policy, polOwner, polSite)
 import Ox0.Site.Contract (containsForbiddenHost)
 
@@ -29,11 +30,14 @@ rowParser :: Value -> Parser Row
 rowParser = withObject "managed project row" $ \o -> do
   checkClosedKeys ["source_id", "name", "repository", "language"] o
   key <- o .: "source_id"
-  case T.stripPrefix "github-repository:" key of
-    Just n | not (T.null n), not ("0" `T.isPrefixOf` n),
-             T.compareLength n 24 /= GT, T.all isDigit n -> pure ()
-    _ -> fail "invalid canonical repository source ID"
+  unless (validSourceKey key) $ fail "invalid canonical repository source ID"
   Row key <$> o .: "name" <*> o .: "repository" <*> o .: "language"
+
+validSourceKey :: Text -> Bool
+validSourceKey key = case T.stripPrefix "github-repository:" key of
+  Just n -> not (T.null n) && not ("0" `T.isPrefixOf` n)
+    && T.compareLength n 24 /= GT && T.all isDigit n
+  Nothing -> False
 
 uniqueRows :: [Value] -> Parser (Map Text Row)
 uniqueRows values = do
@@ -44,13 +48,16 @@ uniqueRows values = do
   pure byId
 
 publicRows :: UTCTime -> Policy -> Text -> Value -> Parser (Map Text Row)
-publicRows now pol policyDigest = withObject "public catalog" $ \o -> do
+publicRows now pol digest = fmap snd . publicRowsObserved now pol digest
+
+publicRowsObserved :: UTCTime -> Policy -> Text -> Value -> Parser (UTCTime, Map Text Row)
+publicRowsObserved now pol policyDigest = withObject "public catalog" $ \o -> do
   checkClosedKeys ["schema", "scope", "policy_sha256", "observed_at", "projects"] o
   schema <- o .: "schema"
   scope <- o .: "scope"
   digest <- o .: "policy_sha256"
   observed <- o .: "observed_at"
-  unless (schema == ("ox0-public-catalog-v1" :: Text) && scope == ("ep-public-owned-v1" :: Text)
+  unless (schema == ("ox0-public-catalog-v1" :: Text) && scope == ("ep-public-hub-v1" :: Text)
     && digest == policyDigest && T.compareLength digest 64 == EQ && T.all isHexDigit digest) $
       fail "unexpected catalog schema, scope, or policy"
   let age = diffUTCTime now observed
@@ -69,7 +76,7 @@ publicRows now pol policyDigest = withObject "public catalog" $ \o -> do
         && maybe True legalLanguage (rowLanguage r)
         && not (any (containsForbiddenHost (polSite pol)) ([rowName r, rowUrl r] <> maybeToList (rowLanguage r)))
   unless (validOwner && all valid rows) $ fail "catalog contains a noncanonical public repository projection"
-  pure rows
+  pure (observed, rows)
 
 sandboxRows :: Value -> Parser (Map Text Row)
 sandboxRows = withObject "normalized managed snapshot" $ \o -> do
@@ -123,6 +130,115 @@ catalogPlan now pol digest catalog snapshot = do
   pure (object ["schema" .= ("ox0-notion-dry-run-v1" :: Text),
                 "actions" .= map (planOne target) (Map.elems source)])
 
+-- | Fixture-only publication readiness check. Inputs must independently
+-- come from a complete source scan, a same-target unfiltered inventory, and
+-- a trusted ownership ledger; the CLI cannot attest their authenticity.
+-- A row's editable Source ID alone does not establish ownership.
+-- The summary deliberately has no page/repository identifiers or mutations.
+catalogStaleRowSummary
+  :: UTCTime -> Policy -> Text -> Text -> Text -> ByteString -> ByteString -> ByteString
+  -> Either String (Bool, Value)
+catalogStaleRowSummary now pol digest expectedTarget pinnedLedgerSha catalog inventory ledger = do
+  unless (validNotionId expectedTarget) $ Left "invalid expected target"
+  unless (pinnedLedgerSha == sha256Hex ledger) $ Left "ownership ledger does not match its approved digest"
+  (source, claims) <- publicInventoryInputs now pol digest expectedTarget catalog inventory
+  owned <- decodeStrictJson 524288 ledger >>= parseEither ledgerBindings
+  unless (all (\(page, key) -> Map.lookup page claims == Just (Just key)) (Map.toList owned)) $
+    Left "inventory does not confirm every ledger binding"
+  let unverified = Map.size (Map.filter (/= Nothing) (Map.difference claims owned))
+      manual = Map.size (Map.filter (== Nothing) claims)
+      stale = Map.size (Map.filter (`Map.notMember` source) owned)
+      clear = stale == 0 && unverified == 0
+  pure (clear, object
+    [ "schema" .= ("ox0-notion-stale-row-counts-v1" :: Text)
+    , "verified_managed" .= Map.size owned
+    , "stale_managed" .= stale
+    , "unverified_claims" .= unverified
+    , "manual_rows" .= manual
+    , "no_stale_or_unverified" .= clear
+    ])
+  where
+    ledgerBindings = withObject "trusted ownership bindings" $ \o -> do
+      checkClosedKeys ["schema", "target_id", "bindings"] o
+      schema <- o .: "schema"
+      target <- o .: "target_id"
+      unless (schema == ("ox0-notion-ownership-ledger-v1" :: Text) && sameNotionId expectedTarget target) $
+        fail "wrong ledger target or schema"
+      rows <- o .: "bindings"
+      bindings <- traverse (withObject "ownership binding" $ \row -> do
+        checkClosedKeys ["page_id", "source_id"] row
+        page <- T.toLower <$> row .: "page_id"
+        key <- row .: "source_id"
+        unless (validNotionId page && validSourceKey key) $ fail "invalid ownership binding"
+        pure (page, key)) rows
+      unless (Set.size (Set.fromList (map snd bindings)) == length bindings) $ fail "duplicate verified source ID"
+      boundedClaims bindings
+
+-- | First protected read: count the source and target without adopting
+-- claims, checking URL collisions, attesting ledger ownership or writing.
+catalogPublicInventoryCount
+  :: UTCTime -> Policy -> Text -> Text -> ByteString -> ByteString -> Either String Value
+catalogPublicInventoryCount now pol digest expectedTarget catalog inventory = do
+  (source, claims) <- publicInventoryInputs now pol digest expectedTarget catalog inventory
+  pure (object
+    [ "schema" .= ("ox0-notion-public-inventory-counts-v1" :: Text)
+    , "eligible" .= Map.size source
+    , "rows_scanned" .= Map.size claims
+    , "claims_requiring_provenance" .= Map.size (Map.filter (/= Nothing) claims)
+    ])
+
+validatePublicInventorySource :: UTCTime -> Policy -> Text -> ByteString -> Either String ()
+validatePublicInventorySource now pol digest = fmap (const ()) . publicInventorySource now pol digest
+
+publicInventorySource :: UTCTime -> Policy -> Text -> ByteString -> Either String (UTCTime, Map Text Row)
+publicInventorySource now pol digest catalog = do
+  (observed, source) <- decodeStrictJson 524288 catalog >>= parseEither (publicRowsObserved now pol digest)
+  unless (diffUTCTime now observed <= 300) $ Left "public catalog observation is stale"
+  unless (Set.size (Set.fromList (map (T.toLower . rowUrl) (Map.elems source))) == Map.size source) $
+    Left "duplicate eligible repository URL"
+  pure (observed, source)
+
+publicInventoryInputs
+  :: UTCTime -> Policy -> Text -> Text -> ByteString -> ByteString
+  -> Either String (Map Text Row, Map Text (Maybe Text))
+publicInventoryInputs now pol digest expectedTarget catalog inventory = do
+  unless (validNotionId expectedTarget) $ Left "invalid expected target"
+  (observed, source) <- publicInventorySource now pol digest catalog
+  claims <- decodeStrictJson 524288 inventory >>= parseEither (inventoryClaims observed)
+  pure (source, claims)
+  where
+    inventoryClaims observed = withObject "complete target claims" $ \o -> do
+      checkClosedKeys ["schema", "target_id", "complete", "observed_at", "rows"] o
+      schema <- o .: "schema"
+      target <- o .: "target_id"
+      complete <- o .: "complete"
+      scanned <- o .: "observed_at"
+      unless (schema == ("ox0-notion-public-claims-v1" :: Text) && sameNotionId expectedTarget target && complete
+        && scanned >= observed && scanned <= now && diffUTCTime now observed <= 300) $
+        fail "wrong target, stale, or incomplete claims"
+      rows <- o .: "rows"
+      claims <- traverse (withObject "target claim" $ \row -> do
+        checkClosedKeys ["page_id", "claimed_source_id"] row
+        page <- T.toLower <$> row .: "page_id"
+        key <- row .: "claimed_source_id"
+        unless (validNotionId page && maybe True validSourceKey key) $ fail "invalid target claim"
+        pure (page, key)) rows
+      boundedClaims claims
+
+boundedClaims :: [(Text, a)] -> Parser (Map Text a)
+boundedClaims rows = do
+  when (length rows > 500) $ fail "too many target claims"
+  let byPage = Map.fromList rows
+  unless (Map.size byPage == length rows) $ fail "duplicate target page"
+  pure byPage
+
+sameNotionId :: Text -> Text -> Bool
+sameNotionId expected observed = validNotionId observed && T.toLower observed == T.toLower expected
+
+validNotionId :: Text -> Bool
+validNotionId ident = map T.length (T.splitOn "-" ident) == [8,4,4,4,12]
+  && T.all (\c -> c == '-' || (isAscii c && isHexDigit c)) ident
+
 -- | Strict aggregate-only projection for the first independent collision read.
 -- No ownership ledger is supplied, so any managed row aborts upstream.
 catalogCollisionReadSummary
@@ -153,8 +269,7 @@ catalogCollisionReadSummary now pol digest catalog inventory = do
         ident <- T.toLower <$> claim .: "page_id"
         repo <- claim .: "repository"
         ownership <- claim .: "managed"
-        unless (map T.length (T.splitOn "-" ident) == [8,4,4,4,12]
-          && T.all (\c -> c == '-' || (isAscii c && isHexDigit c)) ident
+        unless (validNotionId ident
           && (ownership :: Maybe Value) == Nothing
           && maybe True ((<= 2048) . T.length) repo) $ fail "invalid manual URL claim"
         pure (ident, repo)) xs
