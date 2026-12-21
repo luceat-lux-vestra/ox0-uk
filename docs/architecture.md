@@ -42,8 +42,12 @@ resolved Stackage LTS toolchain. Depends strictly on `base` and `containers`:
 2. **`Ox0.Proof.Focus`**: Fixed-point aggregate Focus score cap, integer half-life
    decay, basis-point switch margin, and hysteresis challenge state machine
    where illegal challenge states are unrepresentable. The required policy setting
-   daily_cap_mp caps the aggregate project score for the lookback before one
-   decay based on last push age; it does not cap and decay each day independently.
+   daily_cap_mp caps the aggregate project score for the lookback after decay.
+   Decay follows the UTC day of each observed activity: the newest eligible
+   commit anchors the one completed-work base, active commit days each
+   contribute once, recent supporting activity contributes once, and a stable
+   release uses its publication day. The repository's latest push does not
+   refresh other evidence. The cap does not apply separately to each day.
 3. **`Ox0.Proof.Featured`**: Bounded adoption bands, minimum score threshold
    soundness, eligibility gating, slot bounds, and strict descending sort order.
 4. **`Ox0.Proof.Impact`**: Bounded outcomes and reports with proved repository

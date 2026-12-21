@@ -277,7 +277,7 @@ data PackageAdoption = PackageAdoption
 data ProjectEvidence = ProjectEvidence
   { peRecentCommits     :: !(Maybe Integer)
   , peRecentChange      :: !(Maybe (UTCTime, Text))
-  , peActiveDays        :: !Integer
+  , peCommitDays        :: !(Set.Set Day)
   , peCommitsLowerBound :: !Bool
   , peCommitPageCapped  :: !Bool
   , peHasReadme         :: !Bool
@@ -285,7 +285,7 @@ data ProjectEvidence = ProjectEvidence
   } deriving (Eq, Show)
 
 emptyEvidence :: ProjectEvidence
-emptyEvidence = ProjectEvidence Nothing Nothing 0 False False False Nothing
+emptyEvidence = ProjectEvidence Nothing Nothing Set.empty False False False Nothing
 
 data JetBrainsLocator
   = JbPluginId !Integer
@@ -512,6 +512,8 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
       proofWt  = Map.findWithDefault 2500 EventProof (fcWeightsMp fc)
       relWt    = Map.findWithDefault 3000 EventRelease (fcWeightsMp fc)
 
+      possibleCommitDays = focusWindowDays now fc
+
       capWarns =
         [ CollectionWarning (dpName p) "commit history reached 5-page cap before Focus score stabilized"
         | p <- projects
@@ -519,7 +521,7 @@ collectCuratedDataWithEnv pol env deadline mGhToken mEpToken mPrevState mLiveHtm
         , peCommitPageCapped ev
         , let score evidence = computeFocusScore now fc baseWt proofWt relWt p evidence repoMap
               upperEvidence = ev { peRecentCommits = Just (fcMinimumCompleted fc)
-                                 , peActiveDays = fcLookbackDays fc + 1 }
+                                 , peCommitDays = possibleCommitDays }
         , score ev /= score upperEvidence
         ]
 
@@ -830,6 +832,38 @@ extractLiveOwnerRepos owner rawHtml =
           extractHref _ = Nothing
       in nubOrd (mapMaybe extractHref (parseTags txt))
 
+focusLookbackStart :: UTCTime -> FocusConfig -> UTCTime
+focusLookbackStart now fc =
+  addUTCTime (negate (fromIntegral (fcLookbackDays fc) * 86400)) now
+
+-- Every UTC day on which a timestamp in the rolling window could fall.
+-- Used only as an optimistic upper bound when commit collection is capped.
+focusWindowDays :: UTCTime -> FocusConfig -> Set.Set Day
+focusWindowDays now fc =
+  Set.fromDistinctAscList [utctDay (focusLookbackStart now fc) .. utctDay now]
+
+focusEvidenceDay :: UTCTime -> FocusConfig -> UTCTime -> Maybe Day
+focusEvidenceDay now fc ts
+  | ts >= focusLookbackStart now fc && ts <= now = Just (utctDay ts)
+  | otherwise = Nothing
+
+decayFocusDay :: UTCTime -> FocusConfig -> Integer -> Day -> Integer
+decayFocusDay now fc points day =
+  decayMilliPoints (max 0 points) (max 0 (diffDays (utctDay now) day)) (max 1 (fcHalfLifeDays fc))
+
+-- One completed-work base for the lookback, plus one contribution per UTC
+-- commit day. Keep each integer decay independent: extra dated evidence can
+-- only increase the score, including when the newest day changes.
+focusCommitPoints :: UTCTime -> FocusConfig -> Integer -> Set.Set Day -> Integer
+focusCommitPoints now fc baseWt days =
+  maybe 0 (decayFocusDay now fc baseWt) (Set.lookupMax days)
+    + sum (map (decayFocusDay now fc (fcActiveDayWeightMp fc)) (Set.toList days))
+
+focusCommitSaturated :: UTCTime -> FocusConfig -> Integer -> Integer -> Set.Set Day -> Bool
+focusCommitSaturated now fc baseWt commitCount days =
+  commitCount >= fcMinimumCompleted fc
+    && focusCommitPoints now fc baseWt days >= fcDailyCapMp fc
+
 computeFocusScore
   :: UTCTime
   -> FocusConfig
@@ -841,35 +875,20 @@ computeFocusScore
   -> Map.Map Text GhRepo
   -> Integer
 computeFocusScore now fc baseWt proofWt relWt proj ev repoMap =
-  let repo = dpRepo proj
-      ageDays =
-        case ghrPushedAt repo of
-          Just ts | ts <= now -> floor (diffUTCTime now ts / 86400)
-          _                   -> fcLookbackDays fc + 1
-      hasCompletedWork = maybe False (>= fcMinimumCompleted fc) (peRecentCommits ev)
-      supportActive =
-        any
-          (\sr ->
-             case Map.lookup (T.toLower sr) repoMap >>= ghrPushedAt of
-               Just ts -> ts <= now && diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
-               Nothing -> False)
-          (dpSupportRepos proj)
-      recentRelease =
-        case peStableRelease ev >>= grlPublishedAt of
-          Just ts -> ts <= now && diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
-          Nothing -> False
-      activeDayPts = max 0 (peActiveDays ev) * fcActiveDayWeightMp fc
-      rawPts =
-        if not hasCompletedWork && not recentRelease
-          then 0
-          else
-            (if hasCompletedWork then baseWt + activeDayPts else 0)
-              + (if supportActive then proofWt else 0)
-              + (if recentRelease then relWt else 0)
-      capped = applyDailyCap (fcDailyCapMp fc) (max 0 rawPts)
-  in if ageDays > fcLookbackDays fc || capped == 0
+  let completed = maybe False (>= fcMinimumCompleted fc) (peRecentCommits ev)
+      releaseDay = peStableRelease ev >>= grlPublishedAt >>= focusEvidenceDay now fc
+      supportDay = Set.lookupMax (Set.fromList
+        [ day
+        | sr <- dpSupportRepos proj
+        , Just ts <- [Map.lookup (T.toLower sr) repoMap >>= ghrPushedAt]
+        , Just day <- [focusEvidenceDay now fc ts]
+        ])
+      onDay points = maybe 0 (decayFocusDay now fc points)
+      commitPoints = if completed then focusCommitPoints now fc baseWt (peCommitDays ev) else 0
+  in if not completed && not (isJust releaseDay)
        then 0
-       else decayMilliPoints capped ageDays (max 1 (fcHalfLifeDays fc))
+       else applyDailyCap (fcDailyCapMp fc)
+              (commitPoints + onDay proofWt supportDay + onDay relWt releaseDay)
 
 describeFocusEvidence
   :: FocusConfig
@@ -890,16 +909,14 @@ describeFocusEvidence fc proj ev repoMap now =
             in countTxt <> " commits in the last " <> T.pack (show (fcLookbackDays fc)) <> " days"
       relPart = case peStableRelease ev >>= grlPublishedAt of
         Just ts
-          | ts <= now
-          , diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400 ->
+          | isJust (focusEvidenceDay now fc ts) ->
               "; stable release published " <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d" ts)
         _ -> ""
       activeSupports =
         [ sr
         | sr <- dpSupportRepos proj
         , Just ts <- [Map.lookup (T.toLower sr) repoMap >>= ghrPushedAt]
-        , ts <= now
-        , diffUTCTime now ts <= fromIntegral (fcLookbackDays fc) * 86400
+        , isJust (focusEvidenceDay now fc ts)
         ]
       proofPart =
         if null activeSupports
@@ -1192,7 +1209,7 @@ data CommitPageOutcome = CommitPageCapReached | CommitPageCapNotReached
   deriving (Eq)
 
 data CommitActivityResult = CommitActivityResult
-  !(Maybe Integer, Integer, CommitCountConfidence)
+  !(Maybe Integer, Set.Set Day, CommitCountConfidence)
   !(Maybe (UTCTime, Text))
   ![CollectionWarning]
   !CommitPageOutcome
@@ -1213,7 +1230,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
       notices = concat [ns | RepoEvResult _ _ _ ns <- results]
   pure (evMap, warns, notices)
   where
-    lookbackStart = addUTCTime (negate (fromIntegral (fcLookbackDays (polFocus pol)) * 86400)) now
+    lookbackStart = focusLookbackStart now (polFocus pol)
     sinceIso = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" lookbackStart)
     hdrs = ghHeaders mToken
 
@@ -1225,10 +1242,10 @@ fetchProjectEvidence pol now ctx mToken projects = do
           pure (RepoEvResult (dpId p) emptyEvidence [CollectionWarning (dpName p) "collection time budget exhausted before project evidence"] [])
         else do
           let baseRepoUrl = httpsScheme <> "api.github.com/repos/" <> polOwner pol <> "/" <> dpName p
-          CommitActivityResult (mCommitsN, activeDaysN, confidence) mChange w1 pageOutcome <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
+          CommitActivityResult (mCommitsN, commitDays, confidence) mChange w1 pageOutcome <- fetchCommitActivity (baseRepoUrl <> "/commits?since=" <> sinceIso <> "&per_page=100")
           (hasDoc,   w2) <- fetchHasReadme (baseRepoUrl <> "/readme")
           (mRel,     w3) <- fetchStableRelease (baseRepoUrl <> "/releases/latest")
-          let ev = ProjectEvidence mCommitsN mChange activeDaysN (confidence == CommitCountLowerBound)
+          let ev = ProjectEvidence mCommitsN mChange commitDays (confidence == CommitCountLowerBound)
                 (pageOutcome == CommitPageCapReached) hasDoc mRel
           pure (RepoEvResult (dpId p) ev (w1 <> w2 <> w3) [])
 
@@ -1242,26 +1259,18 @@ fetchProjectEvidence pol now ctx mToken projects = do
     validCommitTime _ = Nothing
 
     fcCfg = polFocus pol
-    minCompleted = fcMinimumCompleted fcCfg
     baseWorkPoints = Map.findWithDefault 2000 EventMerged (fcWeightsMp fcCfg)
-    maxUsefulDays =
-      let w = fcActiveDayWeightMp fcCfg
-          unfilled = max 0 (fcDailyCapMp fcCfg - baseWorkPoints)
-      in if w <= 0
-           then 0
-           else (unfilled + w - 1) `div` w
-
     fetchCommitActivity baseUrl = goPage (1 :: Int) False 0 Set.empty Set.empty Nothing []
       where
         maxCommitPages = 5
         partialResult hasAny countAcc daysAcc =
           if hasAny
-            then (Just countAcc, toInteger (Set.size daysAcc), CommitCountLowerBound)
-            else (Nothing, 0, ExactCommitCount)
+            then (Just countAcc, daysAcc, CommitCountLowerBound)
+            else (Nothing, Set.empty, ExactCommitCount)
 
         goPage page hasAny countAcc daysAcc seenAcc changeAcc warnsAcc
           | page > maxCommitPages =
-              pure (CommitActivityResult (Just countAcc, toInteger (Set.size daysAcc), CommitCountLowerBound) changeAcc (reverse warnsAcc) CommitPageCapReached)
+              pure (CommitActivityResult (Just countAcc, daysAcc, CommitCountLowerBound) changeAcc (reverse warnsAcc) CommitPageCapReached)
           | otherwise = do
               let url = baseUrl <> "&page=" <> T.pack (show page)
               res <- budgetedRequest ctx (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
@@ -1282,14 +1291,16 @@ fetchProjectEvidence pol now ctx mToken projects = do
                               then CollectionWarning url "malformed commit record(s) missing valid commit date" : warnsAcc
                               else warnsAcc
                           exhausted    = length arr < 100
-                          saturated    = nextCount >= minCompleted && toInteger (Set.size nextDays) >= maxUsefulDays
+                          -- Without reaching the post-decay cap, an unseen
+                          -- eligible day may still change the score.
+                          saturated    = focusCommitSaturated now fcCfg baseWorkPoints nextCount nextDays
                       in if exhausted
-                           then pure (CommitActivityResult (Just nextCount, toInteger (Set.size nextDays), if null nextWarns then ExactCommitCount else CommitCountLowerBound) nextChange (reverse nextWarns) CommitPageCapNotReached)
+                           then pure (CommitActivityResult (Just nextCount, nextDays, if null nextWarns then ExactCommitCount else CommitCountLowerBound) nextChange (reverse nextWarns) CommitPageCapNotReached)
                            else if saturated
-                             then pure (CommitActivityResult (Just nextCount, toInteger (Set.size nextDays), CommitCountLowerBound) nextChange (reverse nextWarns) CommitPageCapNotReached)
+                             then pure (CommitActivityResult (Just nextCount, nextDays, CommitCountLowerBound) nextChange (reverse nextWarns) CommitPageCapNotReached)
                              else goPage (page + 1) nextHasAny nextCount nextDays nextSeen nextChange nextWarns
                     Left err -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) CommitPageCapNotReached)
-                Right resp | hresStatus resp == 409 && page == 1 -> pure (CommitActivityResult (Just 0, 0, ExactCommitCount) changeAcc (reverse warnsAcc) CommitPageCapNotReached)
+                Right resp | hresStatus resp == 409 && page == 1 -> pure (CommitActivityResult (Just 0, Set.empty, ExactCommitCount) changeAcc (reverse warnsAcc) CommitPageCapNotReached)
                 Right resp -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc)) CommitPageCapNotReached)
                 Left err   -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) CommitPageCapNotReached)
 

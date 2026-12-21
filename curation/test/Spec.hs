@@ -1489,9 +1489,44 @@ main = do
     (all ((== "Verify dashboard recovery <report>") . fcardRecentChange) (csdFocus (ebSiteData mixedCommits)))
   assert "Focus does not publish cumulative downloads"
     (not (any (T.isInfixOf "downloads") (focusEvidence mixedCommits)))
-  let saturatedTimes = concatMap (\day -> replicate 10 (addUTCTime (negate (fromIntegral day) * 86400) now)) [0 .. 9 :: Int]
+  let collectDatedFocus times pushTime releaseTime =
+        let iso ts = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" ts)
+            datedRepos = TE.encodeUtf8 (T.replace nowIso (iso pushTime) (TE.decodeUtf8 reposJson))
+            releaseBody :: UTCTime -> BS.ByteString
+            releaseBody ts = BL.toStrict (Aeson.encode (Aeson.object
+              [ "tag_name" Aeson..= ("v1.0.0" :: T.Text)
+              , "draft" Aeson..= False
+              , "prerelease" Aeson..= False
+              , "published_at" Aeson..= ts
+              ]))
+            transport = HttpTransport $ \req -> case hreqUrl req of
+              u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] datedRepos))
+              u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] (commitPayload times)))
+              u | "/releases/latest" `T.isInfixOf` u ->
+                pure (Right (maybe (HttpResponse 404 [] "") (HttpResponse 200 [] . releaseBody) releaseTime))
+              _ -> runHttpRequest mockCollectorTransport req
+            env = RuntimeEnv transport (pure now) (const (pure ()))
+        in collectCuratedDataWithEnv pol env (addUTCTime 60 now) Nothing Nothing Nothing Nothing
+      allFocusScores score bundle =
+        let cards = csdFocus (ebSiteData bundle)
+        in not (null cards) && all ((== score) . fcardScoreMp) cards
+      oldRelease = addUTCTime (negate (42 * 86400)) now
+      stalePush = addUTCTime (negate (91 * 86400)) now
+  (sameDayFocus, _) <- collectDatedFocus [now, now] now Nothing
+  (twoDayFocus, _) <- collectDatedFocus [now, addUTCTime (-86400) now] now Nothing
+  assert "Focus rewards and decays independent observed commit days"
+    (allFocusScores 2400 sameDayFocus && allFocusScores 2791 twoDayFocus)
+  (oldReleaseWithFreshPush, _) <- collectDatedFocus [] now (Just oldRelease)
+  (oldReleaseWithStalePush, _) <- collectDatedFocus [] stalePush (Just oldRelease)
+  (freshReleaseWithStalePush, _) <- collectDatedFocus [] stalePush (Just now)
+  assert "unrelated repository pushes cannot refresh or suppress stable release evidence"
+    (allFocusScores 750 oldReleaseWithFreshPush
+      && allFocusScores 750 oldReleaseWithStalePush
+      && allFocusScores 3000 freshReleaseWithStalePush)
+
+  let saturatedTimes = concatMap (\day -> replicate 5 (addUTCTime (negate (fromIntegral day) * 86400) now)) [0 .. 19 :: Int]
   (saturatedCommits, _) <- collectSynthetic saturatedTimes
-  assert "completed-work base plus ten active days saturates Focus while count stays a lower bound"
+  assert "post-decay commit activity saturates Focus while count stays a lower bound"
     (not (null (focusEvidence saturatedCommits))
       && all (T.isInfixOf "100+ commits in the last") (focusEvidence saturatedCommits)
       && not (any (T.isInfixOf "unexpected further page" . cwReason) (ebWarnings saturatedCommits)))
