@@ -12,8 +12,8 @@ import qualified Data.Text.Encoding as TE
 import Ox0.Evidence.Collectors (collectPublicCatalog)
 import Ox0.Evidence.Types (defaultRuntimeEnv)
 import Ox0.Net.Http (liveHttpsTransport)
-import Ox0.NotionPlan (catalogPlan)
-import Ox0.NotionRead (notionReadCode, readNotionSnapshot)
+import Ox0.NotionPlan (catalogCollisionReadSummary, catalogPlan)
+import Ox0.NotionRead (notionReadCode, readCollisionInventory, readNotionSnapshot)
 import Ox0.Pipeline
   ( runCheckPolicy
   , runCurateAndStageWithState
@@ -34,6 +34,7 @@ usage = unlines
   , "  catalog-manifest <policy.json>"
   , "  catalog-plan <policy.json> <catalog.json> <managed-fixture.json>"
   , "  catalog-plan-notion <policy.json> <catalog.json>"
+  , "  catalog-collision-notion <policy.json> <catalog.json>"
   , "  validate-site <policy.json> <site-dir>"
   , "  validate-proposed-state <policy.json> <staged-dir> <proposed.json>"
   , "  curate <policy.json> <template.html> <styles.css> <stage-dir> [--state <committed.json>] [--proposed-state <proposed.json>]"
@@ -155,6 +156,30 @@ main = do
                     Left code -> failWith (notionReadCode code)
                     Right snapshot -> either (const (failWith "notion_plan_contract_invalid"))
                       (BLC.putStrLn . encode) (catalogPlan now pol digest catalog (BLC.toStrict (encode snapshot)))
+            _ -> failWith "notion_config_missing"
+
+    ["catalog-collision-notion", policyPath, manifestPath] -> do
+      trusted <- lookupEnv "GITHUB_REPOSITORY"
+      allowed <- lookupEnv "OX0_PRIVATE_HUB_READ_ON"
+      if trusted /= Just "luceat-lux-vestra/ox0-uk" || allowed /= Just "true"
+        then failWith "notion_config_disabled"
+        else do
+          source <- lookupEnv "NOTION_HUB_SOURCE_ID"
+          credential <- lookupEnv "NOTION_HUB_READ_TOKEN"
+          case (source, credential) of
+            (Just sourceId, Just token) -> do
+              policy <- loadPolicy policyPath
+              case policy of
+                Left _ -> failWith "notion_config_policy_unavailable"
+                Right (digest, pol) -> do
+                  now <- getCurrentTime
+                  catalog <- readPlanInput manifestPath
+                  transport <- liveHttpsTransport
+                  result <- readCollisionInventory transport (T.pack sourceId) (TE.encodeUtf8 (T.pack token))
+                  case result of
+                    Left code -> failWith (notionReadCode code)
+                    Right snapshot -> either (const (failWith "notion_collision_contract_invalid"))
+                      (BLC.putStrLn . encode) (catalogCollisionReadSummary now pol digest catalog (BLC.toStrict (encode snapshot)))
             _ -> failWith "notion_config_missing"
 
     ["validate-site", policyPath, siteDir] -> do

@@ -1,4 +1,4 @@
-name: Ox0 private Hub catalog dry-run
+name: Ox0 private Hub read-only collision scan
 
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
       github.event_name == 'push' &&
       github.ref == 'refs/heads/experiment/ox0-notion-read' &&
       github.event.created == false &&
-      github.event.before == 'b034b378a096e22f34748a1a565a6a772c65f2d2' &&
+      github.event.before == '4215933afe0ba8fd90b5735ea12870ac1fb33b50' &&
       github.event.deleted == false &&
       github.event.forced == false &&
       github.run_attempt == '1'
@@ -72,44 +72,12 @@ jobs:
           set -euo pipefail
           umask 077
           "$(cat "$RUNNER_TEMP/ox0-notion-executable")" catalog-manifest ../config/curation.json > "$RUNNER_TEMP/ox0-catalog.json"
-      - name: Read private Hub and emit counts only
+      - name: Verify aggregate-only wrapper using mock executable
+        run: bash .github/scripts/test-notion-collision-read.sh
+      - name: Read private Hub collision candidates and emit counts only
         working-directory: curation
         env:
           OX0_PRIVATE_HUB_READ_ON: ${{ vars.OX0_PRIVATE_HUB_READ_ON }}
           NOTION_HUB_SOURCE_ID: ${{ secrets.NOTION_HUB_SOURCE_ID }}
           NOTION_HUB_READ_TOKEN: ${{ secrets.NOTION_HUB_READ_TOKEN }}
-        run: |
-          set -euo pipefail
-          umask 077
-          scratch="$(mktemp -d)"
-          trap 'rm -rf -- "$scratch"; rm -f -- "$RUNNER_TEMP/ox0-catalog.json"' EXIT
-          plan="$scratch/plan"
-          errors="$scratch/stderr"
-          if ! "$(cat "$RUNNER_TEMP/ox0-notion-executable")" catalog-plan-notion ../config/curation.json "$RUNNER_TEMP/ox0-catalog.json" > "$plan" 2> "$errors"; then
-            code="$(sed -n '1s/^FAIL: //p' "$errors")"
-            statuses='transport|bad_request|unauthorized|forbidden|not_found|conflict|rate_limited|server_error|unexpected_status|invalid_json'
-            if [[ "$code" =~ ^(notion_config_(disabled|missing|invalid_source|invalid_credential|policy_unavailable)|notion_plan_contract_invalid|notion_schema_mismatch|notion_query_(invalid_response|pagination)|notion_(schema|query)_($statuses))$ ]] &&
-               cmp -s "$errors" <(printf 'FAIL: %s\n' "$code"); then
-              printf 'FAIL: %s\n' "$code" >&2
-            else
-              printf 'FAIL: notion_unexpected_process_error\n' >&2
-            fi
-            exit 1
-          fi
-          if [[ -s "$errors" ]]; then
-            printf 'FAIL: notion_unexpected_process_error\n' >&2
-            exit 1
-          fi
-          if ! jq -er '
-            if .schema == "ox0-notion-dry-run-v1" and (.actions | type == "array" and length > 0)
-              and all(.actions[]; .action == "create" or .action == "update" or .action == "noop")
-            then .actions | group_by(.action)[] | "- \(.[0].action): \(length)"
-            else error("invalid dry-run plan") end
-          ' "$plan" > "$scratch/counts" 2>/dev/null; then
-            printf 'FAIL: notion_unexpected_process_error\n' >&2
-            exit 1
-          fi
-          {
-            echo '### Private Hub dry-run (no writes)'
-            cat "$scratch/counts"
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: bash ../.github/scripts/notion-collision-read.sh

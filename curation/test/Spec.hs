@@ -60,8 +60,8 @@ import Ox0.Evidence.Types
 import Ox0.Net.Http (HttpRequest (..), HttpResponse (..), HttpTransport (..), mergeHeaders)
 import Ox0.Pipeline (Receipt (..), runCurateAndStage, runCurateAndStageWithState, runValidateProposedState, runVerifyLiveAndCommit)
 import Ox0.Net.Uri (validateCanonicalUrl, validateHostOnly)
-import Ox0.NotionPlan (catalogPlan)
-import Ox0.NotionRead (notionReadCode, readNotionSnapshot)
+import Ox0.NotionPlan (catalogCollisionReadSummary, catalogPlan)
+import Ox0.NotionRead (notionReadCode, readCollisionInventory, readNotionSnapshot)
 import Ox0.Policy
   ( ImpactConfig (impMinScore)
   , Policy (..)
@@ -1324,6 +1324,53 @@ main = do
       mockedNotion = notionApi (sourceMeta notionSource "url") frontNotion
         (apiPage False Nothing [notionPage notionSource "human-owned"])
       readMock t = readNotionSnapshot t notionSource "fixture-token"
+
+  calls <- newIORef ([] :: [T.Text])
+  let firstManual = "12345678-1234-1234-1234-123456789aaa" :: T.Text
+      laterManual = "12345678-1234-1234-1234-123456789aab" :: T.Text
+      projectedManual pid repo ident = Aeson.object
+        [ "object" Aeson..= ("page" :: T.Text), "id" Aeson..= (pid :: T.Text)
+        , "in_trash" Aeson..= False
+        , "parent" Aeson..= Aeson.object ["type" Aeson..= ("data_source_id" :: T.Text),
+          "data_source_id" Aeson..= notionSource]
+        , "properties" Aeson..= Aeson.object
+          [ "Repository" Aeson..= managedProp "rep" "url" "url" (Aeson.toJSON (repo :: T.Text))
+          , "Source ID" Aeson..= managedProp "src" "rich_text" "rich_text" (plain ident) ]]
+      primary = projectedManual firstManual "https://example.invalid/" "fixture-private-manual"
+      secondary = projectedManual laterManual (T.toUpper (repoUrl "renamed") <> "/") "human-owned"
+      exactSchema = "https://api.notion.com/v1/data_sources/" <> notionSource
+      projectedQuery = exactSchema <> "/query?filter_properties=rep&filter_properties=src"
+      inventoryTransport second = HttpTransport $ \req ->
+        let acceptedHeaders = lookup "Authorization" (hreqHeaders req) == Just "Bearer fixture-token"
+              && lookup "Notion-Version" (hreqHeaders req) == Just "2026-12-01"
+            reply label value = modifyIORef' calls (<> [label]) >> pure (notionReply value)
+        in if not acceptedHeaders then unexpectedCatalogRequest "wrong inventory fixture headers"
+        else case (hreqMethod req, hreqUrl req, hreqBody req) of
+          ("GET", url, Nothing) | url == exactSchema ->
+            reply "schema" (sourceMeta notionSource "url")
+          ("POST", url, Just body) | url == projectedQuery && not ("\"filter\"" `BS.isInfixOf` body) ->
+            if "\"start_cursor\":\"next\"" `BS.isInfixOf` body then reply "second-query" second
+            else reply "first-query" (apiPage True (Just "next") [primary])
+          _ -> unexpectedCatalogRequest "inventory fixture read unexpected fields, endpoint or method"
+      inventoryRun second = readCollisionInventory (inventoryTransport second) notionSource "fixture-token"
+      failedInventory = either ((== "notion_inventory_invalid") . notionReadCode) (const False)
+  currentInventory <- inventoryRun (apiPage False Nothing [secondary])
+  assert "empty-ledger transport counts collisions but exposes no manual identifier or URL"
+    (case currentInventory of
+       Right snapshot ->
+         catalogCollisionReadSummary now pol catalogDigest (toBytes wanted) (toBytes snapshot)
+           == Right (Aeson.object [ "schema" Aeson..= ("ox0-notion-collision-counts-v1" :: T.Text),
+             "eligible" Aeson..= (1 :: Int), "rows_scanned" Aeson..= (2 :: Int), "conflicts" Aeson..= (1 :: Int) ])
+          && not ("fixture-private-manual" `BS.isInfixOf` toBytes snapshot)
+       _ -> False)
+  assert "schema then narrow queries only, never page detail or mutation"
+    . (== ["schema", "first-query", "second-query"]) =<< readIORef calls
+  cycleResult <- inventoryRun (apiPage True (Just "next") [secondary])
+  unexpectedOwnership <- inventoryRun (apiPage False Nothing
+    [projectedManual laterManual (repoUrl "renamed") stableId])
+  assert "collision run fails closed for cyclic cursor or unowned reserved identity"
+    (all failedInventory [cycleResult, unexpectedOwnership])
+
   assert "read-only Notion normalization pins property IDs and pagination and ignores private manual fields"
     . (== Right (sandbox [desired])) =<< readMock mockedNotion
   invalidSources <- traverse readMock

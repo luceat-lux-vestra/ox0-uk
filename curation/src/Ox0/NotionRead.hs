@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Narrow, read-only adapter. POST is used only for Notion's query endpoint.
-module Ox0.NotionRead (NotionReadCode, notionReadCode, readNotionSnapshot) where
+module Ox0.NotionRead (NotionReadCode, notionReadCode, readNotionSnapshot, readCollisionInventory) where
 
 import Control.Monad (unless, when)
 import Data.Aeson (Value, encode, object, withObject, (.:), (.=))
@@ -14,7 +14,7 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
-import Ox0.Codec.StrictJson (decodeStrictJson)
+import Ox0.Codec.StrictJson (checkClosedKeys, decodeStrictJson)
 import Ox0.Net.Http
 import Ox0.Net.Uri (urlEncodeSegment)
 
@@ -167,3 +167,85 @@ readNotionSnapshot transport source token
             | n < 5 && sensible next && Set.notMember next seen ->
                 pages fields (n+1) (Set.insert next seen) (Just next) (old <> catMaybes rows)
           _ -> pure (Left (phaseCode Query "pagination"))
+
+-- | Read-only initial collision scan: never adopts existing managed claims
+-- and has no read-detail or mutation endpoint. The only POST is Notion query.
+readCollisionInventory :: HttpTransport -> Text -> BS.ByteString -> IO (Either NotionReadCode Value)
+readCollisionInventory transport source token
+  | not (validId source) || BS.null token || BS.length token > 512
+      || BS.any (\b -> b <= 32 || b >= 127) token = pure bad
+  | otherwise = do
+    response <- request "schema" (mkGetRequest uri headers cap timeout)
+    case response >>= result (parseSchema source) of
+      Left err -> pure (Left err)
+      Right fields -> pages fields Nothing Set.empty Set.empty [] (5 :: Int)
+  where
+    bad = Left (NotionReadCode "notion_inventory_invalid")
+    uri = "https://api.notion.com/v1/data_sources/" <> source
+    headers = [("Authorization", "Bearer " <> token), ("Notion-Version", "2026-12-01")]
+    cap = 524288
+    timeout = 8000000
+    result parser body = either (const bad) Right (decodeStrictJson cap body >>= parseEither parser)
+    request phase req = do
+      r <- runHttpRequest transport req
+      pure $ case r of
+        Left _ -> Left (NotionReadCode ("notion_inventory_" <> phase <> "_transport"))
+        Right res | hresStatus res == 200 -> Right (hresBody res)
+                  | otherwise -> Left (NotionReadCode ("notion_inventory_" <> phase <> "_" <> statusCode (hresStatus res)))
+    pages fields cur cursors seen prior remaining = do
+      let projected = [(n, ty, p) | (n, ty, p) <- fields, n == "Repository" || n == "Source ID"]
+          target = uri <> "/query?" <> T.intercalate "&"
+            ["filter_properties=" <> urlEncodeSegment p | (_, _, p) <- projected]
+          query = object (["page_size" .= (100 :: Int), "result_type" .= ("page" :: Text)] <>
+                    ["start_cursor" .= x | Just x <- [cur]])
+      reply <- request "query" (mkPostJsonRequest target headers (BL.toStrict (encode query)) cap timeout)
+      case reply >>= result (collisionPage source projected) of
+        Left err -> pure (Left err)
+        Right (current, more, after) -> do
+          let ids = Set.fromList (map fst current)
+              accumulated = prior <> map snd current
+          if Set.size ids /= length current || not (Set.disjoint seen ids)
+            then pure bad
+            else case (more, after) of
+              (False, Nothing) -> pure (Right (object
+                ["schema" .= ("ox0-notion-write-inventory-v1" :: Text), "complete" .= True,
+                  "properties" .= object [Key.fromText n .= ty | (n, ty, _) <- fields],
+                  "claims" .= accumulated]))
+              (True, Just next) | remaining > 1 && sensible next && Set.notMember next cursors ->
+                pages fields (Just next) (Set.insert next cursors) (Set.union seen ids) accumulated (remaining - 1)
+              _ -> pure bad
+
+collisionPage
+  :: Text -> [(Text, Text, Text)] -> Value -> Parser ([(Text, Value)], Bool, Maybe Text)
+collisionPage source fields = withObject "collision query list" $ \o -> do
+  kind <- o .: "object"
+  rows <- o .: "results"
+  unless (kind == ("list" :: Text) && length (rows :: [Value]) <= 100) $ fail "invalid collision page"
+  claims <- traverse (withObject "collision row" $ \row -> do
+    page <- T.toLower <$> row .: "id"
+    parent <- row .: "parent"
+    parentType <- parent .: "type"
+    parentId <- parent .: "data_source_id"
+    pageType <- row .: "object"
+    trashed <- row .: "in_trash"
+    unless (validId page && pageType == ("page" :: Text) && not trashed
+      && parentType == ("data_source_id" :: Text) && sameId source parentId) $ fail "invalid collision row parent"
+    props <- row .: "properties"
+    checkClosedKeys ["Repository", "Source ID"] props
+    pairs <- traverse (readProperty props) fields
+    when (maybe False ("github-repository:" `T.isPrefixOf`) (lookup "Source ID" pairs >>= id)) $
+      fail "reserved repository identity without provenance"
+    pure (page, object ["page_id" .= page, "repository" .= (lookup "Repository" pairs >>= id),
+      "managed" .= (Nothing :: Maybe Value)])) rows
+  (,,) claims <$> o .: "has_more" <*> o .: "next_cursor"
+  where
+    readProperty props (name, kind, ident) = do
+      val <- props .: Key.fromText name
+      content <- withObject "projected collision property" (\o -> do
+        ty <- o .: "type"
+        pid <- o .: "id"
+        unless (ty == kind && pid == ident) $ fail "wrong projected property"
+        if kind == "url" then o .: "url" else do
+          chunks <- o .: Key.fromText kind
+          T.concat <$> traverse (withObject "Notion projected text" (.: "plain_text")) chunks >>= pure . Just) val
+      pure (name, content)

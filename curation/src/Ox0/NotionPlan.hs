@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Pure planning only: no Notion transport, secrets, or destructive operations.
-module Ox0.NotionPlan (catalogPlan) where
+module Ox0.NotionPlan (catalogPlan, catalogCollisionReadSummary) where
 
 import Control.Monad (unless, when)
 import Data.Aeson (Value, object, withObject, (.:), (.=))
@@ -9,7 +9,8 @@ import Data.ByteString (ByteString)
 import Data.Char (isAlphaNum, isAscii, isDigit, isHexDigit)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (maybeToList)
+import Data.Maybe (catMaybes, maybeToList)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time (UTCTime, diffUTCTime)
@@ -121,3 +122,42 @@ catalogPlan now pol digest catalog snapshot = do
   target <- decodeStrictJson 524288 snapshot >>= parseEither sandboxRows
   pure (object ["schema" .= ("ox0-notion-dry-run-v1" :: Text),
                 "actions" .= map (planOne target) (Map.elems source)])
+
+-- | Strict aggregate-only projection for the first independent collision read.
+-- No ownership ledger is supplied, so any managed row aborts upstream.
+catalogCollisionReadSummary
+  :: UTCTime -> Policy -> Text -> ByteString -> ByteString -> Either String Value
+catalogCollisionReadSummary now pol digest catalog inventory = do
+  source <- decodeStrictJson 524288 catalog >>= parseEither (publicRows now pol digest)
+  collision <- decodeStrictJson 524288 inventory >>= parseEither manualUrls
+  let eligible = Set.fromList (map (urlKey . rowUrl) (Map.elems source))
+      claimed = Set.fromList (map urlKey (catMaybes collision))
+  unless (Set.size eligible == Map.size source) $ Left "duplicate eligible repository URL"
+  pure (object ["schema" .= ("ox0-notion-collision-counts-v1" :: Text),
+    "eligible" .= Set.size eligible, "rows_scanned" .= length collision,
+    "conflicts" .= Set.size (Set.intersection eligible claimed)])
+  where
+    manualUrls = withObject "empty-ledger collision scan" $ \o -> do
+      checkClosedKeys ["schema", "complete", "properties", "claims"] o
+      schema <- o .: "schema"
+      complete <- o .: "complete"
+      props <- o .: "properties"
+      _ <- sandboxRows (object ["schema" .= ("ox0-notion-managed-v1" :: Text),
+        "complete" .= (complete :: Bool), "properties" .= (props :: Value),
+        "rows" .= ([] :: [Value])])
+      unless (schema == ("ox0-notion-write-inventory-v1" :: Text)) $ fail "wrong inventory schema"
+      xs <- o .: "claims"
+      when (length (xs :: [Value]) > 500) $ fail "unbounded inventory"
+      claims <- traverse (withObject "manual URL claim" $ \claim -> do
+        checkClosedKeys ["page_id", "repository", "managed"] claim
+        ident <- T.toLower <$> claim .: "page_id"
+        repo <- claim .: "repository"
+        ownership <- claim .: "managed"
+        unless (map T.length (T.splitOn "-" ident) == [8,4,4,4,12]
+          && T.all (\c -> c == '-' || (isAscii c && isHexDigit c)) ident
+          && (ownership :: Maybe Value) == Nothing
+          && maybe True ((<= 2048) . T.length) repo) $ fail "invalid manual URL claim"
+        pure (ident, repo)) xs
+      unless (Set.size (Set.fromList (map fst claims)) == length claims) $ fail "duplicate page"
+      pure (map snd claims)
+    urlKey = T.toLower . T.dropWhileEnd (== '/') . T.takeWhile (\c -> c /= '?' && c /= '#') . T.strip
