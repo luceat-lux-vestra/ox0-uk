@@ -110,7 +110,7 @@ uniqueImpact (x:xs) =
     && uniqueImpact xs
 
 -- Each selection lane carries a distinct invariant through shared sorting and picking.
-data SelectionEligibility = OutcomesOnly | EligibleReports ImpactPolicy
+data SelectionEligibility = OutcomesOnly | EligibleReports !ImpactPolicy
 
 {-@ reflect selectionEligible @-}
 selectionEligible :: SelectionEligibility -> ImpactItem -> Bool
@@ -238,7 +238,7 @@ filterOutcomes (x:xs)
 filterReports :: ImpactPolicy -> [ImpactItem] -> [ImpactItem]
 filterReports _ [] = []
 filterReports pol (x:xs)
-  | reportEligible pol x = x : filterReports pol xs
+  | selectionEligible (EligibleReports pol) x = x : filterReports pol xs
   | otherwise            = filterReports pol xs
 
 {-@ reflect pickImpactRaw @-}
