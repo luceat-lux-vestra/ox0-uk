@@ -1470,18 +1470,18 @@ main = do
           , "message" Aeson..= (if ts > now then "Future work" else if ts == now then "Verify dashboard recovery <report>\nInternal detail" else "Previous change" :: T.Text)
           ]])
       mixedTimes = [now, addUTCTime (-86400) now, addUTCTime (-(86400 * 180)) now, addUTCTime 60 now]
-      withSyntheticCommits times = HttpTransport $ \req ->
+      withSyntheticCommits times pageTwo = HttpTransport $ \req ->
         case hreqUrl req of
           u | "/commits?" `T.isInfixOf` u && "&page=1" `T.isSuffixOf` u ->
             pure (Right (HttpResponse 200 [] (commitPayload times)))
-          u | "/commits?" `T.isInfixOf` u ->
-            pure (Left "unexpected further page after guaranteed Focus saturation")
+          u | "/commits?" `T.isInfixOf` u && "&page=2" `T.isSuffixOf` u -> pure pageTwo
+          u | "/commits?" `T.isInfixOf` u -> pure (Left "unexpected further page")
           _ -> runHttpRequest mockCollectorTransport req
-      collectSynthetic times =
-        let env = RuntimeEnv (withSyntheticCommits times) (pure now) (const (pure ()))
+      collectSynthetic times pageTwo =
+        let env = RuntimeEnv (withSyntheticCommits times pageTwo) (pure now) (const (pure ()))
         in collectCuratedDataWithEnv pol env (addUTCTime 60 now) Nothing Nothing Nothing Nothing
       focusEvidence bundle = map fcardHighlight (csdFocus (ebSiteData bundle))
-  (mixedCommits, _) <- collectSynthetic mixedTimes
+  (mixedCommits, _) <- collectSynthetic mixedTimes (Left "unexpected further page")
   assert "Focus excludes old and future commit timestamps from published counts"
     (not (null (focusEvidence mixedCommits))
       && all (T.isInfixOf "2 commits in the last") (focusEvidence mixedCommits))
@@ -1524,12 +1524,21 @@ main = do
       && allFocusScores 750 oldReleaseWithStalePush
       && allFocusScores 3000 freshReleaseWithStalePush)
 
-  let saturatedTimes = concatMap (\day -> replicate 5 (addUTCTime (negate (fromIntegral day) * 86400) now)) [0 .. 19 :: Int]
-  (saturatedCommits, _) <- collectSynthetic saturatedTimes
-  assert "post-decay commit activity saturates Focus while count stays a lower bound"
-    (not (null (focusEvidence saturatedCommits))
-      && all (T.isInfixOf "100+ commits in the last") (focusEvidence saturatedCommits)
+  -- The first page alone reaches the score cap. Author dates need not
+  -- follow page order, so a later page can still change the public subject.
+  let saturatedTimes = concatMap (\day -> replicate 5 (addUTCTime (negate (fromIntegral day) * 86400) now)) [1 .. 20 :: Int]
+  (saturatedCommits, _) <- collectSynthetic saturatedTimes (Right (HttpResponse 200 [] (commitPayload [now])))
+  assert "Focus still finds a newer safe subject after score saturation"
+    (allFocusScores 6000 saturatedCommits
+      && all (T.isInfixOf "101 commits in the last") (focusEvidence saturatedCommits)
+      && all ((== "Verify dashboard recovery <report>") . fcardRecentChange) (csdFocus (ebSiteData saturatedCommits))
       && not (any (T.isInfixOf "unexpected further page" . cwReason) (ebWarnings saturatedCommits)))
+  (partialCommits, _) <- collectSynthetic saturatedTimes (Left "second page unavailable")
+  assert "a failed page after saturation preserves the lower bound, safe subject and warning"
+    (allFocusScores 6000 partialCommits
+      && all (T.isInfixOf "100+ commits in the last") (focusEvidence partialCommits)
+      && all ((== "Previous change") . fcardRecentChange) (csdFocus (ebSiteData partialCommits))
+      && any (T.isInfixOf "second page unavailable" . cwReason) (ebWarnings partialCommits))
 
   let recentEntry :: Int -> UTCTime -> T.Text -> Aeson.Value
       recentEntry i ts msg = Aeson.object

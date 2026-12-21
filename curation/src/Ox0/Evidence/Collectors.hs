@@ -859,11 +859,6 @@ focusCommitPoints now fc baseWt days =
   maybe 0 (decayFocusDay now fc baseWt) (Set.lookupMax days)
     + sum (map (decayFocusDay now fc (fcActiveDayWeightMp fc)) (Set.toList days))
 
-focusCommitSaturated :: UTCTime -> FocusConfig -> Integer -> Integer -> Set.Set Day -> Bool
-focusCommitSaturated now fc baseWt commitCount days =
-  commitCount >= fcMinimumCompleted fc
-    && focusCommitPoints now fc baseWt days >= fcDailyCapMp fc
-
 computeFocusScore
   :: UTCTime
   -> FocusConfig
@@ -907,11 +902,9 @@ describeFocusEvidence fc proj ev repoMap now =
                     then T.pack (show n) <> "+"
                     else T.pack (show n)
             in countTxt <> " commits in the last " <> T.pack (show (fcLookbackDays fc)) <> " days"
-      relPart = case peStableRelease ev >>= grlPublishedAt of
-        Just ts
-          | isJust (focusEvidenceDay now fc ts) ->
-              "; stable release published " <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d" ts)
-        _ -> ""
+      relPart = case peStableRelease ev >>= grlPublishedAt >>= focusEvidenceDay now fc of
+        Just day -> "; stable release published " <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d" day)
+        Nothing -> ""
       activeSupports =
         [ sr
         | sr <- dpSupportRepos proj
@@ -1258,8 +1251,6 @@ fetchProjectEvidence pol now ctx mToken projects = do
       parseTimeM True defaultTimeLocale "%Y-%m-%dT%H:%M:%S%QZ" (T.unpack d) :: Maybe UTCTime
     validCommitTime _ = Nothing
 
-    fcCfg = polFocus pol
-    baseWorkPoints = Map.findWithDefault 2000 EventMerged (fcWeightsMp fcCfg)
     fetchCommitActivity baseUrl = goPage (1 :: Int) False 0 Set.empty Set.empty Nothing []
       where
         maxCommitPages = 5
@@ -1290,15 +1281,11 @@ fetchProjectEvidence pol now ctx mToken projects = do
                             if malformed
                               then CollectionWarning url "malformed commit record(s) missing valid commit date" : warnsAcc
                               else warnsAcc
-                          exhausted    = length arr < 100
-                          -- Without reaching the post-decay cap, an unseen
-                          -- eligible day may still change the score.
-                          saturated    = focusCommitSaturated now fcCfg baseWorkPoints nextCount nextDays
-                      in if exhausted
+                      -- Even at the score cap, a later page can contain a
+                      -- newer author date and a better public subject.
+                      in if length arr < 100
                            then pure (CommitActivityResult (Just nextCount, nextDays, if null nextWarns then ExactCommitCount else CommitCountLowerBound) nextChange (reverse nextWarns) CommitPageCapNotReached)
-                           else if saturated
-                             then pure (CommitActivityResult (Just nextCount, nextDays, CommitCountLowerBound) nextChange (reverse nextWarns) CommitPageCapNotReached)
-                             else goPage (page + 1) nextHasAny nextCount nextDays nextSeen nextChange nextWarns
+                           else goPage (page + 1) nextHasAny nextCount nextDays nextSeen nextChange nextWarns
                     Left err -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) CommitPageCapNotReached)
                 Right resp | hresStatus resp == 409 && page == 1 -> pure (CommitActivityResult (Just 0, Set.empty, ExactCommitCount) changeAcc (reverse warnsAcc) CommitPageCapNotReached)
                 Right resp -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url ("HTTP " <> T.pack (show (hresStatus resp))) : warnsAcc)) CommitPageCapNotReached)

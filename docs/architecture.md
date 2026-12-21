@@ -48,6 +48,10 @@ resolved Stackage LTS toolchain. Depends strictly on `base` and `containers`:
    contribute once, recent supporting activity contributes once, and a stable
    release uses its publication day. The repository's latest push does not
    refresh other evidence. The cap does not apply separately to each day.
+   A full commit page can precede a newer author date, even after the score
+   reaches its cap. Within the shared deadline, the collector reads up to
+   five pages of 100 commits to select the newest safe subject it observes.
+   An incomplete history yields a lower bound when a count is available.
 3. **`Ox0.Proof.Featured`**: Bounded adoption bands, minimum score threshold
    soundness, eligibility gating, slot bounds, and strict descending sort order.
 4. **`Ox0.Proof.Impact`**: Bounded outcomes and reports with proved repository
