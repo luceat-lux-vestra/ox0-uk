@@ -1,31 +1,47 @@
 """Run Stan and fail unless a complete source inventory has zero findings."""
 
 import json
+from os import SEEK_END
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 
 MAX_DIAGNOSTIC_CHARS = 2048
 
 
-def log_excerpt(label, diagnostic):
-    """Escape subprocess diagnostics so each bounded excerpt is one log line."""
+def log_excerpt(label, diagnostic, *, tail=True):
+    """Log bounded, complete JSON-escaped characters on one line."""
+    excerpt = slice(-MAX_DIAGNOSTIC_CHARS, None) if tail else slice(MAX_DIAGNOSTIC_CHARS)
+    truncated = len(diagnostic) > MAX_DIAGNOSTIC_CHARS
+    diagnostic = diagnostic[excerpt]
     if isinstance(diagnostic, bytes):
-        # Failed tools typically write their most useful detail last. Limit the
-        # bytes decoded as well as the number of escaped characters logged.
-        truncated = len(diagnostic) > MAX_DIAGNOSTIC_CHARS
-        diagnostic = diagnostic[-MAX_DIAGNOSTIC_CHARS:].decode("utf-8", errors="replace")
-    else:
-        truncated = len(diagnostic) > MAX_DIAGNOSTIC_CHARS
-        diagnostic = diagnostic[-MAX_DIAGNOSTIC_CHARS:]
+        diagnostic = diagnostic.decode("utf-8", errors="replace")
     if not diagnostic:
         return
-    escaped = json.dumps(diagnostic, ensure_ascii=True)[1:-1]
-    truncated = truncated or len(escaped) > MAX_DIAGNOSTIC_CHARS
+    parts = []
+    remaining = MAX_DIAGNOSTIC_CHARS
+    for char in reversed(diagnostic) if tail else diagnostic:
+        escaped = json.dumps(char, ensure_ascii=True)[1:-1]
+        if len(escaped) > remaining:
+            truncated = True
+            break
+        remaining -= len(escaped)
+        parts.append(escaped)
+    if tail:
+        parts.reverse()
     omitted = " [truncated]" if truncated else ""
-    print(f"{label}{omitted}: {escaped[-MAX_DIAGNOSTIC_CHARS:]}", file=sys.stderr)
+    print(f"{label}{omitted}: {''.join(parts)}", file=sys.stderr)
+
+
+def read_diagnostic_tail(stream):
+    # Read one extra byte so log_excerpt can mark the tail as truncated.
+    size = stream.seek(0, SEEK_END)
+    limit = MAX_DIAGNOSTIC_CHARS + 1
+    stream.seek(max(0, size - limit))
+    return stream.read(limit)
 
 
 def unique_object(pairs):
@@ -109,31 +125,37 @@ def main():
     if len(sys.argv) < 3:
         raise SystemExit("usage: check-stan.py STAN_BINARY SOURCE_ROOT ...")
     output = None
+    stderr_tail = b""
     try:
         config_path = Path(".stan.toml")
         with config_path.open("rb") as config:
             allowed_ignores = {entry["id"] for entry in tomllib.load(config).get("ignore", [])}
         paths = source_inventory(sys.argv[2:])
-        output = subprocess.run(
-            [
-                sys.argv[1],
-                "--hiedir", "dist-newstyle",
-                "--cabal-file-path", "ox0-curation.cabal",
-                "--no-default", "--config-file", str(config_path),
-                "--json-output",
-            ],
-            capture_output=True,
-        )
+        # Stdout is the complete report. Keep diagnostic stderr out of Python's
+        # memory until we can read only its bounded tail.
+        with tempfile.TemporaryFile() as stderr_file:
+            output = subprocess.run(
+                [
+                    sys.argv[1],
+                    "--hiedir", "dist-newstyle",
+                    "--cabal-file-path", "ox0-curation.cabal",
+                    "--no-default", "--config-file", str(config_path),
+                    "--json-output",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=stderr_file,
+            )
+            stderr_tail = read_diagnostic_tail(stderr_file)
         if output.returncode:
             raise ValueError(f"Stan exited with status {output.returncode}")
         ignored_count = require_clean_report(output.stdout.decode("utf-8"), paths, allowed_ignores)
     except (OSError, ValueError, TypeError, KeyError) as error:
-        log_excerpt("ERROR: Stan verification failed", str(error))
+        log_excerpt("ERROR: Stan verification failed", str(error) or type(error).__name__, tail=False)
         if output is not None:
             log_excerpt("Stan stdout (tail)", output.stdout)
-            log_excerpt("Stan stderr (tail)", output.stderr)
+        log_excerpt("Stan stderr (tail)", stderr_tail)
         return 1
-    log_excerpt("Stan stderr (tail)", output.stderr)
+    log_excerpt("Stan stderr (tail)", stderr_tail)
     print(f"Stan passed: {len(paths)} scanned source files; {ignored_count} configured ignores.")
     return 0
 

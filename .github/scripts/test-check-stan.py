@@ -82,6 +82,31 @@ class StanGateTests(unittest.TestCase):
         self.assertIn("Stan reported findings", result.stderr)
         self.assertNotIn("Stan passed", result.stdout)
 
+    def test_long_findings_keep_the_summary_start(self):
+        report = self.clean_report()
+        report["observations"] = [
+            {"file": "src/Main.hs", "id": "first-finding"},
+            {"file": "src/Main.hs", "id": "later-" + "n" * 5000},
+        ]
+        result = self.run_gate(report)
+        self.assertEqual(result.returncode, 1)
+        headline = result.stderr.splitlines()[0]
+        self.assertIn("Stan reported findings:", headline)
+        self.assertIn("first-finding", headline)
+        self.assertIn("[truncated]", headline)
+
+    def test_stderr_excerpt_does_not_cut_escape_sequences(self):
+        result = self.run_gate(self.clean_report(), stderr=b"\x01" * 4096 + b"done")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prefix = "Stan stderr (tail) [truncated]: "
+        (line,) = result.stderr.splitlines()
+        self.assertTrue(line.startswith(prefix))
+        excerpt = line[len(prefix):]
+        self.assertLessEqual(len(excerpt), 2048)
+        decoded = json.loads('"' + excerpt + '"')
+        self.assertTrue(decoded.endswith("done"))
+        self.assertEqual(set(decoded[:-4]), {"\x01"})
+
     def test_incomplete_inventory_is_still_rejected(self):
         report = self.clean_report()
         report["fileMap"][0][0] = "src/Other.hs"
