@@ -136,6 +136,11 @@ Transitive dependencies can use bundled native code.
 
 ### Layer 3 — Ephemeral State & Bootstrap Semantics
 
+- **Focus confirmation days** count distinct UTC observation dates for the
+  same qualifying challenger and incumbent. A second run on the same date
+  adds no confirmation. Skipped dates add no confirmations and do not reset
+  a challenge while the saved state remains within `state_max_age_days` of
+  the previous observation. A different pairing starts at one.
 - **Two-Phase Focus Hysteresis State (`--state` / `--proposed-state`)**: Stored
   in GitHub Actions cache (`actions/cache/restore` + `actions/cache/save`).
   For a pending deployment, fresh runs write candidate state and its four-file
@@ -144,8 +149,9 @@ Transitive dependencies can use bundled native code.
   before publishing. After publication, `verify-live` checks all four files
   and rereads the index to detect a revision change during those reads before
   promoting state. This is not an atomic CDN snapshot. Exact fresh no-op runs
-  reread the live four-file bundle and require it to still match the candidate
-  before committing state in place.
+  and retention checks also reread the index after the companion files.
+  A changed or unreachable closing index prevents an exact match and leaves
+  committed Focus state intact.
   Failed uploads, deployments, or live read-backs leave committed state intact.
   A run checks that its revision still equals current main before publishing
   and before persisting state (including the no-op path); these are fresh ref

@@ -119,6 +119,8 @@ instance FromJSON ProposedFocusState where
   parseJSON = withObject "ProposedFocusState" $ \o ->
     ProposedFocusState <$> o .: "state" <*> o .: "manifest"
 
+data LiveRead = InitialRead | Revalidate
+
 data LiveSiteStatus
   = LiveHealthy !PublicArtifactSet !(Maybe UTCTime)
   | LiveAbsent
@@ -332,7 +334,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
               collectionDeadline = addUTCTime (fromIntegral collectionSec) startedAt
               liveDeadline = addUTCTime (fromIntegral totalDeadlineSec) startedAt
           -- Snapshot live site before collection for exact-match & TOCTOU retention checks.
-          liveBefore <- fetchLiveSite pol env collectionDeadline
+          liveBefore <- fetchLiveSite InitialRead pol env collectionDeadline
           (bundle, nextState) <-
             collectCuratedDataWithEnv
               pol
@@ -371,7 +373,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
               evaluateFallbackPath :: [CollectionWarning] -> IO (Either String StageDecision)
               evaluateFallbackPath extraWarns = do
                 -- TOCTOU revalidation: re-fetch live site and confirm bytes match before retaining.
-                liveAfter <- fetchLiveSite pol env liveDeadline
+                liveAfter <- fetchLiveSite Revalidate pol env liveDeadline
                 nowAfter <- reGetTime env
                 let liveAfterHealthy = isLiveHealthy liveAfter
                     liveUnchanged = case (liveBefore, liveAfter) of
@@ -423,7 +425,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
                       then do
                         -- Revalidate after collection; unreachable read-back cannot
                         -- attest state or authorize overwriting the previous bundle.
-                        current <- fetchLiveSite pol env liveDeadline
+                        current <- fetchLiveSite Revalidate pol env liveDeadline
                         pure $ Right $ case current of
                           LiveUnreachable -> StageDecision ModeDegraded False normalArt
                             [CollectionWarning "live read-back" "fresh no-op could not be revalidated"]
@@ -543,11 +545,12 @@ removeStaleFile (Just fp) = do
     _ -> Right ()
 
 fetchLiveSite
-  :: Policy
+  :: LiveRead
+  -> Policy
   -> RuntimeEnv
   -> UTCTime
   -> IO LiveSiteStatus
-fetchLiveSite pol env deadline = do
+fetchLiveSite phase pol env deadline = do
   let base = siteCanonicalUrl (polSite pol)
       maxB = rtMaxLiveFileBytes (polRuntime pol)
       getOne url = do
@@ -582,7 +585,16 @@ fetchLiveSite pol env deadline = do
   case mLive of
     Just (art, mLastMod) ->
       case validatePublicSite pol art of
-        Right () -> pure (LiveHealthy art mLastMod)
+        Right () -> case phase of
+          InitialRead -> pure (LiveHealthy art mLastMod)
+          Revalidate -> do
+            -- A changed or missing closing index cannot attest a stable
+            -- bundle. Keep the same deadline and avoid deploying on drift.
+            closing <- getOne base
+            pure $ case ok200 closing of
+              Just response | hresBody response == pasIndexHtml art -> LiveHealthy art mLastMod
+              Just _ -> LiveUnreachable
+              Nothing -> LiveUnreachable
         Left _   -> pure LiveUnhealthy
     Nothing
       | all isAbsent responses -> pure LiveAbsent

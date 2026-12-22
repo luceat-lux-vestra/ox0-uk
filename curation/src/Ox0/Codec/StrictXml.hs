@@ -20,7 +20,7 @@ import Control.Monad (unless, when)
 import qualified Data.Bifunctor as Bifunctor
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.Char (isAscii, isSpace, ord)
+import Data.Char (digitToInt, isAscii, isDigit, isHexDigit, isSpace, ord)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Text (Text)
@@ -130,6 +130,7 @@ parseStrictXml maxBytes raw
 
 -- | Scan XML markup outside processing instructions (@<? ... ?>@), comments
 -- (@<!-- ... -->@), and CDATA sections (@<![CDATA[ ... ]]>@), rejecting:
+--   * numeric character references beyond the Unicode range
 --   * @<!DOCTYPE@ and @<!ENTITY@ declarations
 --   * whitespace immediately after @<@ or @</@ or between @/@ and @>@
 --   * reserved case variants of the XML processing instruction target
@@ -152,10 +153,28 @@ rejectDtdOrEntity original = Bifunctor.first reportPosition (go original)
     advancePosition (!line, _, False) '\n' = (line + 1, 1, False)
     advancePosition (!line, !column, _) _ = (line, column + 1, False)
 
+    -- HXT accumulates character references in Int. Bound every prefix
+    -- before parsing so even a very long numeral cannot wrap. The largest
+    -- intermediate is 0x10ffff * 16 + 15, safe even with a 32-bit Int.
+    checkReference suffix =
+      case T.stripPrefix "&#" suffix of
+        Nothing -> Right ()
+        Just digits -> case T.stripPrefix "x" digits of
+          Just hex -> checkDigits isHexDigit 16 0 hex
+          Nothing -> checkDigits isDigit 10 0 digits
+      where
+        checkDigits valid base !value input
+          | value > 0x10ffff = Left (suffix, "XML character reference exceeds Unicode range")
+          | Just (c, more) <- T.uncons input, valid c =
+              checkDigits valid base (value * base + digitToInt c) more
+          | otherwise = Right () -- HXT checks syntax and XML character validity.
+
     go t =
-      let (_, rest) = T.breakOn "<" t
+      let rest = T.dropWhile (\c -> c /= '<' && c /= '&') t
       in if T.null rest
            then Right ()
+           else if "&" `T.isPrefixOf` rest
+             then checkReference rest >> go (T.drop 1 rest)
            else if "<?" `T.isPrefixOf` rest
              then
                let afterPi = T.drop 2 rest
@@ -232,6 +251,7 @@ rejectDtdOrEntity original = Bifunctor.first reportPosition (go original)
                         Just (nextC, _)
                           | isSpace nextC || nextC == '>' || nextC == '/' -> loop count Nothing r
                           | otherwise -> Left (r, "missing required whitespace between XML attributes")
+                  | c == '&' -> checkReference s >> loop count mQuote r
                   | otherwise -> loop count mQuote r
                 Nothing
                   | c == '>'            -> go r

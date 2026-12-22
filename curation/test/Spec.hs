@@ -503,6 +503,17 @@ main = do
         && readTitles (wrap "plain ]]&gt; text") == Right ["plain ]]> text"]
         && readTitles (wrap "]]&#62;") == Right ["]]>"]
         && readTitles (wrap "<!-- ]]> -->ok") == Right ["ok"])
+    let overflows = ["&#9223372036854775808;", "&#x8000000000000000;", "&#18446744073709551681;",
+                     "&#x10000000000000041;", "&#1114112;", "&#x110000;", "&#" <> BS.replicate 2000 57 <> ";"]
+    assert "oversized decimal and hex references fail before HXT in text and attributes"
+      (all (\ref -> isLeft (readTitles (wrap ref))
+        && isLeft (readTitles (wrap ("<b attr='" <> ref <> "'/>")))
+        && isLeft (readTitles (wrap ("<b attr=\"" <> ref <> "\"/>")))) overflows)
+    assert "valid references and literal reference text keep their XML meaning"
+      (readTitles (wrap "&#00065;&#x000041;&#x10FFFF;") == Right ["AA\x10ffff"]
+        && readTitles (wrap "<?test &#x8000000000000000;?><!-- &#9223372036854775808; --><![CDATA[&#9223372036854775808;]]>")
+             == Right ["&#9223372036854775808;"]
+        && readTitles (wrap "&amp;#9223372036854775808;") == Right ["&#9223372036854775808;"])
   assert "XML grammar rejects malformed or misplaced declarations and invalid PI targets"
     (all (isLeft . readTitles)
       [ "<?xml?><rss><channel/></rss>"
@@ -573,7 +584,7 @@ main = do
   let sitemapText body = parseSitemapUrls 4096 10 (TE.encodeUtf8
         ("<urlset xmlns='" <> smapNs <> "'><url><loc>" <> realUrl <> body <> "</loc></url></urlset>"))
   assert "sitemap parsing distinguishes raw terminators from escaped or CDATA text"
-    (isLeft (sitemapText "]]>") && sitemapText "]]&gt;" == Right [realUrl <> "]]>"]
+    (isLeft (sitemapText "&#x8000000000000000;") && isLeft (sitemapText "]]>") && sitemapText "]]&gt;" == Right [realUrl <> "]]>"]
       && sitemapText "<![CDATA[post]]>" == Right [realUrl <> "post"])
   let expandedAtom = TE.encodeUtf8 ("<feed><entry><title>Post</title><link rel='self' href='feed.xml'/>"
         <> "<link rel='" <> httpP <> "www.iana.org/assignments/relation/alternate' href='" <> realUrl <> "'/></entry></feed>")
@@ -2187,6 +2198,29 @@ main = do
               Right recN ->
                 assert ("exact-match fresh no-op skips deploy and commits state directly: " <> show ((rcMode recN, rcDeploy recN, rcExactMatch recN), rcWarnings recN))
                   (rcMode recN == "fresh" && not (rcDeploy recN) && rcExactMatch recN && rcStateCommitted recN)
+            -- Only the closing index read can observe a change after
+            -- the second sitemap. All four earlier responses still match.
+            forM_ ["drift", "timeout"] $ \failure -> do
+              sitemapReads <- newIORef (0 :: Int)
+              let closingTransport = HttpTransport $ \req -> do
+                    seen <- readIORef sitemapReads
+                    if hreqUrl req == oxBase && seen >= 2
+                      then if failure == "drift"
+                             then pure (Right (HttpResponse 200 [] (pasIndexHtml publishedA)))
+                             else pure (Left "closing read timed out")
+                      else do
+                        when (hreqUrl req == oxBase <> "sitemap.xml") (modifyIORef' sitemapReads (+ 1))
+                        runHttpRequest (reTransport noSleepEnv) req
+                  closingEnv = noSleepEnv { reTransport = closingTransport }
+              beforeClosing <- BS.readFile committedPath
+              eClosing <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css"
+                (tmpDir </> ("stage-closing-" <> failure)) (Just committedPath) (Just proposedPath) closingEnv Nothing Nothing
+              afterClosing <- BS.readFile committedPath
+              assert ("fresh no-op rejects a closing index " <> failure <> " without committing or deploying")
+                (case eClosing of
+                   Right receipt -> rcMode receipt == "degraded" && not (rcExactMatch receipt || rcDeploy receipt || rcStateCommitted receipt)
+                                    && afterClosing == beforeClosing
+                   Left _ -> False)
             let driftStage = tmpDir </> "stage-live-drift"
                 driftTransport = HttpTransport $ \req -> do
                   result <- runHttpRequest (reTransport noSleepEnv) req
