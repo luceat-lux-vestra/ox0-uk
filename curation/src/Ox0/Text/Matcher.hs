@@ -263,10 +263,11 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
         relativeTail = dropWhile (`notElem` relatives) (drop 2 subject)
         relative = not (null relativeTail)
         (description, outer) = break (`elem` finite) (drop 1 predicate)
-        explanation = "as" `elem` description && negativeStatus predicate && not outerReport
-        outerReport = case dropWhile (`elem` auxiliary) outer of
-          action:_ -> action `elem` ("performed" : "completed" : reportingActions)
-          [] -> False
+        -- Inspect the status before "as". A reason can have its own
+        -- availability status, independent of whether evidence was taken.
+        explanation = "as" `elem` description && negativeStatus predicate
+          && any (`elem` (statusAdjectives <> reportingActions <> ["performed", "completed"]))
+               (takeWhile (/= "as") description)
         lexicalRelative = (null outer || explanation) && case relativeTail of
           pronoun:wordsAfter -> pronoun `elem` ["that", "which", "who"]
             && case dropWhile adverb wordsAfter of
@@ -352,10 +353,12 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
           -- observation. Missing evidence concerns reporting itself.
           -- Passive voice can name the application performing the
           -- action. A reporter who did not verify a result is different.
+          actorBoundary word = word `elem` (prepositions <> conjunctions <>
+            ["when", "while", "if", "unless", "because", "since", "until", "once", "as", "so", "then"])
           applicationActor ("by":agent) =
             -- The head noun distinguishes "the backend team" from
             -- "the backend" and "the API server on startup".
-            case reverse (takeWhile (`notElem` prepositions) agent) of
+            case dropWhile (T.isSuffixOf "ly") (reverse (takeWhile (not . actorBoundary) agent)) of
               [] -> False
               actor:_ -> actor `elem`
                 ["server", "client", "application", "app", "service", "browser", "backend",
