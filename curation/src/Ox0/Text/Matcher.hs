@@ -12,7 +12,7 @@ module Ox0.Text.Matcher
 
 import Data.Char (isAlphaNum, isDigit)
 import qualified Data.IntSet as IntSet
-import Data.List (intercalate, isPrefixOf, stripPrefix, tails)
+import Data.List (intercalate, isPrefixOf, stripPrefix)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -40,17 +40,19 @@ detectImpactSignals body =
       collect acc [] = [reverse acc]
       collect acc (word:rest)
         | word `elem` contrasts
-          || (word == "while" && introducesEvidence rest) =
+          || (word == "while" && not (modifiesSubject rest)) =
             reverse acc : splitContrast rest
         | otherwise = collect (word : acc) rest
-      -- Temporal "while scrolling" and nominal "while loop" stay with
-      -- their subject. A contrast needs another evidence phrase before
-      -- the next status or separator. Bound the search for repeated words.
-      introducesEvidence rest =
-        let lead = takeWhile (`notElem` clauseStops) (take 12 rest)
-        in any (\suffix -> any (`isPrefixOf` suffix) allNeedles) (tails lead)
+      -- A reduced temporal phrase ("while running the benchmark") or
+      -- a programming construct ("while loop") modifies the subject.
+      -- A full clause ("while the UI is not responding") has its own
+      -- subject and status. Evidence words can occur in either form.
+      modifiesSubject rest =
+        case dropWhile adverb (take 4 rest) of
+          verb:_ -> "ing" `T.isSuffixOf` verb || verb `elem` ["loop", "loops", "statement", "statements", "condition", "keyword"]
+          [] -> False
+      adverb word = word == "not" || "ly" `T.isSuffixOf` word
       contrasts = ["but", "whereas", "though", "although", "however"]
-      clauseStops = [",", ":", "and", "or", "nor", "while"] <> contrasts <> auxiliary
       reproduction = ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]
       technical = ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]
       environment = ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]
@@ -68,9 +70,6 @@ detectImpactSignals body =
     , [SigCodeBlock         | "```" `T.isInfixOf` body]
     , [SigMeasurement       | hasNumericMeasurement body]
     ]
-
-auxiliary :: [Text]
-auxiliary = ["is", "are", "was", "were", "has", "have", "had", "been", "yet", "still", "remains"]
 
 -- Recognize direct denials and pending evidence in the same short clause.
 -- This is deliberately a local deterministic heuristic, not a prose classifier:
@@ -171,6 +170,7 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
     describesEvidenceStatus (word:_) =
       word `elem` (auxiliary <> ["about", "on", "regarding", "so", "available", "provided", "known", "found"])
 
+    auxiliary = ["is", "are", "was", "were", "has", "have", "had", "been", "yet", "still", "remains"]
     negativeStatus = startsNegative . dropWhile (`elem` auxiliary) . take 6
     -- A leading negator is already evidence of denial; the following verb can
     -- vary. Temporal "no longer occurs" describes a known problem, but "no
