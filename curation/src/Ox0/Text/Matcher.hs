@@ -80,8 +80,24 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
          || go (pos + 1) previousNext pendingNext rest
 
     coordinatedStart end (",":conjunction:_) | conjunction `elem` ["or", "nor", "and"] = [end + 2]
-    coordinatedStart end (separator:_) | separator `elem` [",", "or", "nor", "and"] = [end + 1]
+    coordinatedStart end (",":rest)
+      | any (hasOwnPredicate rest) allNeedles = []
+      | otherwise = [end + 1]
+    coordinatedStart end (separator:_) | separator `elem` ["or", "nor", "and"] = [end + 1]
     coordinatedStart _ _ = []
+
+    -- A bare comma can introduce a separate assertion ("stack trace attached").
+    -- Explicit conjunctions still carry the denial through a list. The new
+    -- assertion is checked for its own negation by negativeAfter as usual.
+    hasOwnPredicate rest term =
+      case stripPrefix term rest of
+        Just after -> case dropWhile (`elem` auxiliary) (take 6 after) of
+          status:_ -> status `elem`
+            [ "attached", "available", "included", "provided", "follows", "below"
+            , "recorded", "measured", "performed", "published", "completed", "confirmed"
+            ]
+          [] -> False
+        Nothing -> False
 
     negativeBefore reversed =
       any (`isPrefixOf` reversed)

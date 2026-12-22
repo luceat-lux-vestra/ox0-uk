@@ -53,18 +53,18 @@ ignore = [
   { id = "OBS-STAN-0213-/MZwB/-647:11" },
   { id = "OBS-STAN-0213-/MZwB/-681:5" },
   # src/Ox0/Site/Contract.hs
-  { id = "OBS-STAN-0213-NyR777-321:13" },
   { id = "OBS-STAN-0213-NyR777-324:13" },
   { id = "OBS-STAN-0213-NyR777-327:13" },
-  { id = "OBS-STAN-0213-NyR777-467:9" },
-  { id = "OBS-STAN-0213-NyR777-541:28" },
-  { id = "OBS-STAN-0213-NyR777-545:16" },
+  { id = "OBS-STAN-0213-NyR777-330:13" },
+  { id = "OBS-STAN-0213-NyR777-470:9" },
+  { id = "OBS-STAN-0213-NyR777-544:28" },
+  { id = "OBS-STAN-0213-NyR777-548:16" },
   # src/Ox0/Site/Render.hs
   { id = "OBS-STAN-0213-8tzOCF-279:13" },
   { id = "OBS-STAN-0213-8tzOCF-285:23" },
   # src/Ox0/Text/Matcher.hs
-  { id = "OBS-STAN-0213-KmNB49-157:13" },
-  { id = "OBS-STAN-0213-KmNB49-168:9" },
+  { id = "OBS-STAN-0213-KmNB49-173:13" },
+  { id = "OBS-STAN-0213-KmNB49-184:9" },
 ]
 
 # Stan static analysis configuration for ox0-curation.

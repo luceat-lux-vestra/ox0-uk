@@ -794,12 +794,28 @@ main = do
         , "No, benchmark, measurement, or stack trace was provided."
         , "Without a fix. No stack trace, benchmark or measurement was available."
         , "No benchmark, stack trace, and measurement."
+        , "No benchmark, stack trace."
+        , "No benchmark, stack trace was not attached."
+        , "No benchmark, or stack trace attached."
+        , "No stack trace, benchmark still pending."
         ]
   assert "comma-separated denials cannot qualify a report or hide independent evidence"
     (all (\body -> scoreWithExtra body < impMinScore impactConfig
              && all (`notElem` detectImpactSignals body) [SigEmpirical, SigTechnicalAnalysis]) deniedLists
       && SigTechnicalAnalysis `elem` detectImpactSignals "No benchmark, measurement, or stack trace. A stack trace follows."
       && SigEmpirical `elem` detectImpactSignals "No stack trace, but a benchmark was published.")
+
+  let independentClauses =
+        [ ("No benchmark, stack trace attached.", SigTechnicalAnalysis, SigEmpirical)
+        , ("No benchmark, stack trace is available.", SigTechnicalAnalysis, SigEmpirical)
+        , ("No stack trace, benchmark was recorded.", SigEmpirical, SigTechnicalAnalysis)
+        , ("No benchmark, measurement, stack trace follows.", SigTechnicalAnalysis, SigEmpirical)
+        ]
+  assert "an independent predicate after a comma contributes only the affirmative evidence"
+    (all (\(body, present, absent) ->
+       let signals = detectImpactSignals body
+       in present `elem` signals && absent `notElem` signals
+          && scoreWithExtra body >= impMinScore impactConfig) independentClauses)
 
   let overlapSignals = detectImpactSignals "We measured memory leak growth."
       deniedOverlapSignals = detectImpactSignals "No measured memory leak evidence was provided."
@@ -2139,6 +2155,14 @@ main = do
       , "@media \"screen\" (prefers-reduced-motion: reduce) { html { animation: none } }"
       ])
   let checkCss rule = validatePublicSite pol (art { pasStylesCss = rule <> " { html { animation: none } }" })
+  assert "CSS comments terminate identifiers even after a hexadecimal escape"
+    (all (isLeft . checkCss)
+       [ "@m\\65/**/dia (prefers-reduced-motion: reduce)"
+       , "@m\\000065/**/dia (prefers-reduced-motion: reduce)"
+       , "@media (prefers-reduced-mot\\69/**/on: reduce)"
+       , "@media (prefers-reduced-motion: r\\65/**/duce)"
+       ]
+      && checkCss "@medi\\61/**/(prefers-reduced-motion/**/:/**/reduc\\65/**/)" == Right ())
   assert "CSS identifier escapes never synthesize at-rule or media query delimiters"
     (all (isLeft . checkCss)
        [ "\\40 media (prefers-reduced-motion: reduce)"

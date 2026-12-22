@@ -174,9 +174,12 @@ stripCssImpl keepStrings = T.concat . reverse . go []
         Just ('/', rest)
           | Just ('*', body) <- T.uncons rest ->
               let (_, after) = T.breakOn "*/" body
+                  -- A preceding hex escape can consume one whitespace
+                  -- character. Keep a second one as the token boundary.
+                  separated = "  " : acc
               in if T.null after
-                   then " " : acc
-                   else go (" " : acc) (T.drop 2 after)
+                   then separated
+                   else go separated (T.drop 2 after)
         Just ('\\', rest) ->
           case T.uncons rest of
             Nothing       -> "\\" : acc
