@@ -105,6 +105,20 @@ class MainDraftCheck(unittest.TestCase):
                                  (1, "BLOCKED stage=guard category=invariant"))
                 self.assertEqual(calls, [])
 
+    def check_rejected_landing(self, **changes):
+        self.transform = lambda data, method, path: (
+            {**data, **changes} if path == "/pages/" + LANDING else data
+        )
+        self.check((1, "BLOCKED stage=landing category=invariant"))
+        self.assertEqual(self.fixture.calls, [("GET", "/pages/" + LANDING)])
+        self.assertEqual(self.queries, 0)
+
+    def test_public_landing_stops_before_database(self):
+        self.check_rejected_landing(public_url="https://example.test/landing")
+
+    def test_trashed_landing_stops_before_database(self):
+        self.check_rejected_landing(in_trash=True)
+
     def test_published_or_wrong_parent_stops_before_inventory(self):
         for field, stage in (("published", "database"), ("wrong_db", "schema")):
             with self.subTest(field=field):
