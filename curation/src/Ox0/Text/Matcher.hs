@@ -123,6 +123,10 @@ answeredLines needles body =
         else Nothing
     closes (c, marker) line = marker `T.isPrefixOf` line && T.all (== c) line
 
+finite, auxiliary :: [Text]
+finite = ["is", "are", "was", "were", "has", "have", "had", "remains"]
+auxiliary = finite <> ["been", "yet", "still"]
+
 -- Match a whole form marker, including short qualifications. A sentence
 -- starting with the same words can describe a concrete failure.
 placeholder :: [Text] -> Bool
@@ -131,10 +135,14 @@ placeholder wordsHere =
     [["no", "response"], ["n", "a"], ["none"], ["not", "applicable"]]
   where
     qualified rest =
-      case dropWhile (`elem` ["is", "are", "was", "were", "has", "have", "had", "been", "yet"]) rest of
-        action:more | action `elem` reportingActions -> qualifier more
+      case dropWhile (`elem` auxiliary) rest of
+        action:more | action `elem` ("performed" : "completed" : reportingActions) -> qualifier more
         remaining -> qualifier remaining
-    qualifier ["for", scope, _] = scope `elem` ["this", "that", "the", "my", "our"]
+    -- A report qualifier names the form or its scope. In contrast,
+    -- "no response for the request" describes an operation.
+    qualifier ["for", scope, noun] =
+      scope `elem` ["this", "that", "the", "my", "our"]
+      && noun `elem` ["issue", "report", "field", "question", "section", "platform", "version", "environment"]
     qualifier rest = rest `elem`
       [ [], ["yet"], ["here"], ["at", "this", "time"], ["for", "now"], ["optional"], ["required"] ]
 
@@ -253,21 +261,20 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
         -- crashes"), the only remaining predicate describes the item.
         relativeTail = dropWhile (`notElem` relatives) (drop 2 subject)
         relative = not (null relativeTail)
-        -- Two finite predicates before the next explanation indicate
-        -- an embedded subject ("whose connection was unstable was ...").
-        lexicalRelative = null outer && not (all adverb (drop 1 relativeTail))
-        -- "Configured as a proxy" belongs to the role description.
-        -- An explanation after an evidence status ("not recorded as
-        -- the server was down") cannot supply the item's predicate.
-        outer = nextPredicate (drop 1 predicate)
-        nextPredicate [] = []
-        nextPredicate remaining@(word:more)
-          | word `elem` finite = remaining
-          | word `elem` (reportingActions <> statusAdjectives), "as":_ <- more = []
-          | otherwise = nextPredicate more
+        -- A relative subject can have its own finite predicate ("whose
+        -- connection was unstable"). Otherwise a lexical relative already
+        -- ends at the first predicate, even when an explanation follows it.
+        lexicalRelative = case relativeTail of
+          pronoun:wordsAfter -> pronoun `elem` ["that", "which", "who"]
+            && case dropWhile adverb wordsAfter of
+                 [] -> False
+                 word:_ -> not (subjectStart word)
+          [] -> False
+        outer = dropWhile (`notElem` finite) (drop 1 predicate)
         finiteCondition = relative || explicitSubject || not (null outer)
+        subjectStart word = word `elem` (determiners <> ["we", "i", "you", "it", "they", "he", "she"])
         explicitSubject = case subject of
-          word:_ -> word `elem` (determiners <> ["we", "i", "you", "it", "they", "he", "she"])
+          word:_ -> subjectStart word
           [] -> False
         -- A neutral condition can introduce an explicit status after a
         -- colon. Preserve a denial before the colon unless the predicate
@@ -341,18 +348,29 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
             _:_ -> value
           -- For a reported outcome, a negated action is still an
           -- observation. Missing evidence concerns reporting itself.
-          denied = case dropWhile (`elem` auxiliary) (take 8 predicate) of
+          -- Passive voice can name the application performing the
+          -- action. A reporter who did not verify a result is different.
+          applicationActor ("by":agent) =
+            case dropWhile (`elem` determiners) agent of
+              [] -> False
+              actor:_ -> actor `elem`
+                ["server", "client", "application", "app", "service", "browser", "backend",
+                 "frontend", "api", "system", "validator", "parser", "compiler", "worker"]
+          applicationActor [] = False
+          applicationActor (_:_) = False
+          denied = case dropWhile (`elem` auxiliary) (take 12 predicate) of
             neg:actions | neg `elem` ["not", "never"] ->
               case dropWhile (`elem` (auxiliary <> ["currently", "actually", "ever"])) actions of
                 [] -> True
-                action:_ -> action `elem` reportingActions
+                action:agent -> action `elem` reportingActions && not (applicationActor agent)
             "no":"longer":_ -> negativeStatus predicate
             "no":noun:_ -> noun `elem` ["data", "evidence", "details", "information", "result", "results",
                                       "comparison", "report", "value"]
             _:_ -> negativeStatus predicate
             [] -> null value
       in placeholder value || all (`elem` [":", "vs", "versus", "and", "or"]) value || denied
-    negativeAfter _ (":":"no":"response":source:_) | source `elem` ["from", "after", "when", "on", "to"] = False
+    negativeAfter _ (":":value@("no":"response":source:_))
+      | source `elem` ["from", "after", "when", "on", "to", "for"] = placeholder value
     negativeAfter _ (":":rest) = placeholder rest || negativeStatus rest
     negativeAfter _ rest = negativeStatus rest
 
@@ -361,8 +379,6 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
     describesEvidenceStatus (word:_) =
       word `elem` (auxiliary <> ["about", "on", "regarding", "so", "available", "provided", "known", "found"])
 
-    finite = ["is", "are", "was", "were", "has", "have", "had", "remains"]
-    auxiliary = finite <> ["been", "yet", "still"]
     negativeStatus = startsNegative . dropWhile (`elem` auxiliary) . take 6
     -- A leading negator is already evidence of denial; the following verb can
     -- vary. Temporal "no longer occurs" describes a known problem, but "no
