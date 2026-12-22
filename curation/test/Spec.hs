@@ -879,6 +879,16 @@ main = do
        , "Root cause while repeatedly running the benchmark is still unknown."
        , "Stack trace while recording a benchmark was not provided."
        , "Benchmark of the while statement was not performed."
+       , "Root cause of the crash while offline is unknown."
+       , "Root cause of the crash while idle is unknown."
+       , "Root cause while disconnected is still unknown."
+       , "Benchmark while offline was not recorded."
+       , "Benchmark while offline not recorded."
+       , "Stack trace while idle missing."
+       , "Benchmark while the service is unavailable was not recorded."
+       , "Benchmark while the service is unavailable has not been performed."
+       , "Stack trace while the UI is not responding was not captured."
+       , "Benchmark while the service is unavailable, was not recorded."
        , "Root cause while scrolling is unknown."
        , "Benchmark of the while loop was not recorded."
        , "Benchmark of the while loop was not recorded and no stack trace was attached."
@@ -888,6 +898,13 @@ main = do
       && detectImpactSignals "No benchmark from the run while we captured a stack trace."
            == [SigTechnicalAnalysis]
       && detectImpactSignals "Benchmark of the while loop was recorded." == [SigEmpirical])
+  assert "a full temporal condition preserves the outer positive predicate"
+    (all (\body -> detectImpactSignals body == [SigEmpirical])
+      [ "Benchmark while the service is unavailable was recorded."
+      , "Benchmark while the service is not responding has been performed."
+      , "Benchmark while offline was recorded."
+      , "I observed a slowdown while running a benchmark."
+      ])
   assert "a runtime condition with its own subject cannot negate a diagnostic"
     (all (\body -> SigTechnicalAnalysis `elem` detectImpactSignals body
                   && scoreWithExtra body >= impMinScore impactConfig)

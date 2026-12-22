@@ -12,7 +12,7 @@ module Ox0.Text.Matcher
 
 import Data.Char (isAlphaNum, isDigit)
 import qualified Data.IntSet as IntSet
-import Data.List (intercalate, isPrefixOf, stripPrefix)
+import Data.List (intercalate, isPrefixOf, stripPrefix, tails)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -38,21 +38,43 @@ detectImpactSignals body =
       evidenceClauses = concatMap splitContrast clauses
       splitContrast = collect []
       collect acc [] = [reverse acc]
+      collect acc ("while":rest)
+        | independent = reverse acc : splitContrast rest
+        | null predicate = collect ("while":acc) rest
+        | otherwise = collect acc (drop consumed rest)
+        where
+          -- Keep the outer predicate on the evidence. A reduced activity
+          -- can mention evidence as its object, whereas an independent
+          -- assertion ("while we captured a stack trace") starts afresh.
+          context = takeWhile (`notElem` stops) (take 16 rest)
+          (subject, predicate) = break (`elem` finite) context
+          reduced = case dropWhile adverb subject of
+            verb:_ -> "ing" `T.isSuffixOf` verb
+            [] -> False
+          independent = not (any namesEvidence (tails (reverse (take 16 acc))))
+                        || (not reduced && any namesEvidence (tails subject))
+          namesEvidence suffix = any (`isPrefixOf` suffix) allNeedles
+          -- A finite condition ("while the UI is not responding") ends
+          -- before a second predicate. With a reduced condition ("while
+          -- offline") the first predicate already belongs to the evidence.
+          outer = case predicate of
+            [] -> []
+            _:detail -> dropWhile (`notElem` finite) detail
+          consumed
+            | not (null outer) || (not reduced && explicitSubject subject) =
+                length context - length outer
+            | otherwise = length subject
       collect acc (word:rest)
-        | word `elem` contrasts
-          || (word == "while" && not (modifiesSubject rest)) =
-            reverse acc : splitContrast rest
+        | word `elem` contrasts = reverse acc : splitContrast rest
         | otherwise = collect (word : acc) rest
-      -- A reduced temporal phrase ("while running the benchmark") or
-      -- a programming construct ("while loop") modifies the subject.
-      -- A full clause ("while the UI is not responding") has its own
-      -- subject and status. Evidence words can occur in either form.
-      modifiesSubject rest =
-        case dropWhile adverb (take 4 rest) of
-          verb:_ -> "ing" `T.isSuffixOf` verb || verb `elem` ["loop", "loops", "statement", "statements", "condition", "keyword"]
-          [] -> False
+      explicitSubject [] = False
+      explicitSubject (word:_) =
+        word `elem` ["a", "an", "the", "this", "that", "these", "those", "our", "their",
+                     "we", "i", "you", "it", "they", "he", "she"]
+      finite = ["is", "are", "was", "were", "has", "have", "had", "remains"]
       adverb word = word == "not" || "ly" `T.isSuffixOf` word
       contrasts = ["but", "whereas", "though", "although", "however"]
+      stops = [",", ":", "and", "or", "nor", "while"] <> contrasts
       reproduction = ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]
       technical = ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]
       environment = ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]
