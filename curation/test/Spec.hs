@@ -882,6 +882,12 @@ main = do
        , "Root cause of the crash while offline is unknown."
        , "Root cause of the crash while idle is unknown."
        , "Root cause while disconnected is still unknown."
+       , "Benchmark while offline was not recorded: the profiler crashed."
+       , "Stack trace while idle was not captured: the debugger crashed."
+       , "Root cause while offline is unknown: investigation continues."
+       , "Benchmark while running a client that was offline was not recorded."
+       , "Stack trace while running a client that was offline was not captured."
+       , "Benchmark while using a client which was offline has not been performed."
        , "Benchmark while offline was not recorded."
        , "Benchmark while running was not recorded because the server was down."
        , "Benchmark while running was not recorded even when the server was ready."
@@ -906,6 +912,8 @@ main = do
     (all (\body -> detectImpactSignals body == [SigEmpirical])
       [ "Benchmark while the service is unavailable was recorded."
       , "Benchmark while the service is not responding has been performed."
+      , "Benchmark while running a client that was not responding was recorded."
+      , "Benchmark while testing a client which was unavailable was recorded."
       , "Benchmark while offline was recorded."
       , "I observed a slowdown while running a benchmark."
       ])

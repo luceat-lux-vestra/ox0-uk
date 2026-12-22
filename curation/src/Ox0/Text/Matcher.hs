@@ -113,7 +113,7 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
     temporalWidth ("while":rest)
       | not activity && any namesEvidence (tails subject) = 0
       | null predicate = 1 + modifierLength True context
-      | activity = 1 + length subject
+      | activity && not relative = 1 + length subject
       | finiteCondition = 1 + length context - length outer
       | otherwise = 1 + length subject
       where
@@ -124,15 +124,23 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
           verb:_ -> "ing" `T.isSuffixOf` verb
           [] -> False
         adverb word = word == "not" || "ly" `T.isSuffixOf` word
-        -- A reduced activity takes the first predicate. A condition with
-        -- its own subject can have a second, outer predicate. A diagnostic
-        -- heading ending in a colon can name a service without an article.
+        -- A relative clause binds the first predicate to the activity's
+        -- object ("a client that was offline"). An explanation after the
+        -- evidence status must not shift that status to a later verb.
+        relative = any (`elem` ["that", "which", "who", "whose", "where"]) (drop 1 subject)
         outer = dropWhile (`notElem` finite) (drop 1 predicate)
-        finiteCondition =
-          not (null outer) || [":"] `isPrefixOf` boundary
-          || case subject of
-               word:_ -> word `elem` (determiners <> ["we", "i", "you", "it", "they", "he", "she"])
-               [] -> False
+        finiteCondition = relative || explicitSubject || runtimeHeading || not (null outer)
+        explicitSubject = case subject of
+          word:_ -> word `elem` (determiners <> ["we", "i", "you", "it", "they", "he", "she"])
+          [] -> False
+        -- A bare service name can introduce a diagnostic heading. Require
+        -- a runtime state as well as the colon so a reason following
+        -- "was not recorded:" cannot erase the denial.
+        runtimeHeading =
+          let status = dropWhile (`elem` auxiliary) predicate
+          in [":"] `isPrefixOf` boundary
+             && any (`isPrefixOf` status)
+                  [["unavailable"], ["offline"], ["down"], ["not", "responding"], ["not", "running"]]
         stops = [",", ":", "while", "because", "since", "so", "if", "when", "until"] <> conjunctions
     temporalWidth [] = 0
     temporalWidth (_:_) = 0
