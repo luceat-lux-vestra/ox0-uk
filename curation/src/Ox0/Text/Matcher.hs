@@ -59,12 +59,13 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
   where
     -- Walk every token so overlapping terms can provide distinct signals.
     -- A denied term can suppress its interior and the next coordinated term.
-    -- Only positions at most one term-width ahead are kept in the set.
+    -- Keep separators for list positions, but inspect the surrounding words
+    -- for negation without counting commas against the lookaround window.
     go _ _ _ [] = False
     go pos previous pending wordsHere@(word:rest) =
       let inherited = IntSet.member pos pending
           hits =
-            [ (term, after, inherited || negativeBefore previous || negativeAfter term after)
+            [ (term, after, inherited || negativeBefore previous || negativeAfter term (filter (/= ",") after))
             | term <- allNeedles, Just after <- [stripPrefix term wordsHere]
             ]
           deniedStarts =
@@ -73,9 +74,10 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
             , let end = pos + length term
             , nextPos <- [pos + 1 .. end - 1] <> coordinatedStart end after
             ]
+          previousNext = if word == "," then previous else word : take 1 previous
           pendingNext = IntSet.delete pos pending `IntSet.union` IntSet.fromList deniedStarts
       in any (\(term, _, denied) -> not denied && term `elem` needles) hits
-         || go (pos + 1) (word : take 1 previous) pendingNext rest
+         || go (pos + 1) previousNext pendingNext rest
 
     coordinatedStart end (",":conjunction:_) | conjunction `elem` ["or", "nor", "and"] = [end + 2]
     coordinatedStart end (separator:_) | separator `elem` [",", "or", "nor", "and"] = [end + 1]

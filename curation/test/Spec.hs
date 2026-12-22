@@ -751,7 +751,11 @@ main = do
       && all (`elem` independentEvidence) disputedKinds)
 
   let directNegationCases =
-        [ (SigEmpirical, "Benchmark has not been measured.")
+        [ (SigEmpirical, "No, benchmark was recorded.")
+        , (SigEmpirical, "Benchmark, was not recorded.")
+        , (SigEmpirical, "No reliable, benchmark was available.")
+        , (SigTechnicalAnalysis, "Stack trace was, not provided.")
+        , (SigEmpirical, "Benchmark has not been measured.")
         , (SigTechnicalAnalysis, "Root cause not confirmed.")
         , (SigReproduction, "Steps to reproduce: not verified.")
         , (SigEmpirical, "Benchmark was not successfully performed.")
@@ -787,6 +791,7 @@ main = do
 
   let deniedLists =
         [ "No benchmark, measurement, or stack trace was provided."
+        , "No, benchmark, measurement, or stack trace was provided."
         , "Without a fix. No stack trace, benchmark or measurement was available."
         , "No benchmark, stack trace, and measurement."
         ]
