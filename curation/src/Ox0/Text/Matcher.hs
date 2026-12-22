@@ -36,45 +36,11 @@ detectImpactSignals body =
       -- Contrast starts a new evidence clause. Neither lookahead nor a
       -- pending denial from the previous clause can cross that boundary.
       evidenceClauses = concatMap splitContrast clauses
-      splitContrast = collect []
-      collect acc [] = [reverse acc]
-      collect acc ("while":rest)
-        | independent = reverse acc : splitContrast rest
-        | null predicate = collect ("while":acc) rest
-        | otherwise = collect acc (drop consumed rest)
-        where
-          -- Keep the outer predicate on the evidence. A reduced activity
-          -- can mention evidence as its object, whereas an independent
-          -- assertion ("while we captured a stack trace") starts afresh.
-          context = takeWhile (`notElem` stops) (take 16 rest)
-          (subject, predicate) = break (`elem` finite) context
-          reduced = case dropWhile adverb subject of
-            verb:_ -> "ing" `T.isSuffixOf` verb
-            [] -> False
-          independent = not (any namesEvidence (tails (reverse (take 16 acc))))
-                        || (not reduced && any namesEvidence (tails subject))
-          namesEvidence suffix = any (`isPrefixOf` suffix) allNeedles
-          -- A finite condition ("while the UI is not responding") ends
-          -- before a second predicate. With a reduced condition ("while
-          -- offline") the first predicate already belongs to the evidence.
-          outer = case predicate of
-            [] -> []
-            _:detail -> dropWhile (`notElem` finite) detail
-          consumed
-            | not (null outer) || (not reduced && explicitSubject subject) =
-                length context - length outer
-            | otherwise = length subject
-      collect acc (word:rest)
-        | word `elem` contrasts = reverse acc : splitContrast rest
-        | otherwise = collect (word : acc) rest
-      explicitSubject [] = False
-      explicitSubject (word:_) =
-        word `elem` ["a", "an", "the", "this", "that", "these", "those", "our", "their",
-                     "we", "i", "you", "it", "they", "he", "she"]
-      finite = ["is", "are", "was", "were", "has", "have", "had", "remains"]
-      adverb word = word == "not" || "ly" `T.isSuffixOf` word
-      contrasts = ["but", "whereas", "though", "although", "however"]
-      stops = [",", ":", "and", "or", "nor", "while"] <> contrasts
+      splitContrast wordsHere =
+        let (before, rest) = break (`elem` ["but", "whereas", "though", "although", "however"]) wordsHere
+        in before : case rest of
+             [] -> []
+             _:after -> splitContrast after
       reproduction = ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]
       technical = ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]
       environment = ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]
@@ -138,11 +104,42 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
             | prep:detail <- rest, prep `elem` prepositions =
                 1 + modifierLength True (take 12 detail)
             | otherwise = 0
-      pure (length term + qualifier, drop qualifier rest)
+          width = qualifier + temporalWidth (drop qualifier rest)
+      pure (length term + width, drop width rest)
+
+    -- Compute a span for this occurrence only. The main scan still visits
+    -- every token, including other evidence inside a temporal activity.
+    -- An inherited denial covers the span only when this item is denied.
+    temporalWidth ("while":rest)
+      | not activity && any namesEvidence (tails subject) = 0
+      | null predicate = 1 + modifierLength True context
+      | activity = 1 + length subject
+      | finiteCondition = 1 + length context - length outer
+      | otherwise = 1 + length subject
+      where
+        (context, boundary) = break (`elem` stops) (take 16 rest)
+        (subject, predicate) = break (`elem` finite) context
+        namesEvidence suffix = any (`isPrefixOf` suffix) allNeedles
+        activity = case dropWhile adverb subject of
+          verb:_ -> "ing" `T.isSuffixOf` verb
+          [] -> False
+        adverb word = word == "not" || "ly" `T.isSuffixOf` word
+        -- A reduced activity takes the first predicate. A condition with
+        -- its own subject can have a second, outer predicate. A diagnostic
+        -- heading ending in a colon can name a service without an article.
+        outer = dropWhile (`notElem` finite) (drop 1 predicate)
+        finiteCondition =
+          not (null outer) || [":"] `isPrefixOf` boundary
+          || case subject of
+               word:_ -> word `elem` (determiners <> ["we", "i", "you", "it", "they", "he", "she"])
+               [] -> False
+        stops = [",", ":", "while", "because", "since", "so", "if", "when", "until"] <> conjunctions
+    temporalWidth [] = 0
+    temporalWidth (_:_) = 0
 
     prepositions =
       [ "from", "of", "for", "on", "in", "at", "by", "with", "about"
-      , "while", "during", "after", "before", "under", "to", "against", "regarding"
+      , "during", "after", "before", "under", "to", "against", "regarding"
       ]
     -- "For the missing data" names the subject of a benchmark. In
     -- "from the run missing", missing instead describes its status.
@@ -155,7 +152,7 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
     determiners = ["a", "an", "the", "this", "that", "these", "those", "our", "their"]
     statusAdjectives = ["unknown", "unavailable", "pending", "missing", "absent"]
     modifierWord word =
-      word `notElem` ("," : ":" : conjunctions <> auxiliary)
+      word `notElem` ("," : ":" : "while" : conjunctions <> auxiliary)
       && not (startsNegative [word])
       && word `notElem` ["shows", "reveals", "follows", "attached", "captured", "provided", "available"]
 
@@ -192,7 +189,8 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
     describesEvidenceStatus (word:_) =
       word `elem` (auxiliary <> ["about", "on", "regarding", "so", "available", "provided", "known", "found"])
 
-    auxiliary = ["is", "are", "was", "were", "has", "have", "had", "been", "yet", "still", "remains"]
+    finite = ["is", "are", "was", "were", "has", "have", "had", "remains"]
+    auxiliary = finite <> ["been", "yet", "still"]
     negativeStatus = startsNegative . dropWhile (`elem` auxiliary) . take 6
     -- A leading negator is already evidence of denial; the following verb can
     -- vary. Temporal "no longer occurs" describes a known problem, but "no

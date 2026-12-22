@@ -883,6 +883,10 @@ main = do
        , "Root cause of the crash while idle is unknown."
        , "Root cause while disconnected is still unknown."
        , "Benchmark while offline was not recorded."
+       , "Benchmark while running was not recorded because the server was down."
+       , "Benchmark while running was not recorded even when the server was ready."
+       , "Benchmark while idle was not recorded because the worker was down."
+       , "No stack trace while running a benchmark was provided."
        , "Benchmark while offline not recorded."
        , "Stack trace while idle missing."
        , "Benchmark while the service is unavailable was not recorded."
@@ -910,7 +914,15 @@ main = do
                   && scoreWithExtra body >= impMinScore impactConfig)
       [ "Stack trace while the UI is not responding:"
       , "Stack trace while the worker was unavailable: worker.run"
+      , "Stack trace while Docker was unavailable: worker.run"
+      , "Stack trace while PostgreSQL was not responding: query.execute"
       , "Stack trace while the UI is not responding: \n```\ntrace\n```"
+      ])
+  assert "an affirmative temporal activity retains its own evidence"
+    (all (\body -> all (`elem` detectImpactSignals body) [SigTechnicalAnalysis, SigEmpirical])
+      [ "The stack trace captured while running a benchmark is attached."
+      , "The stack trace while running a benchmark is attached."
+      , "The stack trace while running a benchmark was provided."
       ])
   assert "a negative adjective can describe the measured subject without denying the result"
     (all (\body -> detectImpactSignals body == [SigEmpirical])
