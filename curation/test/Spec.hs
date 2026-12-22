@@ -2,7 +2,7 @@
 -- | Unit & contract verification test suite for ox0-curation (Layer 1 + Layer 2).
 module Main (main) where
 
-import Control.Exception (IOException, finally, throw, try)
+import Control.Exception (IOException, bracket, throw, try)
 import Control.Monad (forM_, unless, when)
 import Data.Aeson (Value (..))
 import qualified Data.Aeson as Aeson
@@ -21,7 +21,6 @@ import Data.Scientific (scientific)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time (UTCTime (..), addDays, addUTCTime, fromGregorian, getCurrentTime, secondsToDiffTime)
-import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Ox0.Codec.StrictJson (decodeStrictJson, requireExactInteger, requireStrictlyAscending)
 import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries, parseFeedEntriesFrom, parseSitemapUrls)
@@ -104,7 +103,7 @@ import Ox0.Proof.Retention
   , decideRetention
   )
 import Ox0.Proof.Selection (SelectItem (..), beats, isDesc, selectTopDistinct, uniqueKeys)
-import Ox0.Site.Contract (PublicArtifactSet (..), validatePublicSite)
+import Ox0.Site.Contract (PublicArtifactSet (..), containsForbiddenHost, validatePublicSite)
 import Ox0.Site.Render (formatWithCommas, renderPublicSite, renderSafeShell)
 import Ox0.Site.Staging (loadPublicArtifacts, stagePublicArtifacts, writeAtomic)
 import Ox0.Text.Matcher
@@ -116,6 +115,7 @@ import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFi
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
 import System.IO.Error (ioeGetErrorString)
+import System.Posix.Temp (mkdtemp)
 import Text.Read (readMaybe)
 
 assert :: String -> Bool -> IO ()
@@ -127,12 +127,7 @@ assert label ok =
 withTempDir :: String -> (FilePath -> IO a) -> IO a
 withTempDir prefix action = do
   tmpRoot <- getTemporaryDirectory
-  nowMicros <- round . (* (1000000 :: Double)) . realToFrac <$> getPOSIXTime :: IO Integer
-  let dir = tmpRoot </> (prefix <> "-" <> show nowMicros)
-  createDirectoryIfMissing True dir
-  action dir `finally` do
-    ex <- doesDirectoryExist dir
-    when ex (removeDirectoryRecursive dir)
+  bracket (mkdtemp (tmpRoot </> (prefix <> "-"))) removeDirectoryRecursive action
 
 testFeaturedReleaseLabels :: Policy -> T.Text -> BS.ByteString -> IO ()
 testFeaturedReleaseLabels basePolicy template css = do
@@ -387,6 +382,23 @@ main = do
       httpP  = "http:" <> "/" <> "/"
       oxHost = "ox0" <> ".uk"
       blogHost = "blog." <> oxHost
+  let parseSite host link = parseEither Aeson.parseJSON (Aeson.object
+        [ "canonical_url" Aeson..= (httpsP <> oxHost <> "/")
+        , "forbidden_hosts" Aeson..= [host :: T.Text]
+        , "required_links" Aeson..= [link :: T.Text]
+        ]) :: Either String SitePolicy
+      paddedHost = "  Blocked.Example  "
+      blockedUrl = httpsP <> "blocked.example/path"
+  assert "forbidden hosts are normalized before storage and required link checks"
+    (case parseSite paddedHost "./" of
+       Right sp -> siteForbiddenHosts sp == ["blocked.example"]
+                   && containsForbiddenHost sp blockedUrl
+                   && isLeft (parseSite paddedHost blockedUrl)
+       Left _ -> False)
+  assert "malformed forbidden hosts are rejected"
+    (all (\host -> isLeft (parseSite host "./"))
+      [" ", "bad..example", "bad.example:443", "bad.example/path", "bad example"])
+
   slashlessPol <- case Aeson.eitherDecodeStrict' rawPol of
     Right (Object obj) ->
       case KM.lookup (Key.fromText "site") obj of
@@ -461,6 +473,17 @@ main = do
   let rssXml = "<rss><channel><item><title>Structured Concurrency</title><link>https://ek.ox0.uk/concepts/structured-concurrency</link><pubDate>2026-12-14</pubDate></item></channel></rss>"
   assert "parseFeedEntries parses valid RSS item"
     (case parseFeedEntries 65536 10 rssXml of Right [_] -> True; _ -> False)
+
+  let attributes n = T.concat [" a" <> T.pack (show k) <> "='x=y>\"'" | k <- [1..n :: Int]]
+      attrFeed n = parseFeedEntries 65536 10 (TE.encodeUtf8
+        ("<rss" <> attributes n <> "><channel" <> attributes n
+         <> "><item><title>ok</title></item></channel></rss>"))
+  assert "XML attribute budget resets per element and ignores quoted delimiters"
+    (fmap (map feTitle) (attrFeed 128) == Right ["ok"])
+  assert "oversized XML start tags fail before the HXT syntax scan"
+    (case attrFeed 129 of
+       Left err -> "XML attribute count exceeds limit" `T.isInfixOf` T.pack err
+       Right _ -> False)
 
   let cdataFeed = "<rss><channel><item><title><![CDATA[Glossary: <!DOCTYPE and <!ENTITY]]></title><link>https://blog.ox0.uk/report/</link></item></channel></rss>"
       lowercaseCdataFeed = "<rss><channel><item><title><![cdata[Report]]></title><link>https://blog.ox0.uk/report/</link></item></channel></rss>"
@@ -798,6 +821,12 @@ main = do
         , "No benchmark, stack trace was not attached."
         , "No benchmark, or stack trace attached."
         , "No stack trace, benchmark still pending."
+        , "No benchmark, stack trace or measurement was provided."
+        , "No benchmark, stack trace was not captured."
+        , "No benchmark, stack trace:"
+        , "No benchmark, root cause: no information yet."
+        , "No benchmark, root cause: missing evidence."
+        , "No benchmark, root cause: no longer available."
         ]
   assert "comma-separated denials cannot qualify a report or hide independent evidence"
     (all (\body -> scoreWithExtra body < impMinScore impactConfig
@@ -808,6 +837,10 @@ main = do
   let independentClauses =
         [ ("No benchmark, stack trace attached.", SigTechnicalAnalysis, SigEmpirical)
         , ("No benchmark, stack trace is available.", SigTechnicalAnalysis, SigEmpirical)
+        , ("No benchmark, stack trace captured.", SigTechnicalAnalysis, SigEmpirical)
+        , ("No benchmark, stack trace shows a null dereference.", SigTechnicalAnalysis, SigEmpirical)
+        , ("No benchmark, root cause: missing null check.", SigTechnicalAnalysis, SigEmpirical)
+        , ("No benchmark, root cause: no synchronization between workers.", SigTechnicalAnalysis, SigEmpirical)
         , ("No stack trace, benchmark was recorded.", SigEmpirical, SigTechnicalAnalysis)
         , ("No benchmark, measurement, stack trace follows.", SigTechnicalAnalysis, SigEmpirical)
         ]
@@ -967,6 +1000,12 @@ main = do
   let cssUrlNonAsciiArt = art { pasStylesCss = pasStylesCss art <> TE.encodeUtf8 ("body { background: url(\"" <> httpsP <> "\xFF53tats." <> oxHost <> "/bg.png\"); }") }
   assert "validatePublicSite rejects non-ASCII host inside CSS url()"
     (case validatePublicSite pol cssUrlNonAsciiArt of Left _ -> True; Right _ -> False)
+
+  let cssImageSet fn = art { pasStylesCss = pasStylesCss art <> TE.encodeUtf8
+        ("body { background: " <> fn <> "(\"" <> httpsP <> "\xFF53tats." <> oxHost <> "/bg.png\" 1x); }") }
+  assert "string image candidates cannot bypass the CSS resource ban"
+    (all (isLeft . validatePublicSite pol . cssImageSet)
+      ["image-set", "-webkit-image-set", "IMAGE-SET", "im\\61 ge-set", "-webkit-image\\2d set"])
 
   let cssCommentImportArt = art { pasStylesCss = pasStylesCss art <> TE.encodeUtf8 ("/* url( */ @import \"" <> httpsP <> "\xFF53tats." <> oxHost <> "/t.css\";") }
   assert "validatePublicSite rejects non-ASCII host in CSS @import after comment"
@@ -2155,6 +2194,12 @@ main = do
       , "@media \"screen\" (prefers-reduced-motion: reduce) { html { animation: none } }"
       ])
   let checkCss rule = validatePublicSite pol (art { pasStylesCss = rule <> " { html { animation: none } }" })
+  let motionRule = "@media (prefers-reduced-motion: reduce)"
+  assert "semicolons terminate standalone at-rules but cannot split a qualified prelude"
+    (all (\prefix -> isLeft (checkCss (prefix <> motionRule)))
+       ["invalid; ", "; ", "x:y; ", "@supports (invalid; ", "x; @layer a; "]
+      && checkCss ("@layer reset, base; " <> motionRule) == Right ()
+      && checkCss ("body { color: blue; } " <> motionRule) == Right ())
   assert "CSS comments terminate identifiers even after a hexadecimal escape"
     (all (isLeft . checkCss)
        [ "@m\\65/**/dia (prefers-reduced-motion: reduce)"

@@ -79,24 +79,23 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
       in any (\(term, _, denied) -> not denied && term `elem` needles) hits
          || go (pos + 1) previousNext pendingNext rest
 
-    coordinatedStart end (",":conjunction:_) | conjunction `elem` ["or", "nor", "and"] = [end + 2]
+    conjunctions = ["or", "nor", "and"]
+    coordinatedStart end (",":conjunction:_) | conjunction `elem` conjunctions = [end + 2]
     coordinatedStart end (",":rest)
       | any (hasOwnPredicate rest) allNeedles = []
       | otherwise = [end + 1]
-    coordinatedStart end (separator:_) | separator `elem` ["or", "nor", "and"] = [end + 1]
+    coordinatedStart end (separator:_) | separator `elem` conjunctions = [end + 1]
     coordinatedStart _ _ = []
 
-    -- A bare comma can introduce a separate assertion ("stack trace attached").
-    -- Explicit conjunctions still carry the denial through a list. The new
-    -- assertion is checked for its own negation by negativeAfter as usual.
+    -- A bare list item ends at a separator or the end of the clause. If
+    -- the evidence has its own description, let negativeAfter classify it,
+    -- including the distinction between a diagnosis and missing evidence.
     hasOwnPredicate rest term =
       case stripPrefix term rest of
-        Just after -> case dropWhile (`elem` auxiliary) (take 6 after) of
-          status:_ -> status `elem`
-            [ "attached", "available", "included", "provided", "follows", "below"
-            , "recorded", "measured", "performed", "published", "completed", "confirmed"
-            ]
-          [] -> False
+        Just after ->
+          case dropWhile (`elem` auxiliary) (take 6 (fromMaybe after (stripPrefix [":"] after))) of
+            word:_ -> word `notElem` ("," : ":" : conjunctions)
+            [] -> False
         Nothing -> False
 
     negativeBefore reversed =

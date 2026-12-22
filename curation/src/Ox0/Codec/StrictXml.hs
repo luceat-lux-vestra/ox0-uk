@@ -2,7 +2,7 @@
 -- | Strict pure-Haskell XML 1.0 + Namespaces 1.0 parser using HXT and @xml-conduit@.
 --
 -- Security & correctness guarantees:
---   * Bounded byte length and bounded element nesting depth.
+--   * Bounded byte length, element nesting depth and attributes per element.
 --   * Explicit fail-closed rejection of @<!DOCTYPE@ and @<!ENTITY@ declarations
 --     outside XML comments and CDATA sections (XXE / billion-laughs defense).
 --   * Strict UTF-8 validation.
@@ -51,6 +51,11 @@ data FeedEntry = FeedEntry
 
 maxXmlDepth :: Int
 maxXmlDepth = 64
+
+-- HXT checks each name against the remaining attributes. Cap the work
+-- before that scan, counting namespace declarations like any other attribute.
+maxXmlAttributes :: Int
+maxXmlAttributes = 128
 
 httpP :: Text
 httpP = "http:" <> "/" <> "/"
@@ -212,10 +217,10 @@ rejectDtdOrEntity original = Bifunctor.first reportPosition (go original)
                   | otherwise             -> loop Nothing r
 
     scanStartTag :: Text -> Either (Text, String) ()
-    scanStartTag = loop Nothing
+    scanStartTag = loop 0 Nothing
       where
-        loop :: Maybe Char -> Text -> Either (Text, String) ()
-        loop mQuote s =
+        loop :: Int -> Maybe Char -> Text -> Either (Text, String) ()
+        loop !count mQuote s =
           case T.uncons s of
             Nothing -> Right ()
             Just (c, r) ->
@@ -225,19 +230,22 @@ rejectDtdOrEntity original = Bifunctor.first reportPosition (go original)
                       case T.uncons r of
                         Nothing -> Right ()
                         Just (nextC, _)
-                          | isSpace nextC || nextC == '>' || nextC == '/' -> loop Nothing r
+                          | isSpace nextC || nextC == '>' || nextC == '/' -> loop count Nothing r
                           | otherwise -> Left (r, "missing required whitespace between XML attributes")
-                  | otherwise -> loop mQuote r
+                  | otherwise -> loop count mQuote r
                 Nothing
                   | c == '>'            -> go r
-                  | c == '"' || c == '\'' -> loop (Just c) r
+                  | c == '"' || c == '\'' ->
+                      if count >= maxXmlAttributes
+                        then Left (s, "XML attribute count exceeds limit " <> show maxXmlAttributes)
+                        else loop (count + 1) (Just c) r
                   | c == '/' ->
                       case T.uncons r of
                         Just (c2, _) | isSpace c2 ->
                           Left (r, "XML whitespace between '/' and '>' in empty-element tag is forbidden")
-                        _ -> loop Nothing r
+                        _ -> loop count Nothing r
                   | c == '<'            -> go s
-                  | otherwise           -> loop Nothing r
+                  | otherwise           -> loop count Nothing r
 
 validateTree :: Int -> Element -> Either String ()
 validateTree d el

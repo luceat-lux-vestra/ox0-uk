@@ -28,9 +28,9 @@ No Renovate configuration or bespoke auto-update bots are permitted.
     `cabal test`, `check-policy`, and `validate-site`).
   - Uses `cancel-in-progress: true`, `persist-credentials: false`, explicit
     least-privilege `permissions`, in-job path gating for non-code/non-site
-    PRs, and multi-layer caching (GHCup toolchain, Cabal store + Hackage index
-    saved even on failure, and local `dist-newstyle`) keyed on the resolved
-    Stackage LTS snapshot ID and `.cabal` file hash.
+    PRs, and separate caches for the GHCup toolchain, Cabal store and
+    Hackage index, and static-analysis tools. CI builds project outputs
+    locally on each fresh runner.
   - The proof harness builds the pristine and deliberately broken proof core
     in separate fresh build directories. The global dependency store stays
     cached; local proof objects are never reused as proof evidence. The job
@@ -96,10 +96,11 @@ Verification covers six independent dimensions:
   and again before saving verified Focus state. Only artifacts produced in the
   current run attempt may publish or advance state; partial job reruns that
   reuse old producer outputs fail, even at the same commit SHA. A complete
-  rerun at current main creates new artifacts, or dispatch a fresh workflow. If main moves after the site
-  has already changed, the older run cannot persist its new state past the
-  check; the next current-main run must reconcile what is live. This is not
-  an atomic compare-and-swap with Pages.
+  rerun at current main creates new artifacts, or dispatch a fresh workflow.
+  The final check blocks state persistence if it observes a newer revision.
+  If main advances between that check and the cache save, the older run can
+  still persist its state. The next current-main run must reconcile the
+  saved state with the live site.
 - **Rollback:** Use a separately reviewed revert commit on main, then deploy
   that new main revision through the same validation gates. An old workflow
   rerun is not an authorized rollback.

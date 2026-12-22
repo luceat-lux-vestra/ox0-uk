@@ -13,7 +13,7 @@ CURATION_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-cp -r "$CURATION_DIR/ox0-curation.cabal" \
+cp -R "$CURATION_DIR/LICENSE" "$CURATION_DIR/ox0-curation.cabal" \
       "$CURATION_DIR/cabal.project" \
       "$CURATION_DIR/src-proof" \
       "$CURATION_DIR/src" \
@@ -50,8 +50,16 @@ if [[ "$STATUS" -eq 0 ]]; then
   exit 1
 fi
 
-if ! grep -Eq 'Retention\.hs' "$TMP_DIR/mutated.log" \
-   || ! grep -Eiq 'UNSAFE|Liquid Type Mismatch' "$TMP_DIR/mutated.log"; then
+# A compilation line for Retention and an unrelated module's UNSAFE result
+# do not prove the mutation failed. Match the source location and its message.
+if ! awk '
+  {
+    gsub(/\033\[[0-9;]*m/, "")
+    if (retention && /^[[:space:]]+Liquid Type Mismatch[[:space:]]*$/) found = 1
+    retention = /^(.*\/)?src-proof\/Ox0\/Proof\/Retention\.hs:[0-9]+:[0-9]+: error:/
+  }
+  END { exit !found }
+' "$TMP_DIR/mutated.log"; then
   echo "FAIL: Build failed for an unrelated reason (no LiquidHaskell proof-rejection diagnostic for Retention.hs found)!" >&2
   cat "$TMP_DIR/mutated.log" >&2
   exit 1

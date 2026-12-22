@@ -8,7 +8,7 @@
 --   * Zero rawtext/RCDATA parser-differential elements (@<noembed>@, @<noframes>@,
 --     @<noscript>@, @<xmp>@, @<textarea>@, @<plaintext>@, @<listing>@) and no
 --     nested markup inside @<title>@.
---   * Zero CSS @\@import@ and zero CSS @url(...)@ in @styles.css@, plus a real
+--   * No CSS imports, @url(...)@ or @image-set(...)@ in @styles.css@, plus a real
 --     @\@media (... prefers-reduced-motion ...)@ query outside comments/strings.
 --   * Only local @url(#ident)@ fragment references in non-URL SVG/HTML attributes.
 --   * Zero @srcset@ / @imagesrcset@ multi-URL attributes; every URL attribute
@@ -106,7 +106,7 @@ forbidOpsHosts sp ctx raw = do
   unless (null leaked) $
     Left (ContractError ("operations host leaked in " <> ctx <> ": " <> T.intercalate ", " leaked))
 
--- | Strictly forbid CSS @\@import@ and CSS @url(...)@ in @styles.css@, and
+-- | Forbid imports, URL functions and image sets in @styles.css@, and
 -- verify that a real @\@media@ rule declaring @prefers-reduced-motion@ is present
 -- outside CSS comments and quoted strings.
 validateCssStrict :: Text -> Either ContractError ()
@@ -119,6 +119,10 @@ validateCssStrict raw = do
     Left (ContractError "CSS @import is forbidden in static styles.css")
   when ("url(" `T.isInfixOf` decoded || "url(" `T.isInfixOf` compact) $
     Left (ContractError "CSS url(...) is forbidden in static styles.css")
+  -- String candidates in image-set (including -webkit-image-set) fetch
+  -- resources without url(). Keep the static stylesheet resource-free.
+  when ("image-set(" `T.isInfixOf` compact) $
+    Left (ContractError "CSS image-set(...) is forbidden in static styles.css")
   unless (hasReducedMotionMediaQuery unquotedDecoded) $
     Left (ContractError "styles.css must declare @media (prefers-reduced-motion: reduce)")
 
@@ -130,12 +134,18 @@ hasReducedMotionMediaQuery = seekTopLevel 0
   where
     seekTopLevel :: Int -> Text -> Bool
     seekTopLevel 0 t =
-      let (header, rest) = T.break (\c -> c == '{' || c == ';' || c == '}') t
+      -- Only an at-rule can end at a semicolon. In a qualified rule it
+      -- belongs to the prelude all the way to the opening block.
+      let start = T.dropWhile cssSpace t
+          atRule = maybe False (isAsciiLower . fst) (T.stripPrefix "@" start >>= T.uncons)
+          (header, rest) = T.break (\c -> c == '{' || (atRule && c == ';')) start
       in case T.uncons rest of
            Just ('{', body) ->
              maybe False (matchesReducedMotion . stripCssSpace) (T.stripPrefix "@media" (stripCssSpace header))
              || seekTopLevel 1 body
-           Just (_, tailText) -> seekTopLevel 0 tailText
+           Just (_, tailText) ->
+             -- Do not restart inside a function or bracketed at-rule.
+             not (T.any (`elem` ("([" :: String)) header) && seekTopLevel 0 tailText
            Nothing -> False
     seekTopLevel depth t =
       case T.uncons (T.dropWhile (\c -> c /= '{' && c /= '}') t) of
@@ -143,7 +153,8 @@ hasReducedMotionMediaQuery = seekTopLevel 0
         Just (_, rest)  -> seekTopLevel (depth - 1) rest
         Nothing          -> False
 
-    stripCssSpace = T.dropAround (\c -> c `elem` [' ', '\t', '\r', '\n', '\f'])
+    stripCssSpace = T.dropAround cssSpace
+    cssSpace c = c `elem` [' ', '\t', '\r', '\n', '\f']
 
     matchesReducedMotion prelude =
       case T.stripPrefix "(" prelude >>= T.stripSuffix ")" of

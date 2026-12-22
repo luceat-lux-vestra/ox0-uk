@@ -7,13 +7,13 @@ ignore = [
   # src/Ox0/Codec/StrictJson.hs
   { id = "OBS-STAN-0213-bDlCGc-149:9" },
   # src/Ox0/Codec/StrictXml.hs
-  { id = "OBS-STAN-0213-MXzJD4-186:32" },
-  { id = "OBS-STAN-0213-MXzJD4-187:28" },
-  { id = "OBS-STAN-0213-MXzJD4-238:25" },
-  { id = "OBS-STAN-0213-MXzJD4-279:5" },
-  { id = "OBS-STAN-0213-MXzJD4-330:13" },
-  { id = "OBS-STAN-0213-MXzJD4-385:9" },
-  { id = "OBS-STAN-0213-MXzJD4-391:5" },
+  { id = "OBS-STAN-0213-MXzJD4-191:32" },
+  { id = "OBS-STAN-0213-MXzJD4-192:28" },
+  { id = "OBS-STAN-0213-MXzJD4-246:25" },
+  { id = "OBS-STAN-0213-MXzJD4-287:5" },
+  { id = "OBS-STAN-0213-MXzJD4-338:13" },
+  { id = "OBS-STAN-0213-MXzJD4-393:9" },
+  { id = "OBS-STAN-0213-MXzJD4-399:5" },
   # src/Ox0/Evidence/Collectors.hs
   { id = "OBS-STAN-0213-/hPTZl-317:20" },
   { id = "OBS-STAN-0213-/hPTZl-724:26" },
@@ -53,18 +53,18 @@ ignore = [
   { id = "OBS-STAN-0213-/MZwB/-647:11" },
   { id = "OBS-STAN-0213-/MZwB/-681:5" },
   # src/Ox0/Site/Contract.hs
-  { id = "OBS-STAN-0213-NyR777-324:13" },
-  { id = "OBS-STAN-0213-NyR777-327:13" },
-  { id = "OBS-STAN-0213-NyR777-330:13" },
-  { id = "OBS-STAN-0213-NyR777-470:9" },
-  { id = "OBS-STAN-0213-NyR777-544:28" },
-  { id = "OBS-STAN-0213-NyR777-548:16" },
+  { id = "OBS-STAN-0213-NyR777-335:13" },
+  { id = "OBS-STAN-0213-NyR777-338:13" },
+  { id = "OBS-STAN-0213-NyR777-341:13" },
+  { id = "OBS-STAN-0213-NyR777-481:9" },
+  { id = "OBS-STAN-0213-NyR777-555:28" },
+  { id = "OBS-STAN-0213-NyR777-559:16" },
   # src/Ox0/Site/Render.hs
   { id = "OBS-STAN-0213-8tzOCF-279:13" },
   { id = "OBS-STAN-0213-8tzOCF-285:23" },
   # src/Ox0/Text/Matcher.hs
-  { id = "OBS-STAN-0213-KmNB49-173:13" },
-  { id = "OBS-STAN-0213-KmNB49-184:9" },
+  { id = "OBS-STAN-0213-KmNB49-172:13" },
+  { id = "OBS-STAN-0213-KmNB49-183:9" },
 ]
 
 # Stan static analysis configuration for ox0-curation.

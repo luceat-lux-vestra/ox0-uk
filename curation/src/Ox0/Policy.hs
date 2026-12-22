@@ -57,9 +57,8 @@ instance FromJSON SitePolicy where
     canon <- case validateCanonicalUrl canonRaw of
       Right u  -> pure u
       Left err -> fail err
-    forb  <- o .: "forbidden_hosts" >>= mapM requireNonEmptyText
+    forbLower <- o .: "forbidden_hosts" >>= mapM (either fail pure . validateHostOnly)
     reqs  <- o .: "required_links" >>= mapM requireNonEmptyText
-    let forbLower = map T.toLower forb
     when (null forbLower) $ fail "forbidden_hosts must not be empty"
     unless (all (\l -> not (any (`T.isInfixOf` T.toLower l) forbLower)) reqs) $
       fail "required_links cannot reference any forbidden host"
