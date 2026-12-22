@@ -123,19 +123,29 @@ answeredLines needles body =
         else Nothing
     closes (c, marker) line = marker `T.isPrefixOf` line && T.all (== c) line
 
+-- Match a whole form marker, including short qualifications. A sentence
+-- starting with the same words can describe a concrete failure.
 placeholder :: [Text] -> Bool
-placeholder ("none":"of":_) = False
-placeholder wordsHere = any (`isPrefixOf` wordsHere)
-  [["no", "response"], ["n", "a"], ["none"], ["not", "applicable"]]
+placeholder wordsHere =
+  any (\marker -> maybe False qualified (stripPrefix marker wordsHere))
+    [["no", "response"], ["n", "a"], ["none"], ["not", "applicable"]]
+  where
+    qualified rest = rest `elem`
+      [ [], ["provided"], ["given"], ["available"], ["recorded"], ["submitted"]
+      , ["yet"], ["here"], ["provided", "yet"], ["at", "this", "time"]
+      , ["for", "this", "version"], ["for", "this", "issue"], ["for", "now"]
+      , ["optional"], ["required"]
+      ]
 
 pairSuffixes :: [[Text]]
 pairSuffixes = [[], ["behavior"], ["behaviour"], ["result"], ["output"], ["outcome"]]
 
--- A decimal point is not a sentence boundary. The comparison scan only
--- needs token positions, so include leading fractions as well as decimals.
+-- Count each decimal as one position in the comparison window. Only
+-- the measurement scanner reads the number itself from the original body.
 comparisonSentences :: Text -> [Text]
 comparisonSentences = T.split (`elem` (".!?\n\r" :: String)) . T.pack . go . T.unpack
   where
+    go (a:'.':b:rest) | isDigit a && isDigit b = a : go (b:rest)
     go ('.':b:rest) | isDigit b = ' ' : go (b:rest)
     go (c:rest) = c : go rest
     go [] = []
@@ -232,7 +242,9 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
         -- crashes"), the only remaining predicate describes the item.
         relativeTail = dropWhile (`notElem` relatives) (drop 2 subject)
         relative = not (null relativeTail)
-        lexicalRelative = not (all adverb (drop 1 relativeTail))
+        -- Two finite predicates before the next explanation indicate
+        -- an embedded subject ("whose connection was unstable was ...").
+        lexicalRelative = null outer && not (all adverb (drop 1 relativeTail))
         outer = dropWhile (`notElem` finite) (drop 1 predicate)
         finiteCondition = relative || explicitSubject || not (null outer)
         explicitSubject = case subject of
@@ -246,7 +258,7 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
               outage = any (`isPrefixOf` status)
                 [["unavailable"], ["offline"], ["down"], ["not", "responding"], ["not", "running"]]
           in [":"] `isPrefixOf` boundary && (not (negativeStatus predicate) || outage)
-        stops = [",", ":", "while", "because", "since", "so", "if", "when", "until"] <> conjunctions
+        stops = [",", ":", "while", "because", "as", "since", "so", "if", "when", "until"] <> conjunctions
     temporalWidth [] = 0
     temporalWidth (_:_) = 0
 
@@ -308,13 +320,23 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
             noun:restValue | noun `elem` reportNouns -> restValue
             [] -> value
             _:_ -> value
-          denied = case predicate of
+          -- For a reported outcome, a negated action is still an
+          -- observation. Missing evidence concerns reporting itself.
+          denied = case dropWhile (`elem` auxiliary) (take 8 predicate) of
+            neg:actions | neg `elem` ["not", "never"] ->
+              case dropWhile (`elem` (auxiliary <> ["currently", "actually", "ever"])) actions of
+                [] -> True
+                action:_ -> action `elem`
+                  ["available", "known", "recorded", "provided", "reported", "supplied", "specified",
+                   "included", "documented", "given", "captured", "measured", "collected", "submitted",
+                   "stated", "shared", "described", "applicable", "attached", "entered", "listed"]
             "no":"longer":_ -> negativeStatus predicate
             "no":noun:_ -> noun `elem` ["data", "evidence", "details", "information", "result", "results",
                                       "comparison", "report", "value"]
             _:_ -> negativeStatus predicate
             [] -> null value
       in placeholder value || all (`elem` [":", "vs", "versus", "and", "or"]) value || denied
+    negativeAfter _ (":":"no":"response":source:_) | source `elem` ["from", "after", "when", "on", "to"] = False
     negativeAfter _ (":":rest) = placeholder rest || negativeStatus rest
     negativeAfter _ rest = negativeStatus rest
 

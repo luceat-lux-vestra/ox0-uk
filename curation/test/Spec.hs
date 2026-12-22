@@ -831,6 +831,26 @@ main = do
                         , "Expected: playback continues; Actual: no longer plays audio."
                         , "Expected: callback; Actual: callback was not invoked."])
 
+  assert "decimal values occupy one position at the comparison limit"
+    (comparison ("Expected 1.5 ms " <> T.replicate 21 "word " <> "actual 10ms")
+      && not (comparison ("Expected 1.5 ms " <> T.replicate 22 "word " <> "actual 10ms")))
+  assert "observed negative outcomes remain distinct from missing report data"
+    (all comparison
+      [ "Expected: HTTP 200; Actual: no response from the server."
+      , "### Expected\nHTTP 200\n### Actual\nNo response from the server after 30s, process was killed"
+      , "Expected: the value changes; Actual: the value was not updated."
+      , "Expected: saved; Actual: output was not saved."
+      , "Expected: connected; Actual: not responding."
+      ] && not (any comparison
+      [ "Expected: HTTP 200; Actual: _No response_."
+      , "Expected: HTTP 200; Actual: no response provided."
+      , "Expected: saved; Actual: the result was not recorded."
+      , "Expected: connected; Actual: the value was never supplied."
+      , "Expected: connected; Actual: not yet available."
+      , "Expected: connected; Actual: the result was not yet recorded."
+      ]) && SigTechnicalAnalysis `elem` detectImpactSignals
+        "### Environment\nNot applicable on Windows; crash reproduces on Linux with stack trace.")
+
   let hookReport = "Steps to reproduce: register before and after hooks. Expected both callbacks to run. Actual result: neither callback ran. "
         <> "The registration and callback order are identical whether the component is mounted alone or as part of the ordinary settings screen."
       impactConfig = polImpact pol
@@ -969,6 +989,8 @@ main = do
        , "Benchmark while running a client that crashes was not recorded as the server was down."
        , "Stack trace while running a client that crashes was not captured as the server was down."
        , "Benchmark while running a client that was offline was not recorded."
+       , "Benchmark while running a client whose connection was unstable was not recorded."
+       , "Stack trace while running a client whose connection was unstable was not captured."
        , "Stack trace while running a client that was offline was not captured."
        , "Benchmark while using a client which was offline has not been performed."
        , "Benchmark while offline was not recorded."
@@ -996,6 +1018,7 @@ main = do
       [ "Benchmark while the service is unavailable was recorded."
       , "Benchmark while the service is not responding has been performed."
       , "Benchmark while running a client that was not responding was recorded."
+      , "Benchmark while running a client whose connection was unavailable was recorded."
       , "Benchmark while testing a client which was unavailable was recorded."
       , "Benchmark while Redis is slow: was recorded."
       , "Benchmark while offline was recorded."
