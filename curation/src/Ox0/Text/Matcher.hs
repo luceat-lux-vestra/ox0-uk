@@ -30,9 +30,9 @@ data ImpactSignalKey
 -- | Linear-time detection of evidence quality signals in an upstream issue/PR body.
 detectImpactSignals :: Text -> [ImpactSignalKey]
 detectImpactSignals body =
-  let input = answeredLines allNeedles body
+  let (input, comparisons) = answeredLines allNeedles body
       clauses = map tokenizeClause (T.split (`elem` (".;!?\n\r" :: String)) input)
-      sentences = filter (not . null) (map (intercalate [";"] . map tokenizeClause . T.splitOn ";") (comparisonSentences input))
+      sentences = filter (not . null) (map (intercalate [";"] . map tokenizeClause . T.splitOn ";") (comparisonSentences comparisons))
       pairClauses = concatMap (splitContrast ("while" : contrasts)) (pairLabels sentences)
       tokenizeClause = intercalate [":"] . map commaList . T.splitOn ":"
       commaList = intercalate [","] . map tokenize . T.splitOn ","
@@ -65,27 +65,53 @@ detectImpactSignals body =
 
 -- Issue forms put headings and answers on separate lines. Keep the
 -- association across blank lines without borrowing a later section.
-answeredLines :: [[Text]] -> Text -> Text
-answeredLines needles = T.unlines . go . filter (not . T.null) . map T.strip . T.lines
+answeredLines :: [[Text]] -> Text -> (Text, Text)
+answeredLines needles body =
+  let (prose, comparisons) = unzip (go (filter (not . T.null) (map T.strip (T.lines body))))
+  in (T.unlines prose, T.unlines comparisons)
   where
-    labels = needles <> [["expected", "and", "actual"], ["expected", "vs", "actual"], ["expected", "actual"]]
-             <> [key : suffix | key <- ["expected", "actual"], suffix <- pairSuffixes]
-    label line = tokenize line `elem` labels
-    heading line = ("#" `T.isPrefixOf` line && " " `T.isPrefixOf` T.dropWhile (== '#') line)
-                   || label (fst (T.breakOn ":" line))
+    fields = [key : suffix | key <- ["expected", "actual"], suffix <- pairSuffixes]
+    labels = needles <> fields <> [["expected", "and", "actual"], ["expected", "vs", "actual"], ["expected", "actual"]]
+    markdown line = "#" `T.isPrefixOf` line && " " `T.isPrefixOf` T.dropWhile (== '#') line
+    title line
+      | markdown line = tokenize (T.takeWhile (/= '(') line)
+      | otherwise = tokenize line
+    heading line = markdown line || title (T.takeWhile (/= ':') line) `elem` labels
+    plain line = (line, line)
     go [] = []
     go (line:rest)
-      | not (label line) = line : go rest
-      | opener:more <- rest, Just marker <- fence opener =
-          let (code, remaining) = break (closes marker) more
-          in answer line (T.unwords code) (drop 1 remaining)
-      | value:more <- rest, not (heading value) = answer line value more
-      | otherwise = go rest
+      | name `elem` labels, not inline =
+          let (values, more) = section rest
+          in answer name values <> go more
+      | markdown line, not inline, next:more <- rest, placeholder (tokenize next) = go more
+      | otherwise = plain line : go rest
+      where
+        name = title line
+        inline = not (T.null (T.strip (T.drop 1 (snd (T.breakOn ":" line)))))
 
-    answer line value more
-      | null tokens || placeholder tokens = go more
-      | otherwise = (T.dropWhileEnd (== ':') line <> ": " <> value) : go more
-      where tokens = tokenize value
+    -- Consume fenced content as one value. A line beginning with '#' in
+    -- a diagnostic or a shell example is not a new issue-form section.
+    section [] = ([], [])
+    section linesHere@(line:rest)
+      | Just marker <- fence line =
+          let (code, remaining) = break (closes marker) rest
+              (values, more) = section (drop 1 remaining)
+          in (T.unwords code : values, more)
+      | heading line = ([], linesHere)
+      | otherwise = let (values, more) = section rest in (line : values, more)
+
+    -- Keep sentence boundaries for ordinary evidence. Only explicitly
+    -- paired form fields can span multiple sentences of answer text.
+    answer _ [] = []
+    answer name (first:others)
+      | null tokens || placeholder tokens = map plain others
+      | name `elem` fields = [(prose, prefix <> T.unwords (tokenize value))]
+      | otherwise = [plain prose]
+      where
+        tokens = tokenize first
+        prefix = T.unwords name <> ": "
+        value = T.intercalate "\n" (first:others)
+        prose = prefix <> value
 
     -- A fenced answer starts after the info string and ends at a
     -- matching fence of at least the opening width.
@@ -98,17 +124,19 @@ answeredLines needles = T.unlines . go . filter (not . T.null) . map T.strip . T
     closes (c, marker) line = marker `T.isPrefixOf` line && T.all (== c) line
 
 placeholder :: [Text] -> Bool
-placeholder wordsHere = wordsHere `elem` [["no", "response"], ["n", "a"], ["none"], ["not", "applicable"]]
+placeholder ("none":"of":_) = False
+placeholder wordsHere = any (`isPrefixOf` wordsHere)
+  [["no", "response"], ["n", "a"], ["none"], ["not", "applicable"]]
 
 pairSuffixes :: [[Text]]
 pairSuffixes = [[], ["behavior"], ["behaviour"], ["result"], ["output"], ["outcome"]]
 
 -- A decimal point is not a sentence boundary. The comparison scan only
--- needs token positions, so keep each decimal as a single numeric token.
+-- needs token positions, so include leading fractions as well as decimals.
 comparisonSentences :: Text -> [Text]
 comparisonSentences = T.split (`elem` (".!?\n\r" :: String)) . T.pack . go . T.unpack
   where
-    go (a:'.':b:rest) | isDigit a && isDigit b = a : go (b:rest)
+    go ('.':b:rest) | isDigit b = ' ' : go (b:rest)
     go (c:rest) = c : go rest
     go [] = []
 
@@ -204,7 +232,7 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
         -- crashes"), the only remaining predicate describes the item.
         relativeTail = dropWhile (`notElem` relatives) (drop 2 subject)
         relative = not (null relativeTail)
-        lexicalRelative = null outer && not (all adverb (drop 1 relativeTail))
+        lexicalRelative = not (all adverb (drop 1 relativeTail))
         outer = dropWhile (`notElem` finite) (drop 1 predicate)
         finiteCondition = relative || explicitSubject || not (null outer)
         explicitSubject = case subject of
@@ -271,11 +299,21 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
       -- absence ("no callback") is a value, unlike missing report data.
       let value = takeWhile (`notElem` [";", "expected", "actual"]) $
                     take 24 (fromMaybe rest (stripPrefix [":"] rest))
-          denied = case value of
+          -- A heading may repeat the field noun after a colon. Limit
+          -- this check to reporting nouns so a failed callback remains
+          -- an observation even when its predicate is negative.
+          reportNouns = ["data", "evidence", "details", "information", "result", "results",
+                         "comparison", "report", "value", "output", "outcome", "behavior", "behaviour"]
+          predicate = case dropWhile (`elem` determiners) value of
+            noun:restValue | noun `elem` reportNouns -> restValue
+            [] -> value
+            _:_ -> value
+          denied = case predicate of
+            "no":"longer":_ -> negativeStatus predicate
             "no":noun:_ -> noun `elem` ["data", "evidence", "details", "information", "result", "results",
-                                      "comparison", "report", "value", "longer"]
-            _:_ -> negativeStatus value
-            [] -> True
+                                      "comparison", "report", "value"]
+            _:_ -> negativeStatus predicate
+            [] -> null value
       in placeholder value || all (`elem` [":", "vs", "versus", "and", "or"]) value || denied
     negativeAfter _ (":":rest) = placeholder rest || negativeStatus rest
     negativeAfter _ rest = negativeStatus rest

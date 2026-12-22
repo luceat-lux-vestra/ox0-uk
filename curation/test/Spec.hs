@@ -774,6 +774,18 @@ main = do
       && all (null . detectImpactSignals) ["### Environment", "### Steps to reproduce\n\n### Stack trace", "Stack trace: none", "Benchmark: N/A"])
   assert "populated form fields preserve the reported evidence"
     (all (`elem` detectImpactSignals filledForm) [SigReproduction, SigExpectedActual, SigEnvironment])
+  assert "form headings preserve nested inline fields and discard unanswered qualified labels"
+    (SigEnvironment `elem` detectImpactSignals "### Environment\nOperating system: Ubuntu 22.04"
+      && SigTechnicalAnalysis `elem` detectImpactSignals "### Stack trace\nRoot cause: corrupt file"
+      && all (null . detectImpactSignals)
+           [ "### Stack trace (optional)\n_No response_"
+           , "### Steps to reproduce (required)\nN/A for this version"
+           , "### Environment (optional)\nNone provided."
+           ])
+  assert "multiline comparison fields stay together without borrowing other sections"
+    (comparison "### Expected behavior\nFirst line.\nSecond line.\n### Actual behavior\nTimeout."
+      && comparison "### Expected result (required)\nOpen the file\nwithout a prompt\n### Actual result\nIt fails."
+      && not (comparison "### Expected behavior\n### Extra\nUnrelated.\n### Actual behavior\nTimeout."))
   let fenced heading opener body closer = detectImpactSignals (T.unlines [heading, "", opener, body, closer])
   assert "fenced answers require content beyond the optional language tag"
     (SigTechnicalAnalysis `elem` fenced "### Stack trace" "```" "Exception at Worker.run" "```"
@@ -803,12 +815,21 @@ main = do
        , "Expected: one; Actual: _No response_."
        , "Expected: one; Actual: no data."
        , "Expected: one; Actual: not recorded."
+       , "Expected: result was not recorded; actual: 42."
+       , "Expected: OK; Actual: the result was unknown."
+       , "Expected: OK; Actual: none provided."
+       , "Expected: OK; Actual: N/A for this version."
+       , "Expected: OK; Actual: not applicable here."
+       , "Expected: OK; Actual: no longer available."
        ])
      && all comparison ["Expected 12ms; actual 48ms.", "Expected: one, actual: two."
                         , "Expected 1.5 ms; actual 2.5 ms.", "Expected no error; actual failure."
                         , "Expected: a callback; actual: no callback."
                         , "Expected output: value; actual output: no output."
-                        , "Expected: no notification; actual: two."])
+                        , "Expected: no notification; actual: two."
+                        , "Expected .5 ms; actual 1.0 ms."
+                        , "Expected: playback continues; Actual: no longer plays audio."
+                        , "Expected: callback; Actual: callback was not invoked."])
 
   let hookReport = "Steps to reproduce: register before and after hooks. Expected both callbacks to run. Actual result: neither callback ran. "
         <> "The registration and callback order are identical whether the component is mounted alone or as part of the ordinary settings screen."
@@ -945,6 +966,8 @@ main = do
        , "Benchmark while running that benchmark was not recorded."
        , "Benchmark while running a client that crashes was not recorded."
        , "Stack trace while running a client that crashes was not captured."
+       , "Benchmark while running a client that crashes was not recorded as the server was down."
+       , "Stack trace while running a client that crashes was not captured as the server was down."
        , "Benchmark while running a client that was offline was not recorded."
        , "Stack trace while running a client that was offline was not captured."
        , "Benchmark while using a client which was offline has not been performed."
