@@ -65,13 +65,13 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
     go pos previous pending wordsHere@(word:rest) =
       let inherited = IntSet.member pos pending
           hits =
-            [ (term, after, inherited || negativeBefore previous || negativeAfter term (filter (/= ",") after))
-            | term <- allNeedles, Just after <- [stripPrefix term wordsHere]
+            [ (term, extent, inherited || negativeBefore previous || negativeAfter term (filter (/= ",") after))
+            | term <- allNeedles, Just extent@(_, after) <- [matchEvidence wordsHere term]
             ]
           deniedStarts =
             [ nextPos
-            | (term, after, True) <- hits
-            , let end = pos + length term
+            | (_, (width, after), True) <- hits
+            , let end = pos + width
             , nextPos <- [pos + 1 .. end - 1] <> coordinatedStart end after
             ]
           previousNext = if word == "," then previous else word : take 1 previous
@@ -87,12 +87,31 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
     coordinatedStart end (separator:_) | separator `elem` conjunctions = [end + 1]
     coordinatedStart _ _ = []
 
-    -- A bare list item ends at a separator or the end of the clause. If
-    -- the evidence has its own description, let negativeAfter classify it,
-    -- including the distinction between a diagnosis and missing evidence.
+    -- A prepositional qualifier belongs to its evidence item. Use the
+    -- same endpoint for inherited denial, local status and list position.
+    -- Bound the lookahead even for repeated, overlapping evidence phrases.
+    matchEvidence input term = do
+      rest <- stripPrefix term input
+      let qualifier
+            | prep:detail <- rest, prep `elem` prepositions =
+                1 + length (takeWhile modifierWord (take 12 detail))
+            | otherwise = 0
+      pure (length term + qualifier, drop qualifier rest)
+
+    prepositions =
+      [ "from", "of", "for", "on", "in", "at", "by", "with", "about"
+      , "during", "after", "before", "under", "to", "against", "regarding"
+      ]
+    modifierWord word =
+      word `notElem` ("," : ":" : conjunctions <> auxiliary)
+      && not (startsNegative [word])
+      && word `notElem` ["shows", "reveals", "follows", "attached", "captured", "provided", "available"]
+
+    -- A bare list item ends at a separator or the end of the clause.
+    -- Let negativeAfter classify any independent predicate or diagnosis.
     hasOwnPredicate rest term =
-      case stripPrefix term rest of
-        Just after ->
+      case matchEvidence rest term of
+        Just (_, after) ->
           case dropWhile (`elem` auxiliary) (take 6 (fromMaybe after (stripPrefix [":"] after))) of
             word:_ -> word `notElem` ("," : ":" : conjunctions)
             [] -> False

@@ -823,6 +823,13 @@ main = do
         , "No stack trace, benchmark still pending."
         , "No benchmark, stack trace or measurement was provided."
         , "No benchmark, stack trace was not captured."
+        , "No benchmark, stack trace from the crash, or logs were provided."
+        , "No benchmark, stack trace from the crash, or measurement was provided."
+        , "No benchmark from the run, stack trace for the crash or measurement was available."
+        , "No stack trace, benchmark of the new implementation, or measurement."
+        , "No benchmark, stack trace from the crash was not attached."
+        , "No benchmark, stack trace from the crash."
+        , "No benchmark, stack trace of the memory leak, or measurement."
         , "No benchmark, stack trace:"
         , "No benchmark, root cause: no information yet."
         , "No benchmark, root cause: missing evidence."
@@ -838,6 +845,9 @@ main = do
         [ ("No benchmark, stack trace attached.", SigTechnicalAnalysis, SigEmpirical)
         , ("No benchmark, stack trace is available.", SigTechnicalAnalysis, SigEmpirical)
         , ("No benchmark, stack trace captured.", SigTechnicalAnalysis, SigEmpirical)
+        , ("No benchmark, stack trace from the crash was attached.", SigTechnicalAnalysis, SigEmpirical)
+        , ("No benchmark, stack trace from the crash shows a null dereference.", SigTechnicalAnalysis, SigEmpirical)
+        , ("No benchmark, stack trace from the crash. A stack trace follows.", SigTechnicalAnalysis, SigEmpirical)
         , ("No benchmark, stack trace shows a null dereference.", SigTechnicalAnalysis, SigEmpirical)
         , ("No benchmark, root cause: missing null check.", SigTechnicalAnalysis, SigEmpirical)
         , ("No benchmark, root cause: no synchronization between workers.", SigTechnicalAnalysis, SigEmpirical)
