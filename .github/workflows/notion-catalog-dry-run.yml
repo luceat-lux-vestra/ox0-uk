@@ -58,6 +58,7 @@ jobs:
       github.actor_id == github.repository_owner_id &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
       github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 5

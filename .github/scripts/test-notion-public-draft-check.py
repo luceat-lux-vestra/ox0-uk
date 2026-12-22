@@ -223,6 +223,15 @@ class MainDraftCheck(unittest.TestCase):
         self.check((1, "BLOCKED stage=landing category=http status=403"))
         self.assertTrue(body.closed)
 
+    def test_published_inventory_row_is_rejected(self):
+        self.fixture.rows = [{
+            "object": "page", "id": "30000000-0000-0000-0000-000000000001",
+            "parent": {"type": "data_source_id", "data_source_id": DS},
+            "public_url": "https://example.test/row",
+            "in_trash": False,
+        }]
+        self.check((1, "BLOCKED stage=inventory category=invariant"))
+
 
 
 if __name__ == "__main__":

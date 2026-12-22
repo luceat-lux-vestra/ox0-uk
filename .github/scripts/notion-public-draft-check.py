@@ -78,6 +78,7 @@ def inventory(notion, query, source):
     for row in ans["results"]:
         require(row["object"] == "page" and row["parent"]["type"] == "data_source_id"
                 and uuid_text(row["parent"]["data_source_id"]) == source
+                and row.get("public_url") is None
                 and row["in_trash"] is False)
         ident = uuid_text(row["id"])
         require(ident not in ids)
