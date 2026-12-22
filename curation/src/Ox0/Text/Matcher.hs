@@ -130,12 +130,23 @@ placeholder wordsHere =
   any (\marker -> maybe False qualified (stripPrefix marker wordsHere))
     [["no", "response"], ["n", "a"], ["none"], ["not", "applicable"]]
   where
-    qualified rest = rest `elem`
-      [ [], ["provided"], ["given"], ["available"], ["recorded"], ["submitted"]
-      , ["yet"], ["here"], ["provided", "yet"], ["at", "this", "time"]
-      , ["for", "this", "version"], ["for", "this", "issue"], ["for", "now"]
-      , ["optional"], ["required"]
-      ]
+    qualified rest =
+      case dropWhile (`elem` ["is", "are", "was", "were", "has", "have", "had", "been", "yet"]) rest of
+        action:more | action `elem` reportingActions -> qualifier more
+        remaining -> qualifier remaining
+    qualifier ["for", scope, _] = scope `elem` ["this", "that", "the", "my", "our"]
+    qualifier rest = rest `elem`
+      [ [], ["yet"], ["here"], ["at", "this", "time"], ["for", "now"], ["optional"], ["required"] ]
+
+-- Reporting and verification verbs describe whether a result was obtained.
+-- A failed application action such as "not saved" is itself an observation.
+reportingActions :: [Text]
+reportingActions =
+  [ "available", "known", "recorded", "provided", "reported", "supplied", "specified"
+  , "included", "documented", "given", "captured", "measured", "collected", "submitted"
+  , "stated", "shared", "described", "applicable", "attached", "entered", "listed"
+  , "tested", "verified", "checked", "observed", "confirmed", "evaluated", "validated"
+  ]
 
 pairSuffixes :: [[Text]]
 pairSuffixes = [[], ["behavior"], ["behaviour"], ["result"], ["output"], ["outcome"]]
@@ -245,7 +256,15 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
         -- Two finite predicates before the next explanation indicate
         -- an embedded subject ("whose connection was unstable was ...").
         lexicalRelative = null outer && not (all adverb (drop 1 relativeTail))
-        outer = dropWhile (`notElem` finite) (drop 1 predicate)
+        -- "Configured as a proxy" belongs to the role description.
+        -- An explanation after an evidence status ("not recorded as
+        -- the server was down") cannot supply the item's predicate.
+        outer = nextPredicate (drop 1 predicate)
+        nextPredicate [] = []
+        nextPredicate remaining@(word:more)
+          | word `elem` finite = remaining
+          | word `elem` (reportingActions <> statusAdjectives), "as":_ <- more = []
+          | otherwise = nextPredicate more
         finiteCondition = relative || explicitSubject || not (null outer)
         explicitSubject = case subject of
           word:_ -> word `elem` (determiners <> ["we", "i", "you", "it", "they", "he", "she"])
@@ -258,7 +277,7 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
               outage = any (`isPrefixOf` status)
                 [["unavailable"], ["offline"], ["down"], ["not", "responding"], ["not", "running"]]
           in [":"] `isPrefixOf` boundary && (not (negativeStatus predicate) || outage)
-        stops = [",", ":", "while", "because", "as", "since", "so", "if", "when", "until"] <> conjunctions
+        stops = [",", ":", "while", "because", "since", "so", "if", "when", "until"] <> conjunctions
     temporalWidth [] = 0
     temporalWidth (_:_) = 0
 
@@ -326,10 +345,7 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
             neg:actions | neg `elem` ["not", "never"] ->
               case dropWhile (`elem` (auxiliary <> ["currently", "actually", "ever"])) actions of
                 [] -> True
-                action:_ -> action `elem`
-                  ["available", "known", "recorded", "provided", "reported", "supplied", "specified",
-                   "included", "documented", "given", "captured", "measured", "collected", "submitted",
-                   "stated", "shared", "described", "applicable", "attached", "entered", "listed"]
+                action:_ -> action `elem` reportingActions
             "no":"longer":_ -> negativeStatus predicate
             "no":noun:_ -> noun `elem` ["data", "evidence", "details", "information", "result", "results",
                                       "comparison", "report", "value"]

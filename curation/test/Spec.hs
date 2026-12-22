@@ -859,6 +859,13 @@ main = do
       , "Expected: connected; Actual: the value was never supplied."
       , "Expected: connected; Actual: not yet available."
       , "Expected: connected; Actual: the result was not yet recorded."
+      , "Expected: HTTP 200; Actual: none was provided."
+      , "Expected: HTTP 200; Actual: no response was provided."
+      , "Expected: HTTP 200; Actual: N/A for this platform."
+      , "Expected: HTTP 200; Actual: not yet tested."
+      , "Expected: HTTP 200; Actual: the result has not been verified."
+      , "Expected: HTTP 200; Actual: never observed."
+      , "### Expected behavior\nHTTP 200\n### Actual behavior\nNone has been supplied yet."
       ]) && SigTechnicalAnalysis `elem` detectImpactSignals
         "### Environment\nNot applicable on Windows; crash reproduces on Linux with stack trace.")
 
@@ -997,6 +1004,9 @@ main = do
        , "Benchmark while running that benchmark was not recorded."
        , "Benchmark while running a client that crashes was not recorded."
        , "Stack trace while running a client that crashes was not captured."
+       , "Benchmark while running a client that was configured as a proxy was not recorded."
+       , "Stack trace while running a client that was configured as a proxy was not captured."
+       , "Benchmark while running as a service was not recorded."
        , "Benchmark while running a client that crashes was not recorded as the server was down."
        , "Stack trace while running a client that crashes was not captured as the server was down."
        , "Benchmark while running a client that was offline was not recorded."
@@ -1029,6 +1039,7 @@ main = do
       [ "Benchmark while the service is unavailable was recorded."
       , "Benchmark while the service is not responding has been performed."
       , "Benchmark while running a client that was not responding was recorded."
+      , "Benchmark while running a client that was not configured as a proxy was recorded."
       , "Benchmark while running a client whose connection was unavailable was recorded."
       , "Benchmark while testing a client which was unavailable was recorded."
       , "Benchmark while Redis is slow: was recorded."
