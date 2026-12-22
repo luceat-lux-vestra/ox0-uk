@@ -221,6 +221,26 @@ guard = no_op_steps.index { |step| step["name"] == "Require current main before 
 save = no_op_steps.index { |step| step["name"] == "Save committed Focus state on exact-match no-op fresh run" }
 abort "FAIL: Pages no-op state save lacks an adjacent current-main guard" unless guard && save == guard + 1
 abort "FAIL: Pages no-op guard and cache save conditions differ" unless no_op_steps[guard]["if"] == no_op_steps[save]["if"]
+# The save action can return success after a warning. Require a lookup
+# without fallback keys on both paths, and reject an empty or false hit.
+[[no_op_steps, save], [steps, positions.last]].each do |job, index|
+  write = job.fetch(index)
+  lookup = job.fetch(index + 1)
+  check = job.fetch(index + 2)
+  expected = write.fetch("with")
+  abort "FAIL: Focus state save must use the current attempt" unless
+    write.fetch("uses").start_with?("actions/cache/save@") &&
+    expected.fetch("key") == 'ox0-focus-state-${{ github.run_id }}-${{ github.run_attempt }}'
+  abort "FAIL: Focus state save requires an exact lookup" unless
+    lookup.fetch("uses") == write.fetch("uses").sub("/save@", "/restore@") &&
+    lookup.fetch("if") == write.fetch("if") &&
+    lookup.fetch("with") == expected.merge("lookup-only" => true, "fail-on-cache-miss" => true) &&
+    !expected.key?("restore-keys") && !write["continue-on-error"] && !lookup["continue-on-error"]
+  abort "FAIL: Focus state save must reject a missing or inexact hit" unless
+    check.fetch("if") == "#{write.fetch('if')} && steps.#{lookup.fetch('id')}.outputs.cache-hit != 'true'" &&
+    check.fetch("run").lines.last.strip == "exit 1" && !check["continue-on-error"]
+end
+puts "PASS: Both Focus state save paths verify the exact attempt key"
 puts "PASS: Pages freshness guards and preflight precede publication and durable state changes"
 RUBY
 

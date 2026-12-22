@@ -267,6 +267,22 @@ jobs:
           path: ${{ runner.temp }}/ox0-state
           key: ox0-focus-state-${{ github.run_id }}-${{ github.run_attempt }}
 
+      - name: Look up the saved Focus state by exact key
+        if: steps.curate.outputs.state_committed == 'true'
+        id: saved-focus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ox0-state
+          key: ox0-focus-state-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+
+      - name: Require an exact Focus cache hit
+        if: steps.curate.outputs.state_committed == 'true' && steps.saved-focus.outputs.cache-hit != 'true'
+        run: |
+          echo "::error::The committed Focus cache key could not be verified."
+          exit 1
+
       - name: Upload GitHub Pages artifact
         if: steps.curate.outputs.should_deploy == 'true'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
@@ -320,12 +336,11 @@ jobs:
           canonical="$(jq -er '.site.canonical_url' config/curation.json)"
           shopt -s nocasematch
           # The package serves exactly four files at the root, not under a path prefix.
-          if [[ ! "$canonical" =~ ^https://[^/]+/$ ]]; then
-            echo "::error::The GitHub Pages four-file package requires a root HTTPS canonical URL (https://domain/)."
+          if [[ ! "$canonical" =~ ^https://([A-Za-z0-9.-]+)(:443)?/$ ]]; then
+            echo "::error::The GitHub Pages four-file package requires a root HTTPS URL with an omitted port or port 443."
             exit 1
           fi
-          host="${canonical#*://}"
-          host="${host%/}"
+          host="${BASH_REMATCH[1]}"
           if ! actual="$(gh api "repos/$GH_REPO/pages" --jq '.cname // ""')"; then
             echo "::error::Could not verify the GitHub Pages custom domain through the repository Pages API."
             exit 1
@@ -431,3 +446,19 @@ jobs:
         with:
           path: ${{ runner.temp }}/ox0-state
           key: ox0-focus-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Look up the saved Focus state by exact key
+        if: needs.curate-and-stage.outputs.has_proposed_state == 'true'
+        id: saved-focus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ox0-state
+          key: ox0-focus-state-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+
+      - name: Require an exact Focus cache hit
+        if: needs.curate-and-stage.outputs.has_proposed_state == 'true' && steps.saved-focus.outputs.cache-hit != 'true'
+        run: |
+          echo "::error::The committed Focus cache key could not be verified."
+          exit 1

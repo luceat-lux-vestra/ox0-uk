@@ -529,6 +529,7 @@ main = do
     (all (isLeft . readTitles)
       [ "<rss xmlns:xml='urn:wrong'><channel/></rss>"
       , "<rss><channel xmlns:xmlns='urn:x'/></rss>"
+      , "<rss p:xmlns='urn:test'><channel/></rss>"
       , "<rss xmlns:x='http://www.w3.org/XML/1998/namespace'><channel/></rss>"
       , "<rss xmlns:x=''><channel/></rss>"
       , "<rss xmlns:x='http://www.w3.org/2000/xmlns/'><channel/></rss>"

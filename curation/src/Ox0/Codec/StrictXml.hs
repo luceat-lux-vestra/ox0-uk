@@ -280,7 +280,8 @@ validateTree d el
 -- unqualified attribute whose local name is "xmlns" or "xmlns:prefix".
 checkAttribute :: (Name, Text) -> Either String ()
 checkAttribute (name, value)
-  | name == Name "xmlns" Nothing Nothing = checkBinding ""
+  -- xml-types compares expanded names without their lexical prefix.
+  | isNothing (namePrefix name), name == Name "xmlns" Nothing Nothing = checkBinding ""
   | isNothing (namePrefix name), isNothing (nameNamespace name)
   , Just prefix <- T.stripPrefix "xmlns:" (nameLocalName name) = do
       unless (isNcName prefix && prefix /= "xmlns" && not (T.null value)) $
