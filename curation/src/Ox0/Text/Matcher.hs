@@ -263,11 +263,16 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
         relativeTail = dropWhile (`notElem` relatives) (drop 2 subject)
         relative = not (null relativeTail)
         (description, outer) = break (`elem` finite) (drop 1 predicate)
-        -- Inspect the status before "as". A reason can have its own
-        -- availability status, independent of whether evidence was taken.
+        -- Active perfect ("users have not tested as a proxy") still
+        -- belongs to the embedded subject. A passive or copular denial
+        -- ("was not run", "has not been run") can introduce a reason.
+        -- The action and the availability of the cause are independent.
         explanation = "as" `elem` description && negativeStatus predicate
-          && any (`elem` (statusAdjectives <> reportingActions <> ["performed", "completed"]))
-               (takeWhile (/= "as") description)
+          && case predicate of
+               verb:_ | verb `elem` ["has", "have", "had"] ->
+                 "been" `elem` takeWhile (`elem` ("not" : "never" : auxiliary)) description
+               verb:_ -> verb `elem` finite
+               [] -> False
         lexicalRelative = (null outer || explanation) && case relativeTail of
           pronoun:wordsAfter -> pronoun `elem` ["that", "which", "who"]
             && case dropWhile adverb wordsAfter of

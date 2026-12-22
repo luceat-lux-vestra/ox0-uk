@@ -1064,6 +1064,22 @@ main = do
       && detectImpactSignals "No benchmark from the run while we captured a stack trace."
            == [SigTechnicalAnalysis]
       && detectImpactSignals "Benchmark of the while loop was recorded." == [SigEmpirical])
+  let deniedActions =
+        [ "Benchmark while running a client that crashes " <> status <> action <> " as " <> reason <> "."
+        | status <- ["was not ", "has not been "]
+        , action <- ["run", "attempted", "recorded", "performed", "timed", "executed"]
+        , reason <- ["no test server was available", "the server was down", "an outage was reported"]
+        ]
+      recordedRoles =
+        [ "Benchmark while running a client that " <> subject <> " not " <> action <> " as " <> role <> " was recorded."
+        | subject <- ["users have", "the developers have", "we have", "a user has"]
+        , action <- ["tested", "configured", "used", "verified", "run", "validated"]
+        , role <- ["a proxy", "the primary proxy"]
+        ]
+  assert "causal explanations preserve denials regardless of the evidence verb"
+    (all (null . detectImpactSignals) deniedActions)
+  assert "the embedded subject's negative action does not negate a recorded benchmark"
+    (all ((== [SigEmpirical]) . detectImpactSignals) recordedRoles)
   assert "a full temporal condition preserves the outer positive predicate"
     (all (\body -> detectImpactSignals body == [SigEmpirical])
       [ "Benchmark while the service is unavailable was recorded."
