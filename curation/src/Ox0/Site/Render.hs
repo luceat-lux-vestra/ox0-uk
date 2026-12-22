@@ -332,10 +332,14 @@ renderPublicationRows _ cards = T.intercalate "\n" (map renderOne cards)
             <> " <span aria-hidden=\"true\">·</span> "
             <> escapeHtml (pubHost p)
             <> "</span>"
-        , "                <strong>" <> escapeHtml (pubTitle p) <> "</strong>"
+        , "                <strong" <> langAttr (pubLanguage p) <> ">" <> escapeHtml (pubTitle p) <> "</strong>"
         , "              </a>"
         , "            </li>"
         ]
+      where
+        langAttr rawLang =
+          let trimmed = T.strip rawLang
+           in if T.null trimmed then "" else " lang=\"" <> escapeHtml trimmed <> "\""
 
 renderImpactRows :: Text -> [ImpactCard] -> Text
 renderImpactRows owner [] =
