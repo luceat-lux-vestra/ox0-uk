@@ -774,6 +774,15 @@ main = do
       && all (null . detectImpactSignals) ["### Environment", "### Steps to reproduce\n\n### Stack trace", "Stack trace: none", "Benchmark: N/A"])
   assert "populated form fields preserve the reported evidence"
     (all (`elem` detectImpactSignals filledForm) [SigReproduction, SigExpectedActual, SigEnvironment])
+  let fenced heading opener body closer = detectImpactSignals (T.unlines [heading, "", opener, body, closer])
+  assert "fenced answers require content beyond the optional language tag"
+    (SigTechnicalAnalysis `elem` fenced "### Stack trace" "```" "Exception at Worker.run" "```"
+      && SigTechnicalAnalysis `notElem` detectImpactSignals "### Stack trace\nEnvironment: Linux"
+      && SigTechnicalAnalysis `elem` detectImpactSignals "### Stack trace\n```Exception at Worker.run```"
+      && SigReproduction `elem` fenced "Steps to reproduce:" "```sh" "run test" "```"
+      && SigTechnicalAnalysis `notElem` fenced "### Stack trace" "```hs" "" "```"
+      && SigTechnicalAnalysis `notElem` fenced "### Stack trace" "~~~hs" "_No response_" "~~~"
+      && SigEnvironment `elem` detectImpactSignals "### Stack trace\n```\n```\n### Environment\nLinux")
   assert "expected and actual require affirmative evidence within one comparison"
     (not (any comparison
        [ "No expected or actual output was provided."
@@ -786,9 +795,20 @@ main = do
        , "Expected: N/A; Actual: timeout."
        , "Expected 12ms while actual users are unaffected."
        , "Expected and actual"
+       , "Expected and actual values are missing."
+       , "Expected: ; Actual: timeout."
+       , "Expected: Actual: timeout."
+       , "Expected: ; notes; Actual: timeout."
+       , "Expected: one; Actual: ; unrelated text."
+       , "Expected: one; Actual: _No response_."
+       , "Expected: one; Actual: no data."
+       , "Expected: one; Actual: not recorded."
        ])
      && all comparison ["Expected 12ms; actual 48ms.", "Expected: one, actual: two."
-                        , "Expected 1.5 ms; actual 2.5 ms.", "Expected no error; actual failure."])
+                        , "Expected 1.5 ms; actual 2.5 ms.", "Expected no error; actual failure."
+                        , "Expected: a callback; actual: no callback."
+                        , "Expected output: value; actual output: no output."
+                        , "Expected: no notification; actual: two."])
 
   let hookReport = "Steps to reproduce: register before and after hooks. Expected both callbacks to run. Actual result: neither callback ran. "
         <> "The registration and callback order are identical whether the component is mounted alone or as part of the ordinary settings screen."
@@ -923,6 +943,8 @@ main = do
        , "Stack trace while idle was not captured: the debugger crashed."
        , "Root cause while offline is unknown: investigation continues."
        , "Benchmark while running that benchmark was not recorded."
+       , "Benchmark while running a client that crashes was not recorded."
+       , "Stack trace while running a client that crashes was not captured."
        , "Benchmark while running a client that was offline was not recorded."
        , "Stack trace while running a client that was offline was not captured."
        , "Benchmark while using a client which was offline has not been performed."

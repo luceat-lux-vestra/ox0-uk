@@ -32,7 +32,7 @@ detectImpactSignals :: Text -> [ImpactSignalKey]
 detectImpactSignals body =
   let input = answeredLines allNeedles body
       clauses = map tokenizeClause (T.split (`elem` (".;!?\n\r" :: String)) input)
-      sentences = filter (not . null) (map tokenizeClause (comparisonSentences input))
+      sentences = filter (not . null) (map (intercalate [";"] . map tokenizeClause . T.splitOn ";") (comparisonSentences input))
       pairClauses = concatMap (splitContrast ("while" : contrasts)) (pairLabels sentences)
       tokenizeClause = intercalate [":"] . map commaList . T.splitOn ":"
       commaList = intercalate [","] . map tokenize . T.splitOn ","
@@ -70,16 +70,32 @@ answeredLines needles = T.unlines . go . filter (not . T.null) . map T.strip . T
   where
     labels = needles <> [["expected", "and", "actual"], ["expected", "vs", "actual"], ["expected", "actual"]]
              <> [key : suffix | key <- ["expected", "actual"], suffix <- pairSuffixes]
-    heading line = "#" `T.isPrefixOf` line || tokenize line `elem` labels
+    label line = tokenize line `elem` labels
+    heading line = ("#" `T.isPrefixOf` line && " " `T.isPrefixOf` T.dropWhile (== '#') line)
+                   || label (fst (T.breakOn ":" line))
     go [] = []
     go (line:rest)
-      | not (heading line) = line : go rest
-      | answer:more <- rest, not (heading answer) =
-          if null (tokenize answer) || placeholder (tokenize answer)
-            then go more
-            else (T.dropWhileEnd (== ':') line <> ": " <> answer) : go more
-      | tokenize line `elem` labels = go rest
-      | otherwise = line : go rest
+      | not (label line) = line : go rest
+      | opener:more <- rest, Just marker <- fence opener =
+          let (code, remaining) = break (closes marker) more
+          in answer line (T.unwords code) (drop 1 remaining)
+      | value:more <- rest, not (heading value) = answer line value more
+      | otherwise = go rest
+
+    answer line value more
+      | null tokens || placeholder tokens = go more
+      | otherwise = (T.dropWhileEnd (== ':') line <> ": " <> value) : go more
+      where tokens = tokenize value
+
+    -- A fenced answer starts after the info string and ends at a
+    -- matching fence of at least the opening width.
+    fence line = do
+      (c, _) <- T.uncons line
+      let (marker, info) = T.span (== c) line
+      if c `elem` ['`', '~'] && T.replicate 3 (T.singleton c) `T.isPrefixOf` marker && not (T.any (== c) info)
+        then Just (c, marker)
+        else Nothing
+    closes (c, marker) line = marker `T.isPrefixOf` line && T.all (== c) line
 
 placeholder :: [Text] -> Bool
 placeholder wordsHere = wordsHere `elem` [["no", "response"], ["n", "a"], ["none"], ["not", "applicable"]]
@@ -170,7 +186,7 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
       | not activity && any namesEvidence (tails subject) = 0
       | null predicate = 1 + modifierLength True context
       | null outer && runtimeHeading = 1 + length context
-      | activity && not relative = 1 + length subject
+      | activity && (not relative || lexicalRelative) = 1 + length subject
       | finiteCondition = 1 + length context - length outer
       | otherwise = 1 + length subject
       where
@@ -184,7 +200,11 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
         -- A relative clause binds the first predicate to the activity's
         -- object ("a client that was offline"). An explanation after the
         -- evidence status must not shift that status to a later verb.
-        relative = any (`elem` relatives) (drop 2 subject)
+        -- If the relative clause already contains a verb ("that
+        -- crashes"), the only remaining predicate describes the item.
+        relativeTail = dropWhile (`notElem` relatives) (drop 2 subject)
+        relative = not (null relativeTail)
+        lexicalRelative = null outer && not (all adverb (drop 1 relativeTail))
         outer = dropWhile (`notElem` finite) (drop 1 predicate)
         finiteCondition = relative || explicitSubject || not (null outer)
         explicitSubject = case subject of
@@ -247,9 +267,16 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
           detail `elem` ["information", "details", "data", "evidence", "analysis", "diagnosis"]
             && describesEvidenceStatus rest
     negativeAfter [key] rest | key `elem` ["expected", "actual"] =
-      let value = fromMaybe rest (stripPrefix [":"] rest)
-      in null value || any (`isPrefixOf` value) [["n", "a"], ["none"], ["not", "applicable"]]
-         || (not (["no", "error"] `isPrefixOf` value) && negativeStatus value)
+      -- A following field cannot supply the missing value. An observed
+      -- absence ("no callback") is a value, unlike missing report data.
+      let value = takeWhile (`notElem` [";", "expected", "actual"]) $
+                    take 24 (fromMaybe rest (stripPrefix [":"] rest))
+          denied = case value of
+            "no":noun:_ -> noun `elem` ["data", "evidence", "details", "information", "result", "results",
+                                      "comparison", "report", "value", "longer"]
+            _:_ -> negativeStatus value
+            [] -> True
+      in placeholder value || all (`elem` [":", "vs", "versus", "and", "or"]) value || denied
     negativeAfter _ (":":rest) = placeholder rest || negativeStatus rest
     negativeAfter _ rest = negativeStatus rest
 
