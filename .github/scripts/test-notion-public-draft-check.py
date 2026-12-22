@@ -1,7 +1,9 @@
+from email.message import Message
 from io import BytesIO
 from pathlib import Path
 import runpy
 from urllib.error import HTTPError
+from urllib.response import addinfourl
 import unittest
 from unittest.mock import patch
 
@@ -126,6 +128,56 @@ class MainDraftCheck(unittest.TestCase):
                 setattr(self.fixture, field, True)
                 self.check((1, f"BLOCKED stage={stage} category=invariant"))
                 self.assertEqual(self.queries, 0)
+
+    @staticmethod
+    def inventory_row(number):
+        return {"object": "page", "id": f"30000000-0000-0000-0000-{number:012d}",
+                "in_trash": False, "parent": {"type": "data_source_id", "data_source_id": DS}}
+
+    def test_inventory_bound_is_inclusive_and_fails_closed(self):
+        self.fixture.rows = [self.inventory_row(i) for i in range(25)]
+        self.check((0, "PASS readonly=true draft=true rows=25 writes=0"))
+        self.fixture.rows.append(self.inventory_row(25))
+        self.check((1, "BLOCKED stage=inventory category=invariant"))
+
+    def test_duplicate_or_wrong_parent_rows_are_rejected(self):
+        row = self.inventory_row(1)
+        wrong_parent = dict(self.inventory_row(2),
+                            parent={"type": "data_source_id", "data_source_id": LANDING})
+        for rows in ([row, row.copy()], [row, wrong_parent]):
+            with self.subTest(rows=rows):
+                self.fixture.rows = rows
+                self.check((1, "BLOCKED stage=inventory category=invariant"))
+
+    def test_schema_mismatch_stops_before_inventory(self):
+        def invalid_schema(data, method, path):
+            if path == "/data_sources/" + DS:
+                data["properties"]["Repository"]["type"] = "rich_text"
+            return data
+
+        self.transform = invalid_schema
+        self.check((1, "BLOCKED stage=schema category=invariant"))
+        self.assertEqual(self.queries, 0)
+
+    def test_http_redirect_is_never_followed(self):
+        transport = INSPECT.__globals__["web"]
+        requests = []
+
+        class RedirectFixture(transport.HTTPSHandler):
+            def https_open(self, request):
+                requests.append(request.full_url)
+                headers = Message()
+                headers["Location"] = "https://unexpected.invalid/"
+                response = addinfourl(BytesIO(b"redirect"), headers, request.full_url, 302)
+                response.msg = "Found"
+                return response
+
+        build_opener = transport.build_opener
+        with patch.object(transport, "build_opener",
+                          side_effect=lambda *handlers: build_opener(*handlers, RedirectFixture())):
+            self.assertEqual(INSPECT(self.env),
+                             (1, "BLOCKED stage=landing category=http status=302"))
+        self.assertEqual(requests, ["https://api.notion.com/v1/pages/" + LANDING])
 
     def test_incomplete_inventory_is_a_failure(self):
         self.fixture.incomplete = True

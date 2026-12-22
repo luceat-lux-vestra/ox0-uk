@@ -1,14 +1,17 @@
-# Ox0 Hub: one-time initial catalog seed
+# Ox0 Hub: read-only draft inspection and future seed
 
-One protected owner run reads the completed EP public manifest, checks current
-anonymous GitHub metadata, verifies the unpublished target is empty, inserts,
-and reads all inserted rows back. It does not publish the page. It never adopts,
-changes, archives, or deletes existing rows. It stops before any mutation on
-ambiguous/incomplete inventory, unexpected source schema, or metadata mismatch.
+## Future one-time initial seed (not enabled)
+
+The earlier writer design is a future requirement, not an instruction to run.
+A separately reviewed protected owner run would read the completed EP public
+manifest, check current anonymous GitHub metadata, verify the unpublished target
+is empty, insert, and read all inserted rows back. It must not publish the page,
+adopt, change, archive, or delete existing rows. It must stop before any mutation
+on ambiguous/incomplete inventory, unexpected source schema, or metadata mismatch.
 An API error after a successful insert may leave a partially seeded **draft**:
 do not retry, publish, or clean up automatically. Review the unpublished target.
 
-Before the first run, prepare an unshared, unpublished top-level landing page
+Before a separately approved seed run, prepare an unshared, unpublished top-level landing page
 with one new regular Project Catalog child database/data source. Do not copy the
 working catalog, use linked views, add templates, or edit the target while the
 run is active. The source schema must contain exactly Name (Title), Repository
