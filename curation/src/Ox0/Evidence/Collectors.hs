@@ -1266,7 +1266,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
 
         goPage page hasAny countAcc daysAcc seenAcc changeAcc warnsAcc
           | page > maxCommitPages =
-              pure (CommitActivityResult (Just countAcc, daysAcc, CommitCountLowerBound) changeAcc (reverse warnsAcc) CommitPageCapReached)
+              pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse warnsAcc) CommitPageCapReached)
           | otherwise = do
               let url = baseUrl <> "&page=" <> T.pack (show page)
               res <- budgetedRequest ctx (mkGetRequest url hdrs (2 * 1024 * 1024) (10 * 1000 * 1000))
@@ -1282,6 +1282,9 @@ fetchProjectEvidence pol now ctx mToken projects = do
                           nextCount    = countAcc + toInteger (length unique)
                           nextDays     = Set.union daysAcc (Set.fromList (map (utctDay . snd) unique))
                           nextHasAny   = hasAny || not (null dated)
+                          result
+                            | null nextWarns = (Just nextCount, nextDays, ExactCommitCount)
+                            | otherwise = partialResult nextHasAny nextCount nextDays
                           nextWarns    =
                             if malformed
                               then CollectionWarning url "malformed commit record(s) missing valid commit date" : warnsAcc
@@ -1289,7 +1292,7 @@ fetchProjectEvidence pol now ctx mToken projects = do
                       -- Even at the score cap, a later page can contain a
                       -- newer author date and a better public subject.
                       in if length arr < 100
-                           then pure (CommitActivityResult (Just nextCount, nextDays, if null nextWarns then ExactCommitCount else CommitCountLowerBound) nextChange (reverse nextWarns) CommitPageCapNotReached)
+                           then pure (CommitActivityResult result nextChange (reverse nextWarns) CommitPageCapNotReached)
                            else goPage (page + 1) nextHasAny nextCount nextDays nextSeen nextChange nextWarns
                     Left err -> pure (CommitActivityResult (partialResult hasAny countAcc daysAcc) changeAcc (reverse (CollectionWarning url (T.pack err) : warnsAcc)) CommitPageCapNotReached)
                 Right resp | hresStatus resp == 409 && page == 1 -> pure (CommitActivityResult (Just 0, Set.empty, ExactCommitCount) changeAcc (reverse warnsAcc) CommitPageCapNotReached)

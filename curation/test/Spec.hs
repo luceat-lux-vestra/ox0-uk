@@ -757,6 +757,39 @@ main = do
     (all (elem SigMeasurement . detectImpactSignals) ["24ms.", "1.5 GB.", ".5 sec"]
       && all (notElem SigMeasurement . detectImpactSignals) ["24ms...", "1.2.3 GB", "3..2ms", "1.5 GB..."])
 
+  let emptyForm = T.unlines
+        [ "### Steps to reproduce", "", "_No response_", "### Expected behavior", "N/A"
+        , "### Actual behavior", "None", "### Environment", "_No response_"
+        , "### Stack trace", "", "_No response_", "### Benchmark", "_No response_"
+        , "```", "placeholder", "```", T.replicate 30 "details "
+        ]
+      filledForm = T.unlines
+        [ "### Steps to reproduce", "", "Open the editor", "### Expected behavior", "Save succeeds"
+        , "### Actual behavior", "The editor hangs", "### Environment", "Linux"
+        ]
+      comparison = elem SigExpectedActual . detectImpactSignals
+  assert "blank form headings and placeholder answers supply no affirmative evidence"
+    (detectImpactSignals emptyForm == [SigCodeBlock]
+      && fst (scoreImpactBody (polImpact pol) emptyForm) < impMinScore (polImpact pol)
+      && all (null . detectImpactSignals) ["### Environment", "### Steps to reproduce\n\n### Stack trace", "Stack trace: none", "Benchmark: N/A"])
+  assert "populated form fields preserve the reported evidence"
+    (all (`elem` detectImpactSignals filledForm) [SigReproduction, SigExpectedActual, SigEnvironment])
+  assert "expected and actual require affirmative evidence within one comparison"
+    (not (any comparison
+       [ "No expected or actual output was provided."
+       , "The fix works as expected. Actual users are unaffected."
+       , "Expected a callback but actual output was not recorded."
+       , "Expected a callback but actual output differed."
+       , "No benchmark or expected vs actual was provided."
+       , "Expected result was unknown; actual result was 17."
+       , "Expected 12ms; actual result was not recorded."
+       , "Expected: N/A; Actual: timeout."
+       , "Expected 12ms while actual users are unaffected."
+       , "Expected and actual"
+       ])
+     && all comparison ["Expected 12ms; actual 48ms.", "Expected: one, actual: two."
+                        , "Expected 1.5 ms; actual 2.5 ms.", "Expected no error; actual failure."])
+
   let hookReport = "Steps to reproduce: register before and after hooks. Expected both callbacks to run. Actual result: neither callback ran. "
         <> "The registration and callback order are identical whether the component is mounted alone or as part of the ordinary settings screen."
       impactConfig = polImpact pol
@@ -843,6 +876,7 @@ main = do
 
   let independentClauses =
         [ ("No benchmark, stack trace attached.", SigTechnicalAnalysis, SigEmpirical)
+        , ("No benchmark while running a client that captured a stack trace was provided.", SigTechnicalAnalysis, SigEmpirical)
         , ("No benchmark, stack trace is available.", SigTechnicalAnalysis, SigEmpirical)
         , ("No benchmark, stack trace captured.", SigTechnicalAnalysis, SigEmpirical)
         , ("No benchmark, stack trace from the crash was attached.", SigTechnicalAnalysis, SigEmpirical)
@@ -888,6 +922,7 @@ main = do
        , "Benchmark while offline was not recorded: the profiler crashed."
        , "Stack trace while idle was not captured: the debugger crashed."
        , "Root cause while offline is unknown: investigation continues."
+       , "Benchmark while running that benchmark was not recorded."
        , "Benchmark while running a client that was offline was not recorded."
        , "Stack trace while running a client that was offline was not captured."
        , "Benchmark while using a client which was offline has not been performed."
@@ -1744,7 +1779,8 @@ main = do
     (all ((== "Verify dashboard recovery <report>") . fcardRecentChange) (csdFocus (ebSiteData mixedCommits)))
   assert "Focus does not publish cumulative downloads"
     (not (any (T.isInfixOf "downloads") (focusEvidence mixedCommits)))
-  let collectDatedFocus times pushTime releaseTime =
+  let collectDatedFocus times = collectFocusPayload (commitPayload times)
+      collectFocusPayload payload pushTime releaseTime =
         let iso ts = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" ts)
             datedRepos = TE.encodeUtf8 (T.replace nowIso (iso pushTime) (TE.decodeUtf8 reposJson))
             releaseBody :: UTCTime -> BS.ByteString
@@ -1756,7 +1792,7 @@ main = do
               ]))
             transport = HttpTransport $ \req -> case hreqUrl req of
               u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] datedRepos))
-              u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] (commitPayload times)))
+              u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] payload))
               u | "/releases/latest" `T.isInfixOf` u ->
                 pure (Right (maybe (HttpResponse 404 [] "") (HttpResponse 200 [] . releaseBody) releaseTime))
               _ -> runHttpRequest mockCollectorTransport req
@@ -1767,6 +1803,12 @@ main = do
         in not (null cards) && all ((== score) . fcardScoreMp) cards
       oldRelease = addUTCTime (negate (42 * 86400)) now
       stalePush = addUTCTime (negate (91 * 86400)) now
+  (undatedFocus, _) <- collectFocusPayload "[{}]" now (Just now)
+  (emptyFocus, _) <- collectDatedFocus [] now (Just now)
+  assert "undated commit records are unavailable but a verified empty history is exact zero"
+    (not (null (focusEvidence undatedFocus)) && not (null (focusEvidence emptyFocus))
+      && all (T.isInfixOf "commit activity unavailable") (focusEvidence undatedFocus)
+      && all (T.isInfixOf "0 commits in the last") (focusEvidence emptyFocus))
   (sameDayFocus, _) <- collectDatedFocus [now, now] now Nothing
   (twoDayFocus, _) <- collectDatedFocus [now, addUTCTime (-86400) now] now Nothing
   assert "Focus rewards and decays independent observed commit days"

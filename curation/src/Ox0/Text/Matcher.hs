@@ -30,17 +30,21 @@ data ImpactSignalKey
 -- | Linear-time detection of evidence quality signals in an upstream issue/PR body.
 detectImpactSignals :: Text -> [ImpactSignalKey]
 detectImpactSignals body =
-  let clauses = map tokenizeClause (T.split (`elem` (".;!?\n\r" :: String)) body)
+  let input = answeredLines allNeedles body
+      clauses = map tokenizeClause (T.split (`elem` (".;!?\n\r" :: String)) input)
+      sentences = filter (not . null) (map tokenizeClause (comparisonSentences input))
+      pairClauses = concatMap (splitContrast ("while" : contrasts)) (pairLabels sentences)
       tokenizeClause = intercalate [":"] . map commaList . T.splitOn ":"
       commaList = intercalate [","] . map tokenize . T.splitOn ","
       -- Contrast starts a new evidence clause. Neither lookahead nor a
       -- pending denial from the previous clause can cross that boundary.
-      evidenceClauses = concatMap splitContrast clauses
-      splitContrast wordsHere =
-        let (before, rest) = break (`elem` ["but", "whereas", "though", "although", "however"]) wordsHere
+      evidenceClauses = concatMap (splitContrast contrasts) clauses
+      contrasts = ["but", "whereas", "though", "although", "however"]
+      splitContrast boundaries wordsHere =
+        let (before, rest) = break (`elem` boundaries) wordsHere
         in before : case rest of
              [] -> []
-             _:after -> splitContrast after
+             _:after -> splitContrast boundaries after
       reproduction = ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]
       technical = ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]
       environment = ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]
@@ -48,10 +52,10 @@ detectImpactSignals body =
       allNeedles = map tokenize (reproduction <> technical <> environment <> empirical)
       matches phrases =
         let needles = map tokenize phrases
-        in any (hasAffirmativePhrase allNeedles needles) evidenceClauses
+        in not (all (null . affirmativePositions allNeedles needles) evidenceClauses)
   in concat
     [ [SigReproduction      | matches reproduction]
-    , [SigExpectedActual    | hasExpectedActual (concatMap (filter (`notElem` [":", ","])) clauses)]
+    , [SigExpectedActual    | any (hasExpectedActual allNeedles) pairClauses]
     , [SigTechnicalAnalysis | matches technical]
     , [SigEnvironment       | matches environment]
     , [SigEmpirical         | matches empirical]
@@ -59,17 +63,58 @@ detectImpactSignals body =
     , [SigMeasurement       | hasNumericMeasurement body]
     ]
 
+-- Issue forms put headings and answers on separate lines. Keep the
+-- association across blank lines without borrowing a later section.
+answeredLines :: [[Text]] -> Text -> Text
+answeredLines needles = T.unlines . go . filter (not . T.null) . map T.strip . T.lines
+  where
+    labels = needles <> [["expected", "and", "actual"], ["expected", "vs", "actual"], ["expected", "actual"]]
+             <> [key : suffix | key <- ["expected", "actual"], suffix <- pairSuffixes]
+    heading line = "#" `T.isPrefixOf` line || tokenize line `elem` labels
+    go [] = []
+    go (line:rest)
+      | not (heading line) = line : go rest
+      | answer:more <- rest, not (heading answer) =
+          if null (tokenize answer) || placeholder (tokenize answer)
+            then go more
+            else (T.dropWhileEnd (== ':') line <> ": " <> answer) : go more
+      | tokenize line `elem` labels = go rest
+      | otherwise = line : go rest
+
+placeholder :: [Text] -> Bool
+placeholder wordsHere = wordsHere `elem` [["no", "response"], ["n", "a"], ["none"], ["not", "applicable"]]
+
+pairSuffixes :: [[Text]]
+pairSuffixes = [[], ["behavior"], ["behaviour"], ["result"], ["output"], ["outcome"]]
+
+-- A decimal point is not a sentence boundary. The comparison scan only
+-- needs token positions, so keep each decimal as a single numeric token.
+comparisonSentences :: Text -> [Text]
+comparisonSentences = T.split (`elem` (".!?\n\r" :: String)) . T.pack . go . T.unpack
+  where
+    go (a:'.':b:rest) | isDigit a && isDigit b = a : go (b:rest)
+    go (c:rest) = c : go rest
+    go [] = []
+
+-- Adjacent, explicitly labelled report fields are a single comparison.
+pairLabels :: [[Text]] -> [[Text]]
+pairLabels (first@("expected":_):second@("actual":rest):more)
+  | any (\suffix -> (suffix <> [":"]) `isPrefixOf` rest) pairSuffixes =
+      (first <> second) : pairLabels more
+pairLabels (sentence:rest) = sentence : pairLabels rest
+pairLabels [] = []
+
 -- Recognize direct denials and pending evidence in the same short clause.
 -- This is deliberately a local deterministic heuristic, not a prose classifier:
 -- an explicitly absent occurrence must not hide a separate, affirmative one.
-hasAffirmativePhrase :: [[Text]] -> [[Text]] -> [Text] -> Bool
-hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
+affirmativePositions :: [[Text]] -> [[Text]] -> [Text] -> [Int]
+affirmativePositions allNeedles needles = go 0 [] IntSet.empty
   where
     -- Walk every token so overlapping terms can provide distinct signals.
     -- A denied term can suppress its interior and the next coordinated term.
     -- Keep separators for list positions, but inspect the surrounding words
     -- for negation without counting commas against the lookaround window.
-    go _ _ _ [] = False
+    go _ _ _ [] = []
     go pos previous pending wordsHere@(word:rest) =
       let inherited = IntSet.member pos pending
           hits =
@@ -80,12 +125,23 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
             [ nextPos
             | (_, (width, after), True) <- hits
             , let end = pos + width
-            , nextPos <- [pos + 1 .. end - 1] <> coordinatedStart end after
+            , let inheritedWidth = denialWidth (take width wordsHere)
+            , nextPos <- [pos + 1 .. pos + inheritedWidth - 1] <> coordinatedStart end after
             ]
           previousNext = if word == "," then previous else word : take 1 previous
           pendingNext = IntSet.delete pos pending `IntSet.union` IntSet.fromList deniedStarts
-      in any (\(term, _, denied) -> not denied && term `elem` needles) hits
-         || go (pos + 1) previousNext pendingNext rest
+          positive = any (\(term, _, denied) -> not denied && term `elem` needles) hits
+      in [pos | positive] <> go (pos + 1) previousNext pendingNext rest
+
+    -- A relative assertion has its own polarity. A determiner directly
+    -- after the activity ("running that benchmark") stays in the noun phrase.
+    denialWidth tokens
+      | (prefix, "while":_:_:rest) <- break (== "while") tokens
+      , (object, _:assertion) <- break (`elem` relatives) rest
+      , not (any (`elem` ["no", "not", "never", "without"]) assertion) =
+          length prefix + 3 + length object
+      | otherwise = length tokens
+    relatives = ["that", "which", "who", "whose", "where"]
 
     conjunctions = ["or", "nor", "and"]
     coordinatedStart end (",":conjunction:_) | conjunction `elem` conjunctions = [end + 2]
@@ -128,7 +184,7 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
         -- A relative clause binds the first predicate to the activity's
         -- object ("a client that was offline"). An explanation after the
         -- evidence status must not shift that status to a later verb.
-        relative = any (`elem` ["that", "which", "who", "whose", "where"]) (drop 1 subject)
+        relative = any (`elem` relatives) (drop 2 subject)
         outer = dropWhile (`notElem` finite) (drop 1 predicate)
         finiteCondition = relative || explicitSubject || not (null outer)
         explicitSubject = case subject of
@@ -190,7 +246,11 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
       , detail `notElem` ["currently", "yet", "now", "today", "here"] =
           detail `elem` ["information", "details", "data", "evidence", "analysis", "diagnosis"]
             && describesEvidenceStatus rest
-    negativeAfter _ (":":rest) = negativeStatus rest
+    negativeAfter [key] rest | key `elem` ["expected", "actual"] =
+      let value = fromMaybe rest (stripPrefix [":"] rest)
+      in null value || any (`isPrefixOf` value) [["n", "a"], ["none"], ["not", "applicable"]]
+         || (not (["no", "error"] `isPrefixOf` value) && negativeStatus value)
+    negativeAfter _ (":":rest) = placeholder rest || negativeStatus rest
     negativeAfter _ rest = negativeStatus rest
 
     -- In contrast, "missing data validation" names a concrete component.
@@ -219,15 +279,24 @@ phraseInTokens phrase tokens =
   let needle = tokenize phrase
   in not (null needle) && isSublist needle tokens
 
--- Treat these words as paired evidence only when 'actual' follows 'expected'
--- within a short description, not when the words appear independently.
-hasExpectedActual :: [Text] -> Bool
-hasExpectedActual = go (0 :: Int)
+-- Both fields must survive the same denial checks as other evidence.
+-- Merge the two ordered position lists without rescanning the sentence.
+hasExpectedActual :: [[Text]] -> [Text] -> Bool
+hasExpectedActual needles sentence = nearby (positions "expected") (positions "actual")
   where
-    go _ [] = False
-    go _ ("expected":rest) = go 24 rest
-    go remaining ("actual":_) | remaining > 0 = True
-    go remaining (_:rest) = go (max 0 (remaining - 1)) rest
+    fields (key:label:rest)
+      | key `elem` ["expected", "actual"], [label] `elem` pairSuffixes = key : fields rest
+    fields (word:rest) = word : fields rest
+    fields [] = []
+    allTerms = ["expected"] : ["actual"] : needles
+    normalized = fields sentence
+    positions key = affirmativePositions allTerms [[key]] normalized
+    nearby [] _ = False
+    nearby _ [] = False
+    nearby starts@(start:more) ends@(end:later)
+      | end <= start = nearby starts later
+      | end - start > 24 = nearby more ends
+      | otherwise = True
 
 -- | Detects concrete quantitative units such as "24ms", "38%", "412 MiB", "1.5 GB", "1200 rps".
 hasNumericMeasurement :: Text -> Bool

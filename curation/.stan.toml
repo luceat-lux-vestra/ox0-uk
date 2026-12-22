@@ -35,11 +35,11 @@ ignore = [
   { id = "OBS-STAN-0213-/hPTZl-1172:5" },
   { id = "OBS-STAN-0213-/hPTZl-1181:5" },
   { id = "OBS-STAN-0213-/hPTZl-1195:8" },
-  { id = "OBS-STAN-0213-/hPTZl-1310:9" },
-  { id = "OBS-STAN-0213-/hPTZl-1358:9" },
-  { id = "OBS-STAN-0213-/hPTZl-1479:5" },
-  { id = "OBS-STAN-0213-/hPTZl-1557:7" },
-  { id = "OBS-STAN-0213-/hPTZl-1719:33" },
+  { id = "OBS-STAN-0213-/hPTZl-1313:9" },
+  { id = "OBS-STAN-0213-/hPTZl-1361:9" },
+  { id = "OBS-STAN-0213-/hPTZl-1482:5" },
+  { id = "OBS-STAN-0213-/hPTZl-1560:7" },
+  { id = "OBS-STAN-0213-/hPTZl-1722:33" },
   # src/Ox0/Net/Uri.hs
   { id = "OBS-STAN-0213-t7Dg6a-146:16" },
   { id = "OBS-STAN-0213-t7Dg6a-148:5" },
@@ -63,8 +63,8 @@ ignore = [
   { id = "OBS-STAN-0213-8tzOCF-279:13" },
   { id = "OBS-STAN-0213-8tzOCF-285:23" },
   # src/Ox0/Text/Matcher.hs
-  { id = "OBS-STAN-0213-KmNB49-250:13" },
-  { id = "OBS-STAN-0213-KmNB49-261:9" },
+  { id = "OBS-STAN-0213-KmNB49-319:13" },
+  { id = "OBS-STAN-0213-KmNB49-330:9" },
 ]
 
 # Stan static analysis configuration for ox0-curation.
