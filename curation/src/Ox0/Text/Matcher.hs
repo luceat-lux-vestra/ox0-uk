@@ -268,9 +268,8 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
         -- cannot describe the singular benchmark. In "crashes has not
         -- completed as ..." the denial already applies to the benchmark.
         embeddedPlural = case (predicate, outer) of
-          (first:_, second:_) -> first `elem` ["are", "were", "have", "has", "had", "do", "does", "did"]
+          (first:_, second:_) -> first `elem` ["are", "were", "have", "do"]
             && second `elem` ["is", "was", "has", "does", "remains"]
-            && not (null subject && first `elem` ["are", "were"])
           ([], _) -> False
           (_:_, []) -> False
         explanation = "as" `elem` description && negativeStatus predicate && not embeddedPlural
