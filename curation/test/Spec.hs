@@ -856,6 +856,7 @@ main = do
       , "### Expected\nHTTP 200\n### Actual\nNo response for the operation."
       , "Expected: invalid input rejected; Actual: the value was not validated by the server."
       , "Expected: failure; Actual: output was not checked by the client."
+      , "Expected: accepted; Actual: the value was not validated by the API server on startup."
       ] && not (any comparison
       [ "Expected: HTTP 200; Actual: _No response_."
       , "Expected: HTTP 200; Actual: no response provided."
@@ -868,6 +869,12 @@ main = do
       , "Expected: HTTP 200; Actual: none was completed."
       , "Expected: HTTP 200; Actual: none remains available."
       , "Expected: HTTP 200; Actual: none is still available."
+      , "Expected: OK; Actual: N/A for this browser."
+      , "Expected: HTTP 200; Actual: N/A for this build."
+      , "### Expected\nOK\n### Actual\nN/A for this build"
+      , "Expected: OK; Actual: not applicable for this OS."
+      , "Expected: HTTP 200; Actual: the result was not verified by the backend team."
+      , "Expected: HTTP 200; Actual: the result was not verified by the server administrator."
       , "Expected: HTTP 200; Actual: the result was not verified by the reporter."
       , "Expected: HTTP 200; Actual: not tested by the author."
       , "Expected: HTTP 200; Actual: no response was provided."
@@ -876,8 +883,10 @@ main = do
       , "Expected: HTTP 200; Actual: the result has not been verified."
       , "Expected: HTTP 200; Actual: never observed."
       , "### Expected behavior\nHTTP 200\n### Actual behavior\nNone has been supplied yet."
-      ]) && SigTechnicalAnalysis `elem` detectImpactSignals
-        "### Environment\nNot applicable on Windows; crash reproduces on Linux with stack trace.")
+      ]) && all (elem SigTechnicalAnalysis . detectImpactSignals)
+        [ "### Environment\nNot applicable on Windows; crash reproduces on Linux with stack trace."
+        , "### Environment\nNot applicable for Windows; crash reproduces on Linux with stack trace."
+        ])
 
   let hookReport = "Steps to reproduce: register before and after hooks. Expected both callbacks to run. Actual result: neither callback ran. "
         <> "The registration and callback order are identical whether the component is mounted alone or as part of the ordinary settings screen."
@@ -1017,6 +1026,8 @@ main = do
        , "Benchmark while running a client that was configured as a proxy was not recorded."
        , "Stack trace while running a client that was configured as a proxy was not captured."
        , "Benchmark while running as a service was not recorded."
+       , "Benchmark while running a client that users have configured was not recorded."
+       , "Stack trace while running a client that users have configured as a proxy was not captured."
        , "Benchmark while running a client that crashes was not performed as the server was down."
        , "Stack trace while running a client which crashes was not attached as logging was disabled."
        , "Benchmark while running a client that crashes was not recorded as the server was down."
@@ -1052,6 +1063,8 @@ main = do
       , "Benchmark while the service is not responding has been performed."
       , "Benchmark while running a client that was not responding was recorded."
       , "Benchmark while running a client that was not configured as a proxy was recorded."
+      , "Benchmark while running a client that users have not configured was recorded."
+      , "Benchmark while running a client that users have not configured as a proxy was recorded."
       , "Benchmark while running a client whose connection was unavailable was recorded."
       , "Benchmark while testing a client which was unavailable was recorded."
       , "Benchmark while Redis is slow: was recorded."

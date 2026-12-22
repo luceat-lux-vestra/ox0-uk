@@ -140,11 +140,13 @@ placeholder wordsHere =
         remaining -> qualifier remaining
     -- A report qualifier names the form or its scope. In contrast,
     -- "no response for the request" describes an operation.
+    inapplicable = any (`isPrefixOf` wordsHere) [["n", "a"], ["not", "applicable"]]
+    qualifier ["for", scope] = inapplicable || scope == "now"
     qualifier ["for", scope, noun] =
-      scope `elem` ["this", "that", "the", "my", "our"]
-      && noun `elem` ["issue", "report", "field", "question", "section", "platform", "version", "environment"]
+      inapplicable || (scope `elem` ["this", "that", "the", "my", "our"]
+        && noun `elem` ["issue", "report", "field", "question", "section", "platform", "version", "environment"])
     qualifier rest = rest `elem`
-      [ [], ["yet"], ["here"], ["at", "this", "time"], ["for", "now"], ["optional"], ["required"] ]
+      [ [], ["yet"], ["here"], ["at", "this", "time"], ["optional"], ["required"] ]
 
 -- Reporting and verification verbs describe whether a result was obtained.
 -- A failed application action such as "not saved" is itself an observation.
@@ -254,23 +256,23 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
           verb:_ -> "ing" `T.isSuffixOf` verb
           [] -> False
         adverb word = word == "not" || "ly" `T.isSuffixOf` word
-        -- A relative clause binds the first predicate to the activity's
-        -- object ("a client that was offline"). An explanation after the
-        -- evidence status must not shift that status to a later verb.
-        -- If the relative clause already contains a verb ("that
-        -- crashes"), the only remaining predicate describes the item.
+        -- Preserve both finite predicates when the relative has a
+        -- subject, including bare plurals ("that users have configured").
+        -- A causal explanation following an already denied observation
+        -- cannot supply an outer predicate ("not performed as ...").
         relativeTail = dropWhile (`notElem` relatives) (drop 2 subject)
         relative = not (null relativeTail)
-        -- A relative subject can have its own finite predicate ("whose
-        -- connection was unstable"). Otherwise a lexical relative already
-        -- ends at the first predicate, even when an explanation follows it.
-        lexicalRelative = case relativeTail of
+        (description, outer) = break (`elem` finite) (drop 1 predicate)
+        explanation = "as" `elem` description && negativeStatus predicate && not outerReport
+        outerReport = case dropWhile (`elem` auxiliary) outer of
+          action:_ -> action `elem` ("performed" : "completed" : reportingActions)
+          [] -> False
+        lexicalRelative = (null outer || explanation) && case relativeTail of
           pronoun:wordsAfter -> pronoun `elem` ["that", "which", "who"]
             && case dropWhile adverb wordsAfter of
                  [] -> False
                  word:_ -> not (subjectStart word)
           [] -> False
-        outer = dropWhile (`notElem` finite) (drop 1 predicate)
         finiteCondition = relative || explicitSubject || not (null outer)
         subjectStart word = word `elem` (determiners <> ["we", "i", "you", "it", "they", "he", "she"])
         explicitSubject = case subject of
@@ -351,14 +353,16 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
           -- Passive voice can name the application performing the
           -- action. A reporter who did not verify a result is different.
           applicationActor ("by":agent) =
-            case dropWhile (`elem` determiners) agent of
+            -- The head noun distinguishes "the backend team" from
+            -- "the backend" and "the API server on startup".
+            case reverse (takeWhile (`notElem` prepositions) agent) of
               [] -> False
               actor:_ -> actor `elem`
                 ["server", "client", "application", "app", "service", "browser", "backend",
                  "frontend", "api", "system", "validator", "parser", "compiler", "worker"]
           applicationActor [] = False
           applicationActor (_:_) = False
-          denied = case dropWhile (`elem` auxiliary) (take 12 predicate) of
+          denied = case dropWhile (`elem` auxiliary) predicate of
             neg:actions | neg `elem` ["not", "never"] ->
               case dropWhile (`elem` (auxiliary <> ["currently", "actually", "ever"])) actions of
                 [] -> True
