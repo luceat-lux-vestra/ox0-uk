@@ -1070,6 +1070,18 @@ main = do
         , action <- ["run", "attempted", "recorded", "performed", "timed", "executed"]
         , reason <- ["no test server was available", "the server was down", "an outage was reported"]
         ]
+      incompleteActions =
+        [ "Benchmark while running a client that crashes " <> status <> " as " <> reason <> "."
+        | status <- ["has not completed", "has never finished", "did not run", "has not been run",
+                     "was not performed", "has not started", "was never attempted"]
+        , reason <- ["no test server was available", "the server was down", "a dependency was missing"]
+        ]
+      embeddedActions =
+        [ "Benchmark while running a client that " <> subject <> " " <> action <> " as " <> role <> " was recorded."
+        | subject <- ["users", "admins", "developers", "we", "the users"]
+        , action <- ["were not using", "are not using", "have not been using", "have not tested", "have never configured"]
+        , role <- ["a proxy", "the primary proxy"]
+        ]
       recordedRoles =
         [ "Benchmark while running a client that " <> subject <> " not " <> action <> " as " <> role <> " was recorded."
         | subject <- ["users have", "the developers have", "we have", "a user has"]
@@ -1077,9 +1089,9 @@ main = do
         , role <- ["a proxy", "the primary proxy"]
         ]
   assert "causal explanations preserve denials regardless of the evidence verb"
-    (all (null . detectImpactSignals) deniedActions)
+    (all (null . detectImpactSignals) (deniedActions <> incompleteActions))
   assert "the embedded subject's negative action does not negate a recorded benchmark"
-    (all ((== [SigEmpirical]) . detectImpactSignals) recordedRoles)
+    (all ((== [SigEmpirical]) . detectImpactSignals) (recordedRoles <> embeddedActions))
   assert "a full temporal condition preserves the outer positive predicate"
     (all (\body -> detectImpactSignals body == [SigEmpirical])
       [ "Benchmark while the service is unavailable was recorded."

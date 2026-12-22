@@ -124,7 +124,7 @@ answeredLines needles body =
     closes (c, marker) line = marker `T.isPrefixOf` line && T.all (== c) line
 
 finite, auxiliary :: [Text]
-finite = ["is", "are", "was", "were", "has", "have", "had", "remains"]
+finite = ["is", "are", "was", "were", "has", "have", "had", "remains", "do", "does", "did"]
 auxiliary = finite <> ["been", "yet", "still"]
 
 -- Match a whole form marker, including short qualifications. A sentence
@@ -263,16 +263,16 @@ affirmativePositions allNeedles needles = go 0 [] IntSet.empty
         relativeTail = dropWhile (`notElem` relatives) (drop 2 subject)
         relative = not (null relativeTail)
         (description, outer) = break (`elem` finite) (drop 1 predicate)
-        -- Active perfect ("users have not tested as a proxy") still
-        -- belongs to the embedded subject. A passive or copular denial
-        -- ("was not run", "has not been run") can introduce a reason.
-        -- The action and the availability of the cause are independent.
-        explanation = "as" `elem` description && negativeStatus predicate
-          && case predicate of
-               verb:_ | verb `elem` ["has", "have", "had"] ->
-                 "been" `elem` takeWhile (`elem` ("not" : "never" : auxiliary)) description
-               verb:_ -> verb `elem` finite
-               [] -> False
+        -- Use subject agreement across the two predicates. In
+        -- "users were not using ... was recorded" the plural predicate
+        -- cannot describe the singular benchmark. In "crashes has not
+        -- completed as ..." the denial already applies to the benchmark.
+        embeddedPlural = case (predicate, outer) of
+          (first:_, second:_) -> first `elem` ["are", "were", "have", "do"]
+            && second `elem` ["is", "was", "has", "does", "remains"]
+          ([], _) -> False
+          (_:_, []) -> False
+        explanation = "as" `elem` description && negativeStatus predicate && not embeddedPlural
         lexicalRelative = (null outer || explanation) && case relativeTail of
           pronoun:wordsAfter -> pronoun `elem` ["that", "which", "who"]
             && case dropWhile adverb wordsAfter of
