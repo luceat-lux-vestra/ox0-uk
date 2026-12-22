@@ -63,8 +63,8 @@ ignore = [
   { id = "OBS-STAN-0213-8tzOCF-279:13" },
   { id = "OBS-STAN-0213-8tzOCF-285:23" },
   # src/Ox0/Text/Matcher.hs
-  { id = "OBS-STAN-0213-KmNB49-209:13" },
-  { id = "OBS-STAN-0213-KmNB49-220:9" },
+  { id = "OBS-STAN-0213-KmNB49-221:13" },
+  { id = "OBS-STAN-0213-KmNB49-232:9" },
 ]
 
 # Stan static analysis configuration for ox0-curation.

@@ -872,6 +872,18 @@ main = do
            == [SigEmpirical]
       && detectImpactSignals "Benchmark from the run was recorded, but no stack trace was provided."
            == [SigEmpirical])
+  assert "temporal and nominal while preserve the evidence status"
+    (all (\body -> null (detectImpactSignals body) && scoreWithExtra body < impMinScore impactConfig)
+       [ "Root cause of the crash while scrolling is unknown."
+       , "Root cause while scrolling is unknown."
+       , "Benchmark of the while loop was not recorded."
+       , "Benchmark of the while loop was not recorded and no stack trace was attached."
+       ]
+      && detectImpactSignals "Benchmark of the while loop was not recorded, but a stack trace was attached."
+           == [SigTechnicalAnalysis]
+      && detectImpactSignals "No benchmark from the run while we captured a stack trace."
+           == [SigTechnicalAnalysis]
+      && detectImpactSignals "Benchmark of the while loop was recorded." == [SigEmpirical])
   assert "a negative adjective can describe the measured subject without denying the result"
     (all (\body -> detectImpactSignals body == [SigEmpirical])
       [ "Benchmark for the missing data was recorded."

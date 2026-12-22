@@ -12,7 +12,7 @@ module Ox0.Text.Matcher
 
 import Data.Char (isAlphaNum, isDigit)
 import qualified Data.IntSet as IntSet
-import Data.List (intercalate, isPrefixOf, stripPrefix)
+import Data.List (intercalate, isPrefixOf, stripPrefix, tails)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -36,11 +36,21 @@ detectImpactSignals body =
       -- Contrast starts a new evidence clause. Neither lookahead nor a
       -- pending denial from the previous clause can cross that boundary.
       evidenceClauses = concatMap splitContrast clauses
-      splitContrast wordsHere =
-        let (before, rest) = break (`elem` ["but", "while", "whereas", "though", "although", "however"]) wordsHere
-        in before : case rest of
-             [] -> []
-             _:after -> splitContrast after
+      splitContrast = collect []
+      collect acc [] = [reverse acc]
+      collect acc (word:rest)
+        | word `elem` contrasts
+          || (word == "while" && introducesEvidence rest) =
+            reverse acc : splitContrast rest
+        | otherwise = collect (word : acc) rest
+      -- Temporal "while scrolling" and nominal "while loop" stay with
+      -- their subject. A contrast needs another evidence phrase before
+      -- the next status or separator. Bound the search for repeated words.
+      introducesEvidence rest =
+        let lead = takeWhile (`notElem` clauseStops) (take 12 rest)
+        in any (\suffix -> any (`isPrefixOf` suffix) allNeedles) (tails lead)
+      contrasts = ["but", "whereas", "though", "although", "however"]
+      clauseStops = [",", ":", "and", "or", "nor", "while"] <> contrasts <> auxiliary
       reproduction = ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]
       technical = ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]
       environment = ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]
@@ -58,6 +68,9 @@ detectImpactSignals body =
     , [SigCodeBlock         | "```" `T.isInfixOf` body]
     , [SigMeasurement       | hasNumericMeasurement body]
     ]
+
+auxiliary :: [Text]
+auxiliary = ["is", "are", "was", "were", "has", "have", "had", "been", "yet", "still", "remains"]
 
 -- Recognize direct denials and pending evidence in the same short clause.
 -- This is deliberately a local deterministic heuristic, not a prose classifier:
@@ -108,7 +121,7 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
 
     prepositions =
       [ "from", "of", "for", "on", "in", "at", "by", "with", "about"
-      , "during", "after", "before", "under", "to", "against", "regarding"
+      , "while", "during", "after", "before", "under", "to", "against", "regarding"
       ]
     -- "For the missing data" names the subject of a benchmark. In
     -- "from the run missing", missing instead describes its status.
@@ -159,7 +172,6 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
       word `elem` (auxiliary <> ["about", "on", "regarding", "so", "available", "provided", "known", "found"])
 
     negativeStatus = startsNegative . dropWhile (`elem` auxiliary) . take 6
-    auxiliary = ["is", "are", "was", "were", "has", "have", "had", "been", "yet", "still", "remains"]
     -- A leading negator is already evidence of denial; the following verb can
     -- vary. Temporal "no longer occurs" describes a known problem, but "no
     -- longer available" describes missing evidence. Additive "not only" and
