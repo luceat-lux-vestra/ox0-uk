@@ -882,6 +882,9 @@ main = do
        , "Root cause of the crash while offline is unknown."
        , "Root cause of the crash while idle is unknown."
        , "Root cause while disconnected is still unknown."
+       , "Benchmark while Redis is slow: was not recorded."
+       , "Stack trace while Redis is slow: unavailable."
+       , "Root cause while the server is overloaded: unknown."
        , "Benchmark while offline was not recorded: the profiler crashed."
        , "Stack trace while idle was not captured: the debugger crashed."
        , "Root cause while offline is unknown: investigation continues."
@@ -914,6 +917,7 @@ main = do
       , "Benchmark while the service is not responding has been performed."
       , "Benchmark while running a client that was not responding was recorded."
       , "Benchmark while testing a client which was unavailable was recorded."
+      , "Benchmark while Redis is slow: was recorded."
       , "Benchmark while offline was recorded."
       , "I observed a slowdown while running a benchmark."
       ])

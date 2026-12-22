@@ -113,6 +113,7 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
     temporalWidth ("while":rest)
       | not activity && any namesEvidence (tails subject) = 0
       | null predicate = 1 + modifierLength True context
+      | null outer && runtimeHeading = 1 + length context
       | activity && not relative = 1 + length subject
       | finiteCondition = 1 + length context - length outer
       | otherwise = 1 + length subject
@@ -129,18 +130,18 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
         -- evidence status must not shift that status to a later verb.
         relative = any (`elem` ["that", "which", "who", "whose", "where"]) (drop 1 subject)
         outer = dropWhile (`notElem` finite) (drop 1 predicate)
-        finiteCondition = relative || explicitSubject || runtimeHeading || not (null outer)
+        finiteCondition = relative || explicitSubject || not (null outer)
         explicitSubject = case subject of
           word:_ -> word `elem` (determiners <> ["we", "i", "you", "it", "they", "he", "she"])
           [] -> False
-        -- A bare service name can introduce a diagnostic heading. Require
-        -- a runtime state as well as the colon so a reason following
-        -- "was not recorded:" cannot erase the denial.
+        -- A neutral condition can introduce an explicit status after a
+        -- colon. Preserve a denial before the colon unless the predicate
+        -- describes a service outage in a diagnostic heading.
         runtimeHeading =
           let status = dropWhile (`elem` auxiliary) predicate
-          in [":"] `isPrefixOf` boundary
-             && any (`isPrefixOf` status)
-                  [["unavailable"], ["offline"], ["down"], ["not", "responding"], ["not", "running"]]
+              outage = any (`isPrefixOf` status)
+                [["unavailable"], ["offline"], ["down"], ["not", "responding"], ["not", "running"]]
+          in [":"] `isPrefixOf` boundary && (not (negativeStatus predicate) || outage)
         stops = [",", ":", "while", "because", "since", "so", "if", "when", "until"] <> conjunctions
     temporalWidth [] = 0
     temporalWidth (_:_) = 0
