@@ -860,6 +860,32 @@ main = do
        in present `elem` signals && absent `notElem` signals
           && scoreWithExtra body >= impMinScore impactConfig) independentClauses)
 
+  let contrasts = ["but", "while", "whereas", "though", "although", "however"]
+      acrossContrast word =
+        let body = "No benchmark from the run " <> word <> " a stack trace was captured."
+            signals = detectImpactSignals body
+        in SigTechnicalAnalysis `elem` signals && SigEmpirical `notElem` signals
+           && scoreWithExtra body >= impMinScore impactConfig
+  assert "contrast boundaries isolate denial and evidence in either direction"
+    (all acrossContrast contrasts
+      && detectImpactSignals "No benchmark, stack trace from the crash but a measurement was recorded."
+           == [SigEmpirical]
+      && detectImpactSignals "Benchmark from the run was recorded, but no stack trace was provided."
+           == [SigEmpirical])
+  assert "a negative adjective can describe the measured subject without denying the result"
+    (all (\body -> detectImpactSignals body == [SigEmpirical])
+      [ "Benchmark for the missing data was recorded."
+      , "Benchmark for missing values completed."
+      , "Benchmark of an unknown function was performed."
+      , "Measurement of the pending requests was recorded."
+      ]
+      && all (null . detectImpactSignals)
+        [ "Benchmark for the missing data was not recorded."
+        , "Benchmark from the run missing."
+        , "Benchmark of the pending requests is unavailable."
+        , "No benchmark for the missing data, or stack trace was provided."
+        ])
+
   let overlapSignals = detectImpactSignals "We measured memory leak growth."
       deniedOverlapSignals = detectImpactSignals "No measured memory leak evidence was provided."
   assert "overlapping affirmative terms survive without reviving denied subphrases"

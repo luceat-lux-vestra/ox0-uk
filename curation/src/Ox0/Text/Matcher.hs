@@ -33,6 +33,14 @@ detectImpactSignals body =
   let clauses = map tokenizeClause (T.split (`elem` (".;!?\n\r" :: String)) body)
       tokenizeClause = intercalate [":"] . map commaList . T.splitOn ":"
       commaList = intercalate [","] . map tokenize . T.splitOn ","
+      -- Contrast starts a new evidence clause. Neither lookahead nor a
+      -- pending denial from the previous clause can cross that boundary.
+      evidenceClauses = concatMap splitContrast clauses
+      splitContrast wordsHere =
+        let (before, rest) = break (`elem` ["but", "while", "whereas", "though", "although", "however"]) wordsHere
+        in before : case rest of
+             [] -> []
+             _:after -> splitContrast after
       reproduction = ["steps to reproduce", "step to reproduce", "reproduction", "reproducer", "reproducible"]
       technical = ["root cause", "source path", "source paths", "stack trace", "call stack", "lifecycle analysis", "lifecycle trace", "race condition", "memory leak"]
       environment = ["environment", "operating system", "platform details", "tested revision", "tested version", "runtime version", "tested on"]
@@ -40,7 +48,7 @@ detectImpactSignals body =
       allNeedles = map tokenize (reproduction <> technical <> environment <> empirical)
       matches phrases =
         let needles = map tokenize phrases
-        in any (hasAffirmativePhrase allNeedles needles) clauses
+        in any (hasAffirmativePhrase allNeedles needles) evidenceClauses
   in concat
     [ [SigReproduction      | matches reproduction]
     , [SigExpectedActual    | hasExpectedActual (concatMap (filter (`notElem` [":", ","])) clauses)]
@@ -94,7 +102,7 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
       rest <- stripPrefix term input
       let qualifier
             | prep:detail <- rest, prep `elem` prepositions =
-                1 + length (takeWhile modifierWord (take 12 detail))
+                1 + modifierLength True (take 12 detail)
             | otherwise = 0
       pure (length term + qualifier, drop qualifier rest)
 
@@ -102,6 +110,16 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
       [ "from", "of", "for", "on", "in", "at", "by", "with", "about"
       , "during", "after", "before", "under", "to", "against", "regarding"
       ]
+    -- "For the missing data" names the subject of a benchmark. In
+    -- "from the run missing", missing instead describes its status.
+    modifierLength _ [] = 0
+    modifierLength nounStart (word:rest)
+      | modifierWord word = 1 + modifierLength (word `elem` determiners) rest
+      | nounStart, word `elem` statusAdjectives, noun:_ <- rest, modifierWord noun =
+          1 + modifierLength False rest
+      | otherwise = 0
+    determiners = ["a", "an", "the", "this", "that", "these", "those", "our", "their"]
+    statusAdjectives = ["unknown", "unavailable", "pending", "missing", "absent"]
     modifierWord word =
       word `notElem` ("," : ":" : conjunctions <> auxiliary)
       && not (startsNegative [word])
@@ -148,7 +166,7 @@ hasAffirmativePhrase allNeedles needles = go 0 [] IntSet.empty
     -- "not just" do not deny the evidence they introduce.
     startsNegative ("not":additive:_) | additive `elem` ["only", "just"] = False
     startsNegative ("no":"longer":status:_) = status `elem` ["available", "known", "included"]
-    startsNegative (word:_) = word `elem` ["no", "not", "never", "unknown", "unavailable", "pending", "missing", "absent"]
+    startsNegative (word:_) = word `elem` ("no" : "not" : "never" : statusAdjectives)
     startsNegative [] = False
 
 -- | Case-insensitive whole-word phrase check in O(n) without regex backtracking.
