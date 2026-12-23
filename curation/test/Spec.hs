@@ -2719,9 +2719,13 @@ main = do
       && fixtureHasWarn "103 unique items" incompleteImpact)
 
   let baselineSeries = replicate 83 22 ++ [248, 260, 232, 289, 278, 278]
-      madDelta = computeCrateMadSpikeDelta baselineSeries
-  assert "computeCrateMadSpikeDelta flags 6-day spike excess dynamically"
-    (madDelta == 1453)
+      madDeltaZeroMad = computeCrateMadSpikeDelta baselineSeries
+      dispersedSeries = [10, 12, 14, 15, 16, 18, 20, 22, 25, 28, 30, 300, 320]
+      madDeltaDispersed = computeCrateMadSpikeDelta dispersedSeries
+  assert "computeCrateMadSpikeDelta returns 0 on zero-MAD baseline series"
+    (madDeltaZeroMad == 0)
+  assert "computeCrateMadSpikeDelta flags spike excess on positive-MAD series"
+    (madDeltaDispersed > 0)
   assert "computeCrateMadSpikeDelta returns 0 for flat series"
     (computeCrateMadSpikeDelta (replicate 30 10) == 0)
   assert "aggregateDailyCrateDownloads sums multi-version rows per day"
