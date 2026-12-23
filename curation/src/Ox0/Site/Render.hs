@@ -12,6 +12,7 @@ module Ox0.Site.Render
 import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import qualified Data.List as L
+import Data.Map.Strict (Map)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -39,11 +40,12 @@ canonicalReplacement pol = (siteCanonicalSlot, escapeHtml (siteCanonicalUrl (pol
 
 renderPublicSite
   :: Policy
-  -> Text          -- ^ Template HTML (@templates/index.html@)
-  -> ByteString    -- ^ Static stylesheet (@site/styles.css@)
+  -> Text                     -- ^ Template HTML (@templates/index.html@)
+  -> ByteString               -- ^ Static stylesheet (@site/styles.css@)
+  -> Map FilePath ByteString  -- ^ Static verified assets (@site/assets/*@)
   -> CuratedSiteData
   -> Either String PublicArtifactSet
-renderPublicSite pol tmpl cssBytes dat = do
+renderPublicSite pol tmpl cssBytes assets dat = do
   mapM_
     (\slot ->
       unless (slot `T.isInfixOf` tmpl) $
@@ -58,17 +60,18 @@ renderPublicSite pol tmpl cssBytes dat = do
         , ("{{IMPACT_ITEMS}}",      renderImpactRows (polOwner pol) (csdImpact dat))
         ]
       renderedHtml = substituteSlotsOnce replacements tmpl
-  pure (assembleArtifactSet pol cssBytes renderedHtml)
+  pure (assembleArtifactSet pol cssBytes assets renderedHtml)
 
--- | Render a dedicated 4-file SafeShell using strictly policy-approved static
+-- | Render a dedicated SafeShell using strictly policy-approved static
 -- links and neutral refresh-in-progress copy — zero collected cards, zero
 -- collected repository links, and zero collected metrics.
 renderSafeShell
   :: Policy
-  -> Text          -- ^ Template HTML (@templates/index.html@)
-  -> ByteString    -- ^ Static stylesheet (@site/styles.css@)
+  -> Text                     -- ^ Template HTML (@templates/index.html@)
+  -> ByteString               -- ^ Static stylesheet (@site/styles.css@)
+  -> Map FilePath ByteString  -- ^ Static verified assets (@site/assets/*@)
   -> Either String PublicArtifactSet
-renderSafeShell pol tmpl cssBytes = do
+renderSafeShell pol tmpl cssBytes assets = do
   mapM_
     (\slot ->
       unless (slot `T.isInfixOf` tmpl) $
@@ -84,10 +87,10 @@ renderSafeShell pol tmpl cssBytes = do
         , ("{{IMPACT_ITEMS}}",      renderImpactRows owner [])
         ]
       renderedHtml = substituteSlotsOnce replacements tmpl
-  pure (assembleArtifactSet pol cssBytes renderedHtml)
+  pure (assembleArtifactSet pol cssBytes assets renderedHtml)
 
-assembleArtifactSet :: Policy -> ByteString -> Text -> PublicArtifactSet
-assembleArtifactSet pol cssBytes renderedHtml =
+assembleArtifactSet :: Policy -> ByteString -> Map FilePath ByteString -> Text -> PublicArtifactSet
+assembleArtifactSet pol cssBytes assets renderedHtml =
   let canonical = siteCanonicalUrl (polSite pol)
       smapNs = "http:" <> "//www." <> "sitemaps.org/schemas/sitemap/0.9"
       robots =
@@ -108,6 +111,7 @@ assembleArtifactSet pol cssBytes renderedHtml =
        , pasStylesCss  = cssBytes
        , pasRobotsTxt  = TE.encodeUtf8 robots
        , pasSitemapXml = TE.encodeUtf8 sitemap
+       , pasAssets     = assets
        }
 
 renderSafeShellOverview :: Policy -> Text

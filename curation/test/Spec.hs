@@ -26,6 +26,7 @@ import Ox0.Codec.StrictJson (decodeStrictJson, requireExactInteger, requireStric
 import Ox0.Codec.StrictXml (FeedEntry (..), parseFeedEntries, parseFeedEntriesFrom, parseSitemapUrls)
 import Ox0.Crypto.Sha256 (sha256, sha256Hex)
 import qualified Data.Map.Lazy as LazyMap
+import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Ox0.Evidence.Collectors
   ( CrateDownloadsEntry (..)
@@ -108,7 +109,7 @@ import Ox0.Proof.Retention
 import Ox0.Proof.Selection (SelectItem (..), beats, isDesc, selectTopDistinct, uniqueKeys)
 import Ox0.Site.Contract (PublicArtifactSet (..), containsForbiddenHost, validatePublicSite)
 import Ox0.Site.Render (formatWithCommas, renderPublicSite, renderSafeShell)
-import Ox0.Site.Staging (loadPublicArtifacts, stagePublicArtifacts, writeAtomic)
+import Ox0.Site.Staging (computeManifest, loadOptionalAssetsDir, loadPublicArtifacts, stagePublicArtifacts, writeAtomic)
 import Ox0.Text.Matcher
   ( ImpactSignalKey (..)
   , detectImpactSignals
@@ -132,8 +133,8 @@ withTempDir prefix action = do
   tmpRoot <- getTemporaryDirectory
   bracket (mkdtemp (tmpRoot </> (prefix <> "-"))) removeDirectoryRecursive action
 
-testFeaturedReleaseLabels :: Policy -> T.Text -> BS.ByteString -> IO ()
-testFeaturedReleaseLabels basePolicy template css = do
+testFeaturedReleaseLabels :: Policy -> T.Text -> BS.ByteString -> Map FilePath BS.ByteString -> IO ()
+testFeaturedReleaseLabels basePolicy template css assets = do
   let reservedHost = "release-fixture.invalid"
       site = polSite basePolicy
       policy = basePolicy { polSite = site { siteForbiddenHosts = reservedHost : siteForbiddenHosts site } }
@@ -177,7 +178,7 @@ testFeaturedReleaseLabels basePolicy template css = do
         ebSiteData . fst <$> collectCuratedData policy (fixture githubTag crateVersion crateTag) Nothing Nothing Nothing Nothing
       tags dat = Map.fromList [(featName c, featReleaseTag c) | c <- csdFeatured dat]
       withoutTags dat = [c { featReleaseTag = Nothing } | c <- csdFeatured dat]
-      noBadLabel dat = case renderPublicSite policy template css dat of
+      noBadLabel dat = case renderPublicSite policy template css assets dat of
         Right page -> not (TE.encodeUtf8 reservedHost `BS.isInfixOf` pasIndexHtml page)
         Left _ -> False
 
@@ -1147,10 +1148,14 @@ main = do
   -- 12. Single-pass template slot substitution (no re-scanning inserted content)
   tmplRaw <- BS.readFile "../templates/index.html"
   cssRaw  <- BS.readFile "../site/styles.css"
+  eSiteAssets <- loadOptionalAssetsDir "../site/assets"
+  siteAssets <- case eSiteAssets of
+    Right a  -> pure a
+    Left err -> putStrLn ("FAIL: loadOptionalAssetsDir ../site/assets: " <> err) >> exitFailure
   tmplTxt <- case TE.decodeUtf8' tmplRaw of
     Right t  -> pure t
     Left err -> putStrLn ("FAIL: template utf8: " <> show err) >> exitFailure
-  testFeaturedReleaseLabels pol tmplTxt cssRaw
+  testFeaturedReleaseLabels pol tmplTxt cssRaw siteAssets
   let sampleOverview = OverviewMetrics 12 "EP public repos" 7245 "crates.io · JetBrains Marketplace" 3 "ek · r2a · blog.ox0.uk" 105
       maliciousData = CuratedSiteData
         { csdGeneratedAt  = "2026-12-17T00:00:00Z"
@@ -1160,7 +1165,7 @@ main = do
         , csdPublications = [PublicationCard "Writing" "blog.ox0.uk" "Literal {{FOCUS_ITEMS}} Title" "https://blog.ox0.uk/post/" "2026-12-17" "en"]
         , csdImpact       = []
         }
-  case renderPublicSite pol tmplTxt cssRaw maliciousData of
+  case renderPublicSite pol tmplTxt cssRaw siteAssets maliciousData of
     Left err -> putStrLn ("FAIL: renderPublicSite: " <> err) >> exitFailure
     Right rendered ->
       case TE.decodeUtf8' (pasIndexHtml rendered) of
@@ -1182,11 +1187,11 @@ main = do
           && "id=\"impact\"" `T.isInfixOf` html
           && not ("Upstream Contributions" `T.isInfixOf` html || ">105+</dd>" `T.isInfixOf` html)
   assert "normal site has qualitative Impact overview linked to existing evidence"
-    (case renderPublicSite pol tmplTxt cssRaw maliciousData of
+    (case renderPublicSite pol tmplTxt cssRaw siteAssets maliciousData of
        Right a -> either (const False) impactOverviewCheck (TE.decodeUtf8' (pasIndexHtml a))
        Left _  -> False)
   assert "SafeShell preserves the same qualitative Impact navigation"
-    (case renderSafeShell pol tmplTxt cssRaw of
+    (case renderSafeShell pol tmplTxt cssRaw siteAssets of
        Right a -> either (const False) impactOverviewCheck (TE.decodeUtf8' (pasIndexHtml a))
        Left _  -> False)
 
@@ -1349,6 +1354,9 @@ main = do
             pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
           "https://ox0.uk/sitemap.xml" ->
             pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | Just rel <- T.stripPrefix (siteCanonicalUrl (polSite pol)) u
+            , Just bs <- Map.lookup (T.unpack rel) (pasAssets art) ->
+            pure (Right (HttpResponse 200 [] bs))
           _ ->
             pure (Left "simulated transient upstream outage")
   eRec <- withTempDir "ox0-test-retain" $ \tmpDir ->
@@ -1401,6 +1409,9 @@ main = do
             pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
           u | u == oxBase <> "sitemap.xml" ->
             pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | Just rel <- T.stripPrefix oxBase u
+            , Just bs <- Map.lookup (T.unpack rel) (pasAssets art) ->
+            pure (Right (HttpResponse 200 [] bs))
           _ ->
             pure (Left "simulated prolonged upstream outage")
   eStale <- withTempDir "ox0-test-stale" $ \tmpDir ->
@@ -1426,6 +1437,8 @@ main = do
           u | u == oxBase <> "styles.css" -> duringRevalidation (pasStylesCss art)
           u | u == oxBase <> "robots.txt" -> duringRevalidation (pasRobotsTxt art)
           u | u == oxBase <> "sitemap.xml" -> duringRevalidation (pasSitemapXml art)
+          u | Just rel <- T.stripPrefix oxBase u
+            , Just bs <- Map.lookup (T.unpack rel) (pasAssets art) -> duringRevalidation bs
           _ ->
             pure (Left "simulated upstream outage")
   eAppear <- withTempDir "ox0-test-appear" $ \tmpDir ->
@@ -1450,7 +1463,7 @@ main = do
   -- 20. Regression: Render avoids 0+ and emits safe non-empty fallback cards on empty sections
   let emptyOverview = OverviewMetrics 0 "Refresh pending" 0 "crates.io · plugins.jetbrains.com" 3 "ek · r2a · blog.ox0.uk" 0
       emptySiteData = CuratedSiteData "2026-12-19T00:00:00Z" emptyOverview [] [] [] []
-  case renderPublicSite pol tmplTxt cssRaw emptySiteData of
+  case renderPublicSite pol tmplTxt cssRaw siteAssets emptySiteData of
     Left err -> putStrLn ("FAIL: renderPublicSite empty safe shell: " <> err) >> exitFailure
     Right safeArt -> do
       assert "empty safe shell passes full 4-file contract validation"
@@ -1475,7 +1488,7 @@ main = do
           in all (`T.isInfixOf` page)
                [ "<link rel=\"canonical\" href=\"" <> alternateEscaped <> "\">"
                , "<meta property=\"og:url\" content=\"" <> alternateEscaped <> "\">"
-               , "<dd>4 static files · Zero JS · Canonical " <> alternateEscaped <> "</dd>"
+               , "<dd>4 core files + static assets · Zero JS · Canonical " <> alternateEscaped <> "</dd>"
                , "<a class=\"p-name u-url\" href=\"" <> alternateEscaped <> "\" itemprop=\"url\">"
                ]
              && not ("{{SITE_CANONICAL_URL}}" `T.isInfixOf` page)
@@ -1483,10 +1496,10 @@ main = do
              && TE.encodeUtf8 ("<loc>" <> alternateEscaped <> "</loc>") `BS.isInfixOf` pasSitemapXml a
              && validatePublicSite alternatePol a == Right ()
   assert "fresh and SafeShell metadata, visible canonical URL, h-card link, sitemap and robots follow escaped policy"
-    (tagsFollowPolicy (renderPublicSite alternatePol tmplTxt cssRaw emptySiteData)
-      && tagsFollowPolicy (renderSafeShell alternatePol tmplTxt cssRaw))
+    (tagsFollowPolicy (renderPublicSite alternatePol tmplTxt cssRaw siteAssets emptySiteData)
+      && tagsFollowPolicy (renderSafeShell alternatePol tmplTxt cssRaw siteAssets))
   assert "empty publication source fallback derives the host label from canonical policy"
-    (case renderSafeShell noFeedPol tmplTxt cssRaw of
+    (case renderSafeShell noFeedPol tmplTxt cssRaw siteAssets of
        Right a -> let page = TE.decodeUtf8 (pasIndexHtml a)
                   in ("·</span> portfolio.example" `T.isInfixOf` page)
        Left _  -> False)
@@ -1728,6 +1741,8 @@ main = do
           u | u == oxBase <> "styles.css" -> pure (Right (HttpResponse 200 [] (pasStylesCss art)))
           u | u == oxBase <> "robots.txt" -> pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
           u | u == oxBase <> "sitemap.xml" -> pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | Just rel <- T.stripPrefix oxBase u
+            , Just bs <- Map.lookup (T.unpack rel) (pasAssets art) -> pure (Right (HttpResponse 200 [] bs))
           u | "/repos?type=owner" `T.isInfixOf` u ->
             pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
               [ "[{\"id\":101,\"name\":\"alpha-tool\",\"html_url\":\"" , httpsP , ghHost , "luceat-lux-vestra/alpha-tool\","
@@ -2051,6 +2066,8 @@ main = do
           u | u == oxBase <> "styles.css" -> pure (Right (HttpResponse 200 [] (pasStylesCss art)))
           u | u == oxBase <> "robots.txt" -> pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
           u | u == oxBase <> "sitemap.xml" -> pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | Just rel <- T.stripPrefix oxBase u
+            , Just bs <- Map.lookup (T.unpack rel) (pasAssets art) -> pure (Right (HttpResponse 200 [] bs))
           u | "/repos/luceat-lux-vestra/missing-" `T.isInfixOf` u ->
             let rName = T.takeWhile (/= '?') (snd (T.breakOnEnd "/repos/luceat-lux-vestra/" u))
             in pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
@@ -2075,6 +2092,8 @@ main = do
           u | u == oxBase <> "styles.css" -> pure (Right (HttpResponse 200 [] (pasStylesCss art)))
           u | u == oxBase <> "robots.txt" -> pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
           u | u == oxBase <> "sitemap.xml" -> pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | Just rel <- T.stripPrefix oxBase u
+            , Just bs <- Map.lookup (T.unpack rel) (pasAssets art) -> pure (Right (HttpResponse 200 [] bs))
           u | "/repos?type=owner" `T.isInfixOf` u ->
             pure (Right (HttpResponse 200 [] (TE.encodeUtf8 $ T.concat
               [ "[{\"id\":101,\"name\":\"alpha-tool\",\"html_url\":\"http://insecure.example/alpha-tool\","
@@ -2108,7 +2127,7 @@ main = do
     res <- runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" stageDir Nothing coldBootTransport Nothing Nothing
     staged <- loadPublicArtifacts stageDir
     pure (res, staged)
-  case (eBootBytes, bootArt, renderSafeShell pol tmplTxt cssRaw) of
+  case (eBootBytes, bootArt, renderSafeShell pol tmplTxt cssRaw siteAssets) of
     (Right rec, Right stagedArt, Right expectedShell) ->
       assert "cold 404 bootstrap stages exact dedicated SafeShell 4-file bytes"
         (rcMode rec == "safe_shell" && rcDeploy rec && stagedArt == expectedShell)
@@ -2138,6 +2157,12 @@ main = do
           u | u == oxBase <> "sitemap.xml" -> do
             la <- readIORef liveArtRef
             pure (Right (HttpResponse 200 [] (pasSitemapXml la)))
+          u | Just rel <- T.stripPrefix oxBase u
+            , "assets/" `T.isPrefixOf` rel -> do
+            la <- readIORef liveArtRef
+            case Map.lookup (T.unpack rel) (pasAssets la) of
+              Just bs -> pure (Right (HttpResponse 200 [] bs))
+              Nothing -> pure (Right (HttpResponse 404 [] "Not found"))
           u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] twoPhaseReposJson))
           u | "/commits?" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] commitsJson))
           u | "/readme" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] "README"))
@@ -2156,7 +2181,7 @@ main = do
     -- Published A has the same repository universe as the two-phase fixture.
     -- The checked-in site snapshot has extra historical repo links whose
     -- recovery would change B's input inventory, not its publication state.
-    Right publishedA <- pure (renderPublicSite pol tmplTxt cssRaw maliciousData)
+    Right publishedA <- pure (renderPublicSite pol tmplTxt cssRaw siteAssets maliciousData)
     liveArtRef <- newIORef publishedA
     let stateA = PersistedFocusState
           { pfsObservedDay         = addDays (-1) (utctDay now)
@@ -2431,6 +2456,8 @@ main = do
           u | u == oxBase <> "styles.css" -> pure (Right (HttpResponse 200 [] (pasStylesCss art)))
           u | u == oxBase <> "robots.txt" -> pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
           u | u == oxBase <> "sitemap.xml" -> pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+          u | Just rel <- T.stripPrefix oxBase u
+            , Just bs <- Map.lookup (T.unpack rel) (pasAssets art) -> pure (Right (HttpResponse 200 [] bs))
           u | "/repos?type=owner" `T.isInfixOf` u -> pure (Right (HttpResponse 200 [] fiveRustReposJson))
           u | u == httpsP <> "api.github.com/repos/luceat-lux-vestra/vanished-repo" ->
             pure (Right (HttpResponse 404 [] "Not Found"))
@@ -2736,5 +2763,88 @@ main = do
            , CrateDownloadsEntry "2026-12-01" 15
            , CrateDownloadsEntry "2026-12-02" 30
            ] == [25, 30])
+
+
+  -- 38. Static raster asset contract, staging, manifest, and live verification
+  assert "canonical site bundle includes hero-architecture.jpg in pasAssets and manifest"
+    (Map.member "assets/hero-architecture.jpg" (pasAssets art)
+      && Map.member "assets/hero-architecture.jpg" (computeManifest art))
+
+  assert "validatePublicSite rejects missing referenced static asset"
+    (isLeft (validatePublicSite pol (art { pasAssets = Map.empty })))
+
+  assert "validatePublicSite rejects orphan unreferenced static asset"
+    (isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/orphan.jpg" (BS.pack [0xFF, 0xD8, 0xFF, 0xE0]) (pasAssets art) })))
+
+  assert "validatePublicSite rejects non-raster magic bytes disguised as .jpg"
+    (isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" "<svg></svg>" (pasAssets art) })))
+
+  assert "validatePublicSite rejects non-allowlisted asset extension (.svg) in <img src>"
+    (isLeft (validatePublicSite pol (art
+      { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<img src=\"assets/bad.svg\" alt=\"\" />"
+      , pasAssets = Map.insert "assets/bad.svg" "<svg></svg>" (pasAssets art)
+      })))
+
+  assert "validatePublicSite rejects path traversal in <img src>"
+    (isLeft (validatePublicSite pol (art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<img src=\"assets/../secret.jpg\" alt=\"\" />" })))
+
+  assert "validatePublicSite accepts a legacy 4-file bundle with no local asset references"
+    (let legacyHtml = TE.encodeUtf8 (T.replace "<img class=\"monograph-photo\" src=\"assets/hero-architecture.jpg\" width=\"1200\" height=\"896\" alt=\"\" loading=\"eager\" decoding=\"async\" />" "<svg></svg>" (TE.decodeUtf8 (pasIndexHtml art)))
+     in validatePublicSite pol (art { pasIndexHtml = legacyHtml, pasAssets = Map.empty }) == Right ())
+
+  withTempDir "ox0-test-assets-staging" $ \tmpDir -> do
+    let stageDir = tmpDir </> "staged"
+    eMan <- stagePublicArtifacts stageDir art
+    case eMan of
+      Left err -> putStrLn ("FAIL: stagePublicArtifacts with assets: " <> err) >> exitFailure
+      Right man -> do
+        assert "stagePublicArtifacts includes assets/hero-architecture.jpg in manifest"
+          (Map.lookup "assets/hero-architecture.jpg" man == Just (sha256Hex (pasAssets art Map.! "assets/hero-architecture.jpg")))
+        eReload <- loadPublicArtifacts stageDir
+        assert "loadPublicArtifacts round-trips staged core files and static assets"
+          (eReload == Right art)
+
+    let emptyAssetsDir = tmpDir </> "empty-assets-site"
+    createDirectoryIfMissing True (emptyAssetsDir </> "assets")
+    BS.writeFile (emptyAssetsDir </> "index.html")  (pasIndexHtml art)
+    BS.writeFile (emptyAssetsDir </> "styles.css")  (pasStylesCss art)
+    BS.writeFile (emptyAssetsDir </> "robots.txt")  (pasRobotsTxt art)
+    BS.writeFile (emptyAssetsDir </> "sitemap.xml") (pasSitemapXml art)
+    eEmptyAssets <- loadPublicArtifacts emptyAssetsDir
+    assert "loadPublicArtifacts rejects empty assets/ directory" (isLeft eEmptyAssets)
+
+    let badExtSite = tmpDir </> "bad-ext-site"
+    createDirectoryIfMissing True (badExtSite </> "assets")
+    BS.writeFile (badExtSite </> "index.html")  (pasIndexHtml art)
+    BS.writeFile (badExtSite </> "styles.css")  (pasStylesCss art)
+    BS.writeFile (badExtSite </> "robots.txt")  (pasRobotsTxt art)
+    BS.writeFile (badExtSite </> "sitemap.xml") (pasSitemapXml art)
+    BS.writeFile (badExtSite </> "assets" </> "extra.html") "<html></html>"
+    eBadExt <- loadPublicArtifacts badExtSite
+    assert "loadPublicArtifacts rejects non-raster files in assets/" (isLeft eBadExt)
+
+    let symAssetsSite = tmpDir </> "sym-assets-site"
+        realAssets = tmpDir </> "real-assets"
+    createDirectoryIfMissing True symAssetsSite
+    createDirectoryIfMissing True realAssets
+    BS.writeFile (realAssets </> "hero-architecture.jpg") (pasAssets art Map.! "assets/hero-architecture.jpg")
+    BS.writeFile (symAssetsSite </> "index.html")  (pasIndexHtml art)
+    BS.writeFile (symAssetsSite </> "styles.css")  (pasStylesCss art)
+    BS.writeFile (symAssetsSite </> "robots.txt")  (pasRobotsTxt art)
+    BS.writeFile (symAssetsSite </> "sitemap.xml") (pasSitemapXml art)
+    createDirectoryLink realAssets (symAssetsSite </> "assets")
+    eSymAssets <- loadPublicArtifacts symAssetsSite
+    assert "loadPublicArtifacts rejects symlinked assets/ directory" (isLeft eSymAssets)
+
+    let missingAssetLive = HttpTransport $ \req ->
+          case hreqUrl req of
+            u | u == oxBase -> pure (Right (HttpResponse 200 [] (pasIndexHtml art)))
+            u | u == oxBase <> "styles.css" -> pure (Right (HttpResponse 200 [] (pasStylesCss art)))
+            u | u == oxBase <> "robots.txt" -> pure (Right (HttpResponse 200 [] (pasRobotsTxt art)))
+            u | u == oxBase <> "sitemap.xml" -> pure (Right (HttpResponse 200 [] (pasSitemapXml art)))
+            _ -> pure (Right (HttpResponse 404 [] "Not found"))
+        missingAssetEnv = RuntimeEnv missingAssetLive (pure now) (const (pure ()))
+    eMissingLiveAsset <- runVerifyLiveAndCommit "../config/curation.json" stageDir Nothing Nothing missingAssetEnv
+    assert "runVerifyLiveAndCommit fails when live hero asset returns 404" (isLeft eMissingLiveAsset)
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."

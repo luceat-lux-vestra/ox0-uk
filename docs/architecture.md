@@ -16,8 +16,11 @@ while leaving data ownership in each source system:
 
 ### Security & Privacy Boundaries
 
-- Strictly **4 static public files**: `index.html`, `styles.css`, `robots.txt`,
-  `sitemap.xml`.
+- Strictly **4 core static public files** (`index.html`, `styles.css`, `robots.txt`,
+  `sitemap.xml`) plus **verified static raster assets** under `assets/`
+  (`.jpg`, `.jpeg`, `.png`, `.webp`, `.avif`), each bounded in size, signature-verified,
+  referenced 1-to-1 by `<img src="assets/...">`, hashed into the SHA-256 manifest,
+  staged into Pages, and byte-verified live.
 - **Zero runtime JavaScript**: `<script>`, `<iframe>`, `<object>`, `<embed>`,
   and inline `on*` handlers are rejected fail-closed.
 - **Zero private or internal exposure**: Private repositories are dropped in

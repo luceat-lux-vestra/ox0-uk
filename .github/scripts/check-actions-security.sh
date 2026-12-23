@@ -273,7 +273,18 @@ printf 'short\n' > "$STAGED/index.html"
 require_package_rejection "$CONTROL_TAR" 'length differs for index.html'
 printf 'fixture; index.html\n' > "$STAGED/index.html"
 require_package_rejection "$CONTROL_TAR" 'bytes differ for index.html'
-echo "PASS: Pages package rejects missing, extra, differently sized, and differently valued files"
+
+# Also verify nested static assets (e.g. assets/hero-architecture.jpg)
+printf 'fixture: index.html\n' > "$STAGED/index.html"
+mkdir "$STAGED/assets"
+printf '\xff\xd8\xff\xe0asset-fixture\n' > "$STAGED/assets/hero-architecture.jpg"
+ASSET_TAR="$TMP_DIR/pages-assets.tar"
+COPYFILE_DISABLE=1 tar -C "$STAGED" -cf "$ASSET_TAR" .
+python3 "$SCRIPT_DIR/check-pages-package.py" "$ASSET_TAR" "$STAGED"
+require_package_rejection "$CONTROL_TAR" 'Pages package is missing staged file(s)'
+printf '\xff\xd8\xff\xe0asset-tamperd\n' > "$STAGED/assets/hero-architecture.jpg"
+require_package_rejection "$ASSET_TAR" 'bytes differ for assets/hero-architecture.jpg'
+echo "PASS: Pages package rejects missing, extra, differently sized, and differently valued files (including assets/)"
 
 # Drive the production revision guard with a local gh stub; no API writes,
 # run reruns, or deploy commands are involved.

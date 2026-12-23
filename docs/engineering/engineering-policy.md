@@ -70,8 +70,9 @@ Verification covers six independent dimensions:
      valid internal fragment targets, and required canonical/navigation links.
    - *Design & manual review*: clean editorial light theme, WCAG AA contrast,
      and semantic `h-card` / `rel="me"` / Schema.org Microdata.
-6. **Publication & Regression**: Strict 4-file staging manifest, retention
-   safety on upstream outage, Cold Bootstrap support, and live byte read-back.
+6. **Publication & Regression**: Strict 4-core-file + verified `assets/` staging
+   manifest, retention safety on upstream outage, Cold Bootstrap support, and
+   exact live byte read-back across core files and referenced static assets.
 
 ## 4. Scoped Settings Verification (`EG #59`) & Portfolio Boundary (`EG #7`)
 
