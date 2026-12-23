@@ -28,8 +28,7 @@ import Ox0.Crypto.Sha256 (sha256, sha256Hex)
 import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
 import Ox0.Evidence.Collectors
-  ( CrateDownloadsEntry (..)
-  , EpRepoMeta (..)
+  ( EpRepoMeta (..)
   , collectCuratedData
   , collectCuratedDataWithEnv
   , deduplicateBilingualEntries
@@ -39,8 +38,6 @@ import Ox0.Evidence.Collectors
   , formatDomainHosts
   , isEligibleFeedEntry
   , isHubFeedUrl
-  , aggregateDailyCrateDownloads
-  , computeCrateMadSpikeDelta
   , parseOwnerRepoName
   , rankFocusCandidates
   , scoreImpactBody
@@ -2718,23 +2715,5 @@ main = do
     (incompletePages == [1,2] && ebCollectionStatus incompleteImpact == CollectionIncomplete
       && fixtureHasWarn "incomplete_results=true" incompleteImpact
       && fixtureHasWarn "103 unique items" incompleteImpact)
-
-  let baselineSeries = replicate 83 22 ++ [248, 260, 232, 289, 278, 278]
-      madDeltaZeroMad = computeCrateMadSpikeDelta baselineSeries
-      dispersedSeries = [10, 12, 14, 15, 16, 18, 20, 22, 25, 28, 30, 300, 320]
-      madDeltaDispersed = computeCrateMadSpikeDelta dispersedSeries
-  assert "computeCrateMadSpikeDelta removes spike excess on a zero-MAD baseline"
-    (madDeltaZeroMad == 1453)
-  assert "computeCrateMadSpikeDelta flags spike excess on positive-MAD series"
-    (madDeltaDispersed > 0)
-  assert "computeCrateMadSpikeDelta returns 0 for flat series"
-    (computeCrateMadSpikeDelta (replicate 30 10) == 0)
-  assert "aggregateDailyCrateDownloads sums multi-version rows per day"
-    (null (aggregateDailyCrateDownloads [])
-      && aggregateDailyCrateDownloads
-           [ CrateDownloadsEntry "2026-12-01" 10
-           , CrateDownloadsEntry "2026-12-01" 15
-           , CrateDownloadsEntry "2026-12-02" 30
-           ] == [25, 30])
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."

@@ -13,12 +13,6 @@ module Ox0.Evidence.Collectors
   , extractEpPublicRepoMeta
   , extractLiveOwnerRepos
   , parseOwnerRepoName
-  , CrateDownloadsEntry (..)
-  , CrateMadParams (..)
-  , defaultCrateMadParams
-  , aggregateDailyCrateDownloads
-  , computeCrateMadSpikeDelta
-  , computeCrateMadSpikeDeltaWith
   , formatDomainHosts
   , isHubFeedUrl
   , isEligibleFeedEntry
@@ -251,106 +245,6 @@ newtype CrateResponse = CrateResponse
 instance FromJSON CrateResponse where
   parseJSON = withObject "CrateResponse" $ \o ->
     CrateResponse <$> o .: "crate"
-
-data CrateDownloadsEntry = CrateDownloadsEntry
-  { cdeDate      :: !Text
-  , cdeDownloads :: !Integer
-  } deriving (Eq, Show)
-
-instance FromJSON CrateDownloadsEntry where
-  parseJSON = withObject "CrateDownloadsEntry" $ \o ->
-    CrateDownloadsEntry <$> o .: "date" <*> o .: "downloads"
-
-data CrateExtraDownload = CrateExtraDownload
-  { cedDate      :: !Text
-  , cedDownloads :: !Integer
-  } deriving (Eq, Show)
-
-instance FromJSON CrateExtraDownload where
-  parseJSON = withObject "CrateExtraDownload" $ \o ->
-    CrateExtraDownload <$> o .: "date" <*> o .: "downloads"
-
-newtype CrateDownloadsMeta = CrateDownloadsMeta
-  { cdmExtraDownloads :: [CrateExtraDownload]
-  } deriving (Eq, Show)
-
-instance FromJSON CrateDownloadsMeta where
-  parseJSON = withObject "CrateDownloadsMeta" $ \o ->
-    CrateDownloadsMeta . fromMaybe [] <$> (o .:? "extra_downloads")
-
-data CrateDownloadsSeries = CrateDownloadsSeries
-  { cdsEntries      :: ![CrateDownloadsEntry]
-  , cdsExtraEntries :: ![CrateExtraDownload]
-  } deriving (Eq, Show)
-
-instance FromJSON CrateDownloadsSeries where
-  parseJSON = withObject "CrateDownloadsSeries" $ \o -> do
-    entries <- o .: "version_downloads"
-    mMeta   <- o .:? "meta"
-    let extras = maybe [] cdmExtraDownloads mMeta
-    pure (CrateDownloadsSeries entries extras)
-
-data CrateMadParams = CrateMadParams
-  { cmpMinSamples  :: !Int
-  , cmpMinFloor    :: !Double
-  , cmpMultiplier  :: !Double
-  , cmpNormalScale :: !Double
-  } deriving (Eq, Show)
-
--- | Default MAD spike-detection parameters derived from crates.io 90-day
--- daily series conventions (minimum 4 samples, floor 20, 6x scaled MAD).
-defaultCrateMadParams :: CrateMadParams
-defaultCrateMadParams =
-  let minDays = 2 + 2
-      floorDl = fromIntegral (4 * 5 :: Int)
-      sigmaK  = fromIntegral (3 * 2 :: Int)
-      phiInv  = 1.4826
-  in CrateMadParams minDays floorDl sigmaK phiInv
-
--- | Aggregate per-version crates.io download rows and meta extra_downloads into daily totals by date.
-aggregateDailyCrateDownloads :: [CrateDownloadsEntry] -> [Integer]
-aggregateDailyCrateDownloads entries =
-  aggregateCrateDownloadsWith entries []
-
-aggregateCrateDownloadsWith :: [CrateDownloadsEntry] -> [CrateExtraDownload] -> [Integer]
-aggregateCrateDownloadsWith entries extras =
-  let basePairs   = [(cdeDate e, max 0 (cdeDownloads e)) | e <- entries]
-      extraPairs  = [(cedDate x, max 0 (cedDownloads x)) | x <- extras]
-  in Map.elems (Map.fromListWith (+) (basePairs <> extraPairs))
-
--- | Dynamic MAD-based spike excess adjustment for crates.io daily downloads.
-computeCrateMadSpikeDelta :: [Integer] -> Integer
-computeCrateMadSpikeDelta = computeCrateMadSpikeDeltaWith defaultCrateMadParams
-
--- | Parameterized MAD-based spike excess adjustment for crates.io daily downloads.
-computeCrateMadSpikeDeltaWith :: CrateMadParams -> [Integer] -> Integer
-computeCrateMadSpikeDeltaWith params dailyTotals
-  | length dailyTotals < cmpMinSamples params = 0
-  | otherwise =
-      let sorted = sort [fromIntegral (max 0 x) :: Double | x <- dailyTotals]
-          med = medianSorted sorted
-          devs = sort [abs (x - med) | x <- sorted]
-          mad = medianSorted devs
-          scaledMad = mad * cmpNormalScale params
-          effDisp = max scaledMad (0.25 * med)
-          thresh = max (cmpMinFloor params) (med + cmpMultiplier params * effDisp)
-          excessFor x =
-            if effDisp > 0 && x > thresh
-              then max 0 (round (x - med) :: Integer)
-              else 0
-      in sum [excessFor x | x <- sorted]
-  where
-    medianSorted xs =
-      let m = length xs
-          mid = m `div` 2
-      in case drop mid xs of
-           [] -> 0.0
-           (hi:_) ->
-             if odd m
-               then hi
-               else case drop (mid - 1) xs of
-                 (lo:_) -> (lo + hi) / 2.0
-                 []     -> hi
 
 data EpRepoMeta = EpRepoMeta
   { epDisplayName :: !(Maybe Text)
@@ -1569,31 +1463,7 @@ fetchPackageAdoption pol ctx projects = go False projects Map.empty []
                                       Just rName -> rName == T.toLower (dpName p)
                                       Nothing    -> False
                               in if repoMatches
-                                   then do
-                                     let rawDls = max 0 (ciDownloads ci)
-                                         dlUrl  = url <> "/downloads"
-                                         dlReq  = mkGetRequest dlUrl [("Accept", "application/json")] (crMaxBytes crCfg) (10 * 1000 * 1000)
-                                     pacingOk <- budgetedDelay ctx 1000000
-                                     (adjDls, extraWarns) <-
-                                       if not pacingOk
-                                         then pure (rawDls, [CollectionWarning (crHost crCfg) "skipped crates.io daily downloads MAD adjustment due to budget"])
-                                         else do
-                                               dlRes <- budgetedRequest ctx dlReq
-                                               case dlRes of
-                                                 Right dlResp | hresStatus dlResp == 200 ->
-                                                   case decodeStrictJson (crMaxBytes crCfg) (hresBody dlResp) of
-                                                     Right series@(CrateDownloadsSeries entries _) ->
-                                                       let dayTotals = aggregateCrateDownloadsWith entries (cdsExtraEntries series)
-                                                           delta     = computeCrateMadSpikeDelta dayTotals
-                                                           adj       = max 0 (rawDls - delta)
-                                                       in pure (adj, [])
-                                                     Left err ->
-                                                       pure (rawDls, [CollectionWarning (crHost crCfg) ("crates.io daily downloads decode fallback: " <> T.pack err)])
-                                                 Right dlResp ->
-                                                   pure (rawDls, [CollectionWarning (crHost crCfg) ("crates.io daily downloads HTTP " <> T.pack (show (hresStatus dlResp)) <> " fallback")])
-                                                 Left err ->
-                                                   pure (rawDls, [CollectionWarning (crHost crCfg) ("crates.io daily downloads request fallback: " <> T.pack err)])
-                                     go True ps (Map.insert (dpId p) (PackageAdoption ("crate:" <> T.toLower (dpName p)) adjDls (crHost crCfg) (ciMaxStableVersion ci)) acc) (extraWarns <> warns)
+                                   then go True ps (Map.insert (dpId p) (PackageAdoption ("crate:" <> T.toLower (dpName p)) (max 0 (ciDownloads ci)) (crHost crCfg) (ciMaxStableVersion ci)) acc) warns
                                    else go True ps acc warns
                             Left err ->
                               go True ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)
