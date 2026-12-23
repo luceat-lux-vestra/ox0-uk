@@ -313,9 +313,14 @@ computeCrateMadSpikeDeltaWith params dailyTotals
     medianSorted xs =
       let m = length xs
           mid = m `div` 2
-      in if odd m
-           then xs !! mid
-           else (xs !! (mid - 1) + xs !! mid) / 2.0
+      in case drop mid xs of
+           [] -> 0.0
+           (hi:_) ->
+             if odd m
+               then hi
+               else case drop (mid - 1) xs of
+                 (lo:_) -> (lo + hi) / 2.0
+                 []     -> hi
 
 data EpRepoMeta = EpRepoMeta
   { epDisplayName :: !(Maybe Text)
