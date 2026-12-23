@@ -93,6 +93,46 @@ class AssembleTests(unittest.TestCase):
         for row in p["rows"]:
             self.assertEqual(set(row["properties"]),set(p["targets"][row["catalog"]]["properties"].values()))
             self.assertEqual(row["digest"],h.digest(row["properties"]))
+    def test_registry_unicode_and_trailing_slash_aliases_share_stable_identity(self):
+        ek=next(p for p in self.first.publications if p.source=="EK")
+        original=ek.records[0]["canonical_url"]
+        iri="https://ek.ox0.uk/concepts/한글"
+        uri=h.canonical_public_url(iri,h.KNOWN_HOSTS["EK"])
+        reg=dict(self.registry);stable=reg.pop(("EK",original))
+        changed=replace(ek,urls=(uri,*ek.urls[1:]),
+                        records=(dict(ek.records[0],canonical_url=uri),*ek.records[1:]),
+                        evidence_digest=h.digest("unicode fixture"))
+        def replace_source(read):
+            return replace(read,publications=tuple(changed if p.source=="EK" else p for p in read.publications))
+        a,b=replace_source(self.first),replace_source(self.second)
+        literal={**reg,("EK",iri):stable}
+        escaped={**reg,("EK",uri):stable}
+        trailing={**reg,("EK",uri+"/"):stable}
+        plan,_=h.assemble(a,b,literal,NOW)
+        self.assertEqual(plan,h.assemble(a,b,escaped,NOW)[0])
+        self.assertEqual(plan,h.assemble(a,b,trailing,NOW)[0])
+        rows,_,_=h.publication_rows(a.publications,literal,NOW)
+        self.assertEqual(rows["EK:registry:"+stable]["Canonical URL"],uri)
+        for alias in ({**literal,("EK",uri):stable},{**escaped,("EK",uri+"/"):uid(999)}):
+            with self.assertRaisesRegex(h.Blocked,"duplicate canonical registry URL"):
+                h.assemble(a,b,alias,NOW)
+    def test_registry_release_hosts_not_inferred_from_keys(self):
+        books=next(p for p in self.first.publications if p.source=="Books")
+        iri="https://books.example.test/releases/한글"
+        hosts={"Books":["books.example.test"]}
+        uri=h.canonical_public_url(iri,hosts["Books"])
+        stable=uid(980)
+        record={"source":"Books","canonical_url":uri,"title":"Published fixture","kind":"Book",
+                "language":"ko","published":None,"revised":None,"topics":(),"native_id":None}
+        changed=replace(books,urls=(uri,),records=(record,),declared_empty=False,evidence_digest=h.digest(record))
+        pubs=tuple(changed if p.source=="Books" else p for p in self.first.publications)
+        reg={**self.registry,("Books",iri):stable}
+        rows,_,_=h.publication_rows(pubs,reg,NOW,extra_hosts=hosts)
+        self.assertEqual(rows["Books:registry:"+stable]["Canonical URL"],uri)
+        with self.assertRaises(h.Blocked):h.publication_rows(pubs,reg,NOW)
+        with self.assertRaises(h.Blocked):h.publication_rows(pubs,reg,NOW,extra_hosts={"Books":["other.example.test"]})
+        with self.assertRaisesRegex(h.Blocked,"duplicate canonical registry URL"):
+            h.publication_rows(pubs,{**reg,("Books",uri):stable},NOW,extra_hosts=hosts)
     def test_reviewed_release_host_authority_canonical_and_bound_to_revision(self):
         one={"Books":{"z.books.example.test","books.example.test"}}
         two={"Books":["books.example.test","z.books.example.test"]}

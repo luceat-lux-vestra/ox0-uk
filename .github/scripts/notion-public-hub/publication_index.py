@@ -7,7 +7,7 @@ from datetime import datetime
 from uuid import UUID
 from seed_plan import Blocked, require, digest
 from hub_projection import (Blocked as ProjectionBlocked, KNOWN_HOSTS,
-                            canonical_public_url)
+                            canonical_public_url, canonical_registry_keys)
 
 SOURCES = ("Blog", "EK", "R2A", "Books", "Research")
 # The parsed Blog/EK/R2A evidence and final projection use the same
@@ -75,15 +75,11 @@ class SourceInventory:
 
 def canonical_registry(registry):
     """Normalize reviewed URL keys before lookup; conflicting aliases block."""
-    require(isinstance(registry, dict), "invalid reviewed registry")
-    normalized = {}
-    for key, identity in registry.items():
-        require(isinstance(key, tuple) and len(key) == 2, "invalid reviewed registry key")
-        source, url = key
-        ident = (source, canonical(source, url))
-        require(ident not in normalized, "duplicate canonical registry URL")
-        normalized[ident] = identity
-    return normalized
+    try:
+        return canonical_registry_keys(registry, HOSTS)
+    except ProjectionBlocked as error:
+        # Shared helper uses only fixed category strings, not private values.
+        raise Blocked(str(error)) from None
 
 
 def publication_manifest(inventories,registry):

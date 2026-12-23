@@ -120,6 +120,31 @@ class CurrentNormalizedIntegration(unittest.TestCase):
         with self.assertRaises(hp.Blocked):
             current_target_from(p,replace(inv,extra_hosts=()))
 
+    def test_current_projection_uses_same_registry_alias_policy(self):
+        plan,b,_=fixture.official_fixture()
+        inv=read_current_fixture(plan,FixtureTransport(plan,b),NOW,expected_option_digest=approved_options_digest(plan,b),
+                    sharing_state="DRAFT",approved_sharing_state="DRAFT",owner_sharing_verified=True,
+                    approved_root_block_ids=b.approved_root_block_ids)
+        sources=source_fixtures.assembled_sources()
+        ek=next(p for p in sources if p.source=="EK")
+        original=ek.records[0]["canonical_url"]
+        iri="https://ek.ox0.uk/concepts/한글"
+        uri=hp.canonical_public_url(iri,hp.KNOWN_HOSTS["EK"])
+        reg={(p.source,r["canonical_url"]):str(uuid5(NAMESPACE_URL,r["canonical_url"]))
+             for p in sources for r in p.records if r["native_id"] is None}
+        stable=reg.pop(("EK",original))
+        changed=replace(ek,urls=tuple(uri if x==original else x for x in ek.urls),
+                        records=(dict(ek.records[0],canonical_url=uri),*ek.records[1:]),
+                        evidence_digest=hp.digest("Unicode fixture"))
+        sources=tuple(changed if p.source=="EK" else p for p in sources)
+        a=CurrentProjectionRead(uid(981),source_fixture(),sources,inv)
+        b=replace(deepcopy(a),acquisition_id=uid(982))
+        literal=assemble_current(a,b,{**reg,("EK",iri):stable},NOW)
+        self.assertEqual(literal,assemble_current(a,b,{**reg,("EK",uri):stable},NOW))
+        self.assertIn("EK:registry:"+stable,{r["key"] for r in literal.plan["rows"]})
+        with self.assertRaisesRegex(hp.Blocked,"duplicate canonical registry URL"):
+            assemble_current(a,b,{**reg,("EK",iri):stable,("EK",uri):stable},NOW)
+
     def test_current_inventory_drift_and_proof_binding(self):
         plan,b,auth=fixture.official_fixture()
         option_anchor=approved_options_digest(plan,b)

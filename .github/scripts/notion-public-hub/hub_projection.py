@@ -217,11 +217,33 @@ def reviewed_extra_hosts(extra_hosts=None):
     return out
 
 
+def canonical_registry_keys(registry, source_hosts):
+    """Normalize private reviewed registry URL keys without widening host scope.
+
+    Both projection paths use their caller's explicit source host policy.
+    Equivalent literal/escaped Unicode or trailing-slash keys cannot name
+    different identities (even matching duplicate IDs require review).
+    Registry values are validated for the matched row by the caller.
+    """
+    require(isinstance(registry,dict) and isinstance(source_hosts,dict),
+            "invalid reviewed registry")
+    normalized={}
+    for key,identity in registry.items():
+        require(isinstance(key,tuple) and len(key)==2 and isinstance(key[0],str)
+                and key[0] in SOURCES,"invalid reviewed registry key")
+        source,url=key
+        ident=(source,canonical_public_url(url,source_hosts.get(source,())))
+        require(ident not in normalized,"duplicate canonical registry URL")
+        normalized[ident]=identity
+    return normalized
+
+
 def publication_rows(sources,registry,now,*,extra_hosts=None):
     require(len(sources)==len(SOURCES) and {x.source for x in sources}==SOURCES,
             "missing or duplicate public source")
     extra_hosts=reviewed_extra_hosts(extra_hosts)
     hosts={**KNOWN_HOSTS,**extra_hosts}
+    registry=canonical_registry_keys(registry,hosts)
     out={};seen_urls=set();counts={};revisions={}
     required={"source","canonical_url","title","kind","language","published","revised","topics","native_id"}
     for s in sorted(sources,key=lambda x:x.source):
