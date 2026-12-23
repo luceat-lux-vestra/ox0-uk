@@ -13,6 +13,7 @@ module Ox0.Evidence.Collectors
   , extractEpPublicRepoMeta
   , extractLiveOwnerRepos
   , parseOwnerRepoName
+  , CrateDownloadsEntry (..)
   , CrateMadParams (..)
   , defaultCrateMadParams
   , aggregateDailyCrateDownloads
