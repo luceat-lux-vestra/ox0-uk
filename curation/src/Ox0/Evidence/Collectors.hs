@@ -275,7 +275,7 @@ data CrateDownloadsMeta = CrateDownloadsMeta
 
 instance FromJSON CrateDownloadsMeta where
   parseJSON = withObject "CrateDownloadsMeta" $ \o ->
-    CrateDownloadsMeta <$> (o .:? "extra_downloads" .!= [])
+    CrateDownloadsMeta <$> (fromMaybe [] <$> o .:? "extra_downloads")
 
 data CrateDownloadsSeries = CrateDownloadsSeries
   { cdsEntries      :: ![CrateDownloadsEntry]
