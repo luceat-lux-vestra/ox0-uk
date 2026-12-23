@@ -51,6 +51,47 @@ class IndexProtocol(TestCase):
         v=replace(b.records[1],native_id=b.records[0].native_id)
         with self.assertRaises(Blocked):
             publication_manifest([replace(b,records=(b.records[0],v,*b.records[2:])),*self.inventories[1:]],self.registry)
+    def test_approved_evidence_hosts_only_and_slash_only_root_rejected(self):
+        for source, host in (("Blog","blog.ox0.uk"),("EK","ek.ox0.uk"),("R2A","r2a.ox0.uk")):
+            self.assertEqual(canonical(source,f"https://{host}/published/item/"),
+                             f"https://{host}/published/item")
+            for root in ("","/","///"):
+                with self.subTest(source=source,root=root), self.assertRaises(Blocked):
+                    canonical(source,f"https://{host}{root}")
+        with self.assertRaises(Blocked):
+            canonical("Blog","https://blog.example.test/published/item")
+        with self.assertRaises(Blocked):
+            canonical("EK","https://blog.ox0.uk/published/item")
+
+    def test_unicode_url_registry_and_duplicate_aliases(self):
+        src=self.inventories[1]
+        original=src.records[0].canonical_url
+        iri="https://ek.ox0.uk/concepts/한글"
+        uri="https://ek.ox0.uk/concepts/%ED%95%9C%EA%B8%80"
+        self.assertEqual(canonical("EK",iri),uri)
+        self.assertEqual(canonical("EK",uri),uri)
+        with self.assertRaises(Blocked):
+            canonical("EK","https://ek.ox0.uk/concepts/%66ixture")
+        new=replace(src.records[0],canonical_url=iri)
+        changed=replace(src,records=(new,*src.records[1:]),
+                        authoritative_urls=(uri,*src.authoritative_urls[1:]))
+        inv=[self.inventories[0],changed,*self.inventories[2:]]
+        registry=dict(self.registry)
+        stable_id=registry.pop(("EK",original))
+        # Legitimate literal Unicode key resolves to a single stable URL.
+        registry[("EK",iri)]=stable_id
+        manifest,_=publication_manifest(inv,registry)
+        self.assertEqual(manifest[f"EK:registry:{stable_id}"]["Canonical URL"],uri)
+        # Even duplicate equivalent mappings with equal IDs are ambiguous.
+        registry[("EK",uri)]=stable_id
+        with self.assertRaises(Blocked):
+            publication_manifest(inv,registry)
+        registry.pop(("EK",uri))
+        duplicate=replace(src,records=(new,replace(src.records[1],canonical_url=uri),*src.records[2:]),
+                          authoritative_urls=(iri,uri,*src.authoritative_urls[2:]))
+        with self.assertRaises(Blocked):
+            publication_manifest([self.inventories[0],duplicate,*self.inventories[2:]],registry)
+
     def test_no_release_assertion_is_not_silent_zero(self):
         with self.assertRaises(Blocked):
             publication_manifest([*self.inventories[:3],replace(self.inventories[3],explicit_empty_release=False),self.inventories[4]],self.registry)

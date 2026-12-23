@@ -43,7 +43,8 @@ class EvidenceRecord:
     def as_published(self):
         from publication_index import Published
         return Published(
-            source=self.source, canonical_url=self.canonical_url, title=self.title,
+            source=self.source, canonical_url=canonical(self.source, self.canonical_url),
+            title=self.title,
             kind=self.kind, language=self.language, published=self.published,
             revised=self.revised, topics=self.topics, native_id=self.native_id,
         )
@@ -301,6 +302,11 @@ class QuartzHead(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if self.head_closed:
             return
+        if tag == "body":
+            # Even if a later explicit </head> would otherwise complete
+            # parsing, a body starting before closure is ambiguous. After
+            # head_closed the early return still ignores valid body content.
+            raise Blocked("missing or unclosed HTML head")
         if tag == "html":
             require(not self.html_seen and not self.head_seen, "ambiguous HTML root")
             self.html_seen = True
@@ -309,10 +315,7 @@ class QuartzHead(HTMLParser):
         elif tag == "head":
             require(self.html_seen and not self.head_seen, "ambiguous HTML head")
             self.head_seen = self.in_head = True
-        elif not self.in_head:
-            if tag == "body":
-                raise Blocked("missing HTML head")
-        else:
+        elif self.in_head:
             require(not self.in_title, "unexpected HTML title markup")
             if tag == "title":
                 require(not self.title_seen, "duplicate HTML title")

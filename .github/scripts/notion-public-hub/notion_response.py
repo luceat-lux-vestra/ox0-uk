@@ -213,8 +213,7 @@ def _url(value, field, schema, normalized, props, options, extra_hosts):
     else:
         source_id = normalized[props["Source"]]["select"]["id"]
         source = options["Source"][source_id]["name"]
-        h.require(set(extra_hosts or {}) <= {"Books","Research"}, "unexpected source host authority")
-        hosts = {**h.KNOWN_HOSTS, **(extra_hosts or {})}.get(source,set())
+        hosts = {**h.KNOWN_HOSTS, **h.reviewed_extra_hosts(extra_hosts)}.get(source,set())
         canonical = h.canonical_public_url(value, hosts)
     h.require(canonical == value, "noncanonical public URL response")
     return canonical
@@ -246,6 +245,7 @@ def normalize_page(raw, target, approved_options, *, expected_page_id=None,
     """
     try:
         schema, props = validate_target(target)
+        extra_hosts = h.reviewed_extra_hosts(extra_hosts)
         options = validate_options(target, approved_options)
         h.require(type(require_complete_properties) is bool and type(require_empty_children) is bool,
                   "invalid requested proof scope")

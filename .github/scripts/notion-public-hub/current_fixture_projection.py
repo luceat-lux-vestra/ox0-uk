@@ -6,7 +6,7 @@ from copy import deepcopy
 from dataclasses import asdict,dataclass
 from datetime import datetime,timedelta
 import hub_projection as hp
-from official_fixture_adapter import FixtureTransport,_read_all,read_normalized_page
+from official_fixture_adapter import FixtureTransport,_read_all,read_normalized_page,checked_page_id
 from notion_response import options_from_source
 from scheduled_reconcile import CurrentTarget
 from fake_seed_protocol import validate_plan
@@ -27,6 +27,7 @@ class CurrentInventory:
     public_safe_attested:bool
     sole_writer:bool
     option_metadata_unchanged_verified:bool
+    extra_hosts:tuple=()
 
 
 def inventory_digest(inv):
@@ -39,7 +40,9 @@ def inventory_digest(inv):
                "current inventory option or boundary evidence malformed")
     hp.require(len({p.page_id for p in inv.pages})==len(inv.pages),
                "duplicate normalized observation IDs")
-    return hp.digest({"boundary":inv.boundary_metadata_digest,
+    host_mapping=hp.reviewed_extra_hosts(dict(inv.extra_hosts))
+    hp.require(inv.extra_hosts==tuple(sorted(host_mapping.items())),"invalid reviewed current host authority")
+    return hp.digest({"extra_hosts":host_mapping,"boundary":inv.boundary_metadata_digest,
                       "targets":inv.targets,"options":inv.option_digest,
                       "sharing":inv.sharing_state,"approved_sharing":inv.approved_sharing_state,
                       "owner_sharing_verified":inv.owner_sharing_verified,
@@ -73,13 +76,17 @@ def visibility_url(value):
 
 def read_current_fixture(prior_plan,transport,now,*,expected_option_digest,
                          sharing_state,approved_sharing_state,owner_sharing_verified,
-                         approved_root_block_ids):
+                         approved_root_block_ids,extra_hosts=None,expected_extra_hosts_digest=None):
     """Exact target-only read with official-shaped responses and complete cursors.
 
     The public/owner sharing and public-safe flags are synthetic authorized
     attestations; no authenticated workspace scan or real ACL assertion.
     """
     validate_plan(prior_plan)
+    hosts=hp.reviewed_extra_hosts(extra_hosts)
+    hp.require(expected_extra_hosts_digest==hp.digest(hosts)
+               or (not hosts and expected_extra_hosts_digest is None),
+               "reviewed current host authority differs")
     hp.require(type(transport) is FixtureTransport and transport.targets==prior_plan["targets"],
                "exact scoped synthetic inventory required")
     hp.require(owner_sharing_verified is True and sharing_state==approved_sharing_state
@@ -114,7 +121,7 @@ def read_current_fixture(prior_plan,transport,now,*,expected_option_digest,
     hp.require(seen==set(approved_root_block_ids)
                and dbs=={t["database_id"] for t in prior_plan["targets"].values()},
                "current root-child boundary differs")
-    options={};pages=[];raw_metadata={}
+    options={};pages=[];raw_metadata={};raw_catalogs=[];seen_pages=set()
     for name,t in prior_plan["targets"].items():
         db=transport.request("GET",f"/databases/{t['database_id']}")
         src=transport.request("GET",f"/data_sources/{t['source_id']}")
@@ -134,18 +141,24 @@ def read_current_fixture(prior_plan,transport,now,*,expected_option_digest,
         hp.require(len(observed)<=(hp.MAX_PROJECTS if name=="Projects" else hp.MAX_PUBLICATIONS),
                    "current catalog inventory over bound")
         for raw in observed:
-            # Read-only observation permits distinct manual/public metadata
-            # as a finding; no content body is copied or adopted.
-            page=read_normalized_page(transport,raw,t,src,require_empty_children=False)
-            pages.append(page)
-    hp.require(len({x.page_id for x in pages})==len(pages),"duplicate current page identity")
+            pid=checked_page_id(raw,t)
+            hp.require(pid not in seen_pages,"duplicate current page identity")
+            seen_pages.add(pid)
+        raw_catalogs.append((t,src,observed))
     option_digest=hp.digest(options)
     hp.require(option_digest==expected_option_digest,"current approved option metadata changed")
+    for t,src,observed in raw_catalogs:
+        for raw in observed:
+            # Read-only observation permits distinct manual/public metadata
+            # as a finding; no content body is copied or adopted.
+            page=read_normalized_page(transport,raw,t,src,require_empty_children=False,extra_hosts=hosts)
+            pages.append(page)
+    hp.require(len({x.page_id for x in pages})==len(pages),"duplicate current page identity")
     boundary_digest=hp.digest({"root":root,"approved_children":blocks,"catalogs":raw_metadata})
     inv=CurrentInventory(b.captured_at,deepcopy(prior_plan["targets"]),options,option_digest,
                          "",boundary_digest,tuple(sorted(pages,key=lambda p:p.page_id)),
                          sharing_state,approved_sharing_state,True,b.public_safe_attested,
-                         b.sole_writer_attested,True)
+                         b.sole_writer_attested,True,tuple(sorted(hosts.items())))
     return inv.__class__(**{**vars(inv),"metadata_digest":inventory_digest(inv)})
 
 
@@ -165,7 +178,10 @@ def _prepare_current(read,registry,now,*,extra_hosts=None):
                "unverified or changed current normalized inventory")
     hp.fresh(inv.captured_at,now)
     projects,prev,counts=hp.project_rows(read.projects,now)
-    pubs,pubrev,pubcounts=hp.publication_rows(read.publications,registry,now,extra_hosts=extra_hosts)
+    hosts=hp.reviewed_extra_hosts(extra_hosts)
+    hp.require(inv.extra_hosts==tuple(sorted(hosts.items())),
+               "source and current inventory host authority differ")
+    pubs,pubrev,pubcounts=hp.publication_rows(read.publications,registry,now,extra_hosts=hosts)
     opts={catalog:{field:{v["name"]:i for i,v in options.items()}
                    for field,options in fields.items()} for catalog,fields in inv.options.items()}
     rows=[]

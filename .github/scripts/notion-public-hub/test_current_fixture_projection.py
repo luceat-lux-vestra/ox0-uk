@@ -91,6 +91,35 @@ class CurrentNormalizedIntegration(unittest.TestCase):
                 self.assertEqual(transport.create_calls,0)
                 self.assertEqual(sha256(path.read_bytes()).hexdigest(),before)
 
+    def test_reviewed_release_hosts_retained_across_current_snapshots(self):
+        plan,b,auth=fixture.official_fixture(release=True)
+        t=FixtureTransport(plan,b)
+        hosts=fixture.RELEASE_HOSTS
+        opt=approved_options_digest(plan,b)
+        with TemporaryDirectory() as private:
+            with DurableLedger.create(Path(private)/"ledger.db") as ledger:
+                simulate_official_seed(plan,t,ledger,auth,now=NOW,execute=True)
+        def snapshot(**kwargs):
+            return read_current_fixture(plan,t,NOW,expected_option_digest=opt,
+                  sharing_state="DRAFT",approved_sharing_state="DRAFT",owner_sharing_verified=True,
+                  approved_root_block_ids=b.approved_root_block_ids,**kwargs)
+        with self.assertRaises(hp.Blocked):snapshot(extra_hosts=hosts)
+        with self.assertRaises(hp.Blocked):snapshot()
+        with self.assertRaises(hp.Blocked):snapshot(extra_hosts={"Books":("other.example.test",)},
+                    expected_extra_hosts_digest=hp.digest(hosts))
+        inv=snapshot(extra_hosts=hosts,expected_extra_hosts_digest=hp.digest(hosts))
+        self.assertEqual(len(inv.pages),59)
+        src=fixture.release_sources()
+        reg={(s.source,r["canonical_url"]):str(uuid5(NAMESPACE_URL,r["canonical_url"]))
+             for s in src for r in s.records if r["native_id"] is None}
+        a=CurrentProjectionRead(uid(123),source_fixture(),src,inv)
+        b=replace(deepcopy(a),acquisition_id=uid(124))
+        with self.assertRaises(hp.Blocked):assemble_current(a,b,reg,NOW)
+        p=assemble_current(a,b,reg,NOW,extra_hosts=hosts)
+        self.assertEqual(len(current_target_from(p,inv).pages),59)
+        with self.assertRaises(hp.Blocked):
+            current_target_from(p,replace(inv,extra_hosts=()))
+
     def test_current_inventory_drift_and_proof_binding(self):
         plan,b,auth=fixture.official_fixture()
         option_anchor=approved_options_digest(plan,b)

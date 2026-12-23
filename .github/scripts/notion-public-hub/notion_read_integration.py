@@ -34,8 +34,9 @@ class ExistingReadClient(Protocol):
 @dataclass(frozen=True)
 class ReviewedScope:
     targets: dict
-    root_blocks: dict
+    root_blocks: tuple
     option_digest: str
+    extra_hosts: dict
     # Exact reviewed receipt-derived known page payloads, no manual adoption.
     owned_rows: dict
     draft_only: bool
@@ -95,7 +96,8 @@ def root_block_digest(block):
 
 def _scope_digest(scope):
     return h.digest({"targets":scope.targets,"root_blocks":scope.root_blocks,
-                     "options":scope.option_digest,"owned_rows":scope.owned_rows,
+                     "options":scope.option_digest,"release_hosts":scope.extra_hosts,
+                     "owned_rows":scope.owned_rows,
                      "draft_only":scope.draft_only,"ledger_plan":scope.ledger_plan_digest,
                      "ledger_state":scope.ledger_state_digest})
 
@@ -105,8 +107,13 @@ def _validated_scope(scope):
               and h.is_sha(scope.option_digest) and h.is_sha(scope.digest)
               and isinstance(scope.targets,dict) and set(scope.targets)=={"Projects","Publications"}
               and isinstance(scope.owned_rows,dict) and set(scope.owned_rows)==set(scope.targets)
-              and isinstance(scope.root_blocks,dict) and 2<=len(scope.root_blocks)<=h.MAX_ROOT_CHILDREN,
+              and isinstance(scope.root_blocks,tuple) and 2<=len(scope.root_blocks)<=h.MAX_ROOT_CHILDREN
+              and isinstance(scope.extra_hosts,dict) and h.reviewed_extra_hosts(scope.extra_hosts)==scope.extra_hosts,
               "invalid reviewed scope")
+    h.require(all(isinstance(item,tuple) and len(item)==2 and h.uuid_text(item[0]) and h.is_sha(item[1])
+                  for item in scope.root_blocks),"invalid ordered root block evidence")
+    root_ids={x for x,_ in scope.root_blocks}
+    h.require(len(root_ids)==len(scope.root_blocks),"duplicate reviewed root block")
     h.require((scope.ledger_plan_digest is None and scope.ledger_state_digest is None)
               or (h.is_sha(scope.ledger_plan_digest) and h.is_sha(scope.ledger_state_digest)),
               "invalid receipt lineage proof")
@@ -129,18 +136,20 @@ def _validated_scope(scope):
             h.require(isinstance(properties,dict) and set(properties)==set(target["properties"].values()),
                       "unreviewed row property scope")
     h.require(len(roots)==1 and len(set(ids)|roots)==1+len(ids)
-              and all(h.uuid_text(x) and h.is_sha(y) for x,y in scope.root_blocks.items())
-              and {v["database_id"] for v in scope.targets.values()}<=set(scope.root_blocks)
-              and set(scope.root_blocks).intersection(set(ids)|roots)=={v["database_id"] for v in scope.targets.values()}
+              and {v["database_id"] for v in scope.targets.values()}<=root_ids
+              and root_ids.intersection(set(ids)|roots)=={v["database_id"] for v in scope.targets.values()}
               and scope.digest==_scope_digest(scope), "ambiguous or changed reviewed scope")
 
 
-def reviewed_scope(targets, root_blocks, option_digest, *, prior_plan=None, ledger=None, draft_only=True):
+def reviewed_scope(targets, root_blocks, option_digest, *, prior_plan=None, ledger=None,
+                   draft_only=True, extra_hosts=None):
     """Build a private read scope from reviewed identities and owned receipts.
 
     Initial empty-draft inspection requires no prior ledger. Recovery of known
     rows demands the exact original plan and open verified durable ledger.
     Unknown pending intent stops before any API read; no URL/title adoption.
+    Root block evidence is an ordered tuple of (ID, digest) pairs captured
+    across all pages. Release hosts are separately owner-reviewed input.
     """
     rows={"Projects":{},"Publications":{}}
     plan_digest=state_digest=None
@@ -163,7 +172,8 @@ def reviewed_scope(targets, root_blocks, option_digest, *, prior_plan=None, ledg
             h.require(key in planned and rec.intent==row_intent(prior_plan,planned[key]),
                       "receipt does not match exact reviewed plan")
             rows[rec.intent.catalog][h.uuid_text(rec.page_id)]=deepcopy(planned[key]["properties"])
-    provisional=ReviewedScope(deepcopy(targets),deepcopy(root_blocks),option_digest,rows,draft_only,
+    provisional=ReviewedScope(deepcopy(targets),deepcopy(root_blocks),option_digest,
+                              h.reviewed_extra_hosts(extra_hosts),rows,draft_only,
                               plan_digest,state_digest,"")
     scope=ReviewedScope(**{**vars(provisional),"digest":_scope_digest(provisional)})
     _validated_scope(scope)
@@ -266,15 +276,24 @@ class _ScopedReader:
 
     def root_children(self,landing):
         return self.lists("/blocks/"+landing+"/children","block",bound=h.MAX_ROOT_CHILDREN)
+    @staticmethod
+    def _filters(target):
+        # 2026-12-01 query defaults to title-only. The official REST API
+        # accepts repeated property names or IDs. Exact logical names are
+        # validated against reviewed schema and source property IDs; using
+        # names avoids double-encoding already URL-escaped provider IDs.
+        schema,_=validate_target(target)
+        return "?"+urlencode([("filter_properties",name) for name in sorted(schema)])
+
     def query(self,target,name):
         # Query is the Notion read-only POST operation. No write endpoint.
-        return self.lists("/data_sources/"+target["source_id"]+"/query","page_or_data_source",
+        return self.lists("/data_sources/"+target["source_id"]+"/query"+self._filters(target),"page_or_data_source",
                           limit=26 if name=="Projects" else 100,
                           bound=h.MAX_PROJECTS if name=="Projects" else h.MAX_PUBLICATIONS,query=True)
     def normalize_owned(self,raw,target,options,expected):
         pid=h.uuid_text(raw.get("id"))
         # All IDs and ancestry were verified before this dependent-read path.
-        observed=self._call("GET","/pages/"+pid)
+        observed=self._call("GET","/pages/"+pid+self._filters(target))
         h.require(observed.get("object")=="page" and observed.get("id")==pid
                   and observed.get("parent")=={"type":"data_source_id","data_source_id":target["source_id"],
                                                 "database_id":target["database_id"]},
@@ -292,9 +311,11 @@ class _ScopedReader:
                                          "property_item")
         children=self.lists("/blocks/"+pid+"/children","block",bound=0)
         norm=normalize_page(observed,target,options,expected_page_id=pid,property_pages=props,
-                            children_pages=children,require_empty_children=True,require_complete_properties=True)
+                            children_pages=children,require_empty_children=True,require_complete_properties=True,
+                            extra_hosts=self._scope.extra_hosts)
         query_norm=normalize_page(raw,target,options,expected_page_id=pid,property_pages=props,
-                            children_pages=children,require_empty_children=True,require_complete_properties=True)
+                            children_pages=children,require_empty_children=True,require_complete_properties=True,
+                            extra_hosts=self._scope.extra_hosts)
         h.require(norm==query_norm,"query and independent page readback differ")
         assert_matches(norm,expected,require_private=self._scope.draft_only)
         return norm
@@ -328,7 +349,7 @@ def inspect_scoped(read: ExistingReadClient,scope: ReviewedScope,run: ReviewedRu
             # A stale previously assembled scope cannot survive a new pending
             # intent, receipt, or a different ledger/plan.
             rebuilt=reviewed_scope(s.targets,s.root_blocks,s.option_digest,
-                                   prior_plan=prior_plan,ledger=ledger,draft_only=s.draft_only)
+                                   prior_plan=prior_plan,ledger=ledger,draft_only=s.draft_only,extra_hosts=s.extra_hosts)
             h.require(rebuilt==s,"reviewed receipt scope changed")
             def check_lineage():
                 state=ledger._snapshot()
@@ -346,23 +367,24 @@ def inspect_scoped(read: ExistingReadClient,scope: ReviewedScope,run: ReviewedRu
                   "unverified landing identity")
         root_vis=_visibility(root["public_url"])
         h.require(not s.draft_only or root_vis is None,"unexpected published draft")
-        blocks={}
+        block_by_id=dict(s.root_blocks); observed_blocks=[]; block_ids=set()
         db_ids=set()
         for pg in reader.root_children(landing):
             for block in pg.response["results"]:
                 ident=h.uuid_text(block.get("id"))
-                h.require(ident in s.root_blocks and ident not in blocks,
+                h.require(ident in block_by_id and ident not in block_ids,
                           "unexpected or duplicate root block")
-                blocks[ident]=root_block_digest(block)
-                h.require(blocks[ident]==s.root_blocks[ident],"unreviewed root block content")
+                content=root_block_digest(block);block_ids.add(ident)
+                h.require(content==block_by_id[ident],"unreviewed root block content")
+                observed_blocks.append((ident,content))
                 if block.get("type")=="child_database":db_ids.add(ident)
-        h.require(blocks==s.root_blocks and db_ids=={t["database_id"] for t in s.targets.values()},
+        h.require(tuple(observed_blocks)==s.root_blocks and db_ids=={t["database_id"] for t in s.targets.values()},
                   "root scope changed")
         options={};db_vis={};inventories={}
         # Acquire and validate BOTH complete target inventories before any
         # dependent per-page properties or children reads.
         seen=set()
-        reserved={landing,*s.root_blocks,*[t["source_id"] for t in s.targets.values()]}
+        reserved={landing,*block_by_id,*[t["source_id"] for t in s.targets.values()]}
         for name,t in s.targets.items():
             db=reader.database(t)
             h.require(db.get("object")=="database" and db.get("id")==t["database_id"]
@@ -399,7 +421,7 @@ def inspect_scoped(read: ExistingReadClient,scope: ReviewedScope,run: ReviewedRu
         ended=now();h.fresh(started,ended)
         nd=h.digest([asdict(p) for p in sorted(normalized,key=lambda p:p.page_id)])
         return ReadObservation(started,s.digest,root_vis,db_vis,s.option_digest,
-                               h.digest(blocks),tuple(sorted(normalized,key=lambda p:p.page_id)),nd,reader.count)
+                               h.digest(observed_blocks),tuple(sorted(normalized,key=lambda p:p.page_id)),nd,reader.count)
     except h.Blocked:
         raise
     except (TypeError,ValueError,KeyError,AttributeError,OverflowError):

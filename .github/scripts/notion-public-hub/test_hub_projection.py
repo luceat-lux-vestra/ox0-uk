@@ -93,6 +93,22 @@ class AssembleTests(unittest.TestCase):
         for row in p["rows"]:
             self.assertEqual(set(row["properties"]),set(p["targets"][row["catalog"]]["properties"].values()))
             self.assertEqual(row["digest"],h.digest(row["properties"]))
+    def test_reviewed_release_host_authority_canonical_and_bound_to_revision(self):
+        one={"Books":{"z.books.example.test","books.example.test"}}
+        two={"Books":["books.example.test","z.books.example.test"]}
+        self.assertEqual(h.reviewed_extra_hosts(one),h.reviewed_extra_hosts(two))
+        self.assertEqual(h.reviewed_extra_hosts(None),{})
+        for bad in (False,{"Blog":["blog.ox0.uk"]},{"Books":"books.example.test"},
+                    {"Books":["books.example.test","books.example.test"]},
+                    {"Books":["Books.example.test"]},{"Books":["*.example.test"]},
+                    {"Books":["books.example.test:443"]},{"Books":["127.0.0.1"]}):
+            with self.assertRaises(h.Blocked):h.reviewed_extra_hosts(bad)
+        first,_=h.assemble(self.first,self.second,self.registry,NOW,extra_hosts=one)
+        same,_=h.assemble(self.first,self.second,self.registry,NOW,extra_hosts=two)
+        empty,_=h.assemble(self.first,self.second,self.registry,NOW)
+        self.assertEqual(first,same)
+        self.assertNotEqual(first["expected_revision"],empty["expected_revision"])
+        self.assertEqual(first["rows"],empty["rows"])
     def test_deterministic_order_and_second_receipt(self):
         p,_=self.plan()
         a=replace(self.first,projects=replace(self.first.projects,public_repos=tuple(reversed(self.first.projects.public_repos)),

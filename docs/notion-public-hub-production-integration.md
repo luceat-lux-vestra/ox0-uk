@@ -49,7 +49,10 @@ In `.github/scripts/notion-public-hub/`:
   equivalent approved scope enforcement. The read integration is not wired
   into that deployed job yet. It generates only exact root and two reviewed catalog
   paths, complete archive-all query (a read despite POST), and known-receipt
-  page/property/child reads. Both target inventories, options and ancestry
+  page/property/child reads. The pinned 2026-12-01 query defaults to title
+  only; explicitly request the exact reviewed schema property names on
+  each query and independent page retrieve, using the documented repeated
+  `filter_properties` query parameter. No access scope is widened. Both target inventories, options and ancestry
   are validated before dependent reads; no lookup or adoption by title/URL.
   Unknown or missing row, changed options/root, malformed response, expired
   evidence or 403/404 stops. Independent Page GET and property pagination
@@ -76,8 +79,10 @@ Tests supply synthetic responses through the existing client signature,
 not real credentials or calls. No reader is invoked on a PR.
 
 For initial empty draft, scope binds exact reviewed root and approved
-child content hashes, Project/Publications database/source/property IDs,
-option ID/name/color digest and zero owned row IDs. For later owned-row
+child content hashes in their verified paginated order, Project/Publications
+database/source/property IDs, option ID/name/color digest, separately reviewed
+Books/Research release-host authority and zero owned row IDs. Release-host
+authority is empty by default, and no host is inferred from observed data. For later owned-row
 readback, scope is derived from exact ledger receipts plus original plan;
 pending intent blocks qualification; every recovery read requires the
 active exact plan/ledger and verified state-head binding before and after

@@ -4,13 +4,17 @@ Visible values are metadata only; ledger retains stable identity privately.
 """
 from dataclasses import dataclass
 from datetime import datetime
-from urllib.parse import urlsplit
 from uuid import UUID
 from seed_plan import Blocked, require, digest
+from hub_projection import (Blocked as ProjectionBlocked, KNOWN_HOSTS,
+                            canonical_public_url)
 
 SOURCES = ("Blog", "EK", "R2A", "Books", "Research")
-HOSTS = {"Blog": frozenset({"blog.example.test"}), "EK": frozenset({"ek.example.test"}),
-         "R2A": frozenset({"r2a.example.test"}), "Books": frozenset({"books.example.test"}),
+# The parsed Blog/EK/R2A evidence and final projection use the same
+# reviewed public hosts, not alternate example hosts. Books/Research retain
+# their existing reserved fixture-only hosts; no actual new host authority.
+HOSTS = {**{source: frozenset(hosts) for source, hosts in KNOWN_HOSTS.items()},
+         "Books": frozenset({"books.example.test"}),
          "Research": frozenset({"research.example.test"})}
 MAX_PER_SOURCE=250
 MAX_INDEX=1000
@@ -19,12 +23,15 @@ KIND={"Blog":{"Article"}, "EK":{"Knowledge"}, "R2A":{"Experiment","Research note
       "Books":{"Book","Chapter"}, "Research":{"Paper","Preprint","Artifact"}}
 
 def canonical(source,url):
-    require(source in SOURCES and isinstance(url,str),"invalid source or URL")
-    p=urlsplit(url)
-    require(p.scheme=="https" and p.hostname in HOSTS[source] and p.netloc==p.hostname
-            and not p.fragment and not p.query and p.path and p.path!="/",
-            "noncanonical public URL")
-    return f"https://{p.hostname}{p.path.rstrip('/')}"
+    require(isinstance(source,str) and source in SOURCES and isinstance(url,str),
+            "invalid source or URL")
+    try:
+        # Reuse the strict publication policy: reject a root (including
+        # slash-only aliases) and ambiguous escapes; canonicalise literal
+        # Unicode and its valid UTF-8 escaped representation identically.
+        return canonical_public_url(url, HOSTS[source])
+    except ProjectionBlocked:
+        raise Blocked("noncanonical public URL") from None
 
 def verified_date(v):
     if not v:return ""
@@ -66,6 +73,19 @@ class SourceInventory:
     records:tuple[Published,...]
     explicit_empty_release:bool=False
 
+def canonical_registry(registry):
+    """Normalize reviewed URL keys before lookup; conflicting aliases block."""
+    require(isinstance(registry, dict), "invalid reviewed registry")
+    normalized = {}
+    for key, identity in registry.items():
+        require(isinstance(key, tuple) and len(key) == 2, "invalid reviewed registry key")
+        source, url = key
+        ident = (source, canonical(source, url))
+        require(ident not in normalized, "duplicate canonical registry URL")
+        normalized[ident] = identity
+    return normalized
+
+
 def publication_manifest(inventories,registry):
     """All source reports are required. Registry is a reviewed private
     canonical-URL -> stable UUID mapping for sources without a native ID.
@@ -73,6 +93,9 @@ def publication_manifest(inventories,registry):
     """
     require(len(inventories)==len(SOURCES) and {x.source for x in inventories}==set(SOURCES),
             "missing or duplicate source inventory")
+    # All URL comparisons, including private registry lookup, occur after
+    # the same canonical transformation. Do not silently choose an alias.
+    registry=canonical_registry(registry)
     result={}; seen_urls=set()
     counts={}
     for i in inventories:

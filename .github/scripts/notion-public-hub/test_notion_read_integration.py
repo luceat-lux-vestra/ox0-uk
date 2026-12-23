@@ -14,7 +14,7 @@ from notion_response import options_from_source
 from test_official_fixture_adapter import official_fixture
 from test_hub_projection import NOW,uid
 from notion_read_integration import (reviewed_scope, root_block_digest, ReviewedRun, inspect_scoped,
-                                    _property_segment, ENVIRONMENT, REPOSITORY, OWNER_ID, VERSION)
+                                    _property_segment, _ScopedReader, ENVIRONMENT, REPOSITORY, OWNER_ID, VERSION)
 
 class ExistingContractFixture:
     """Adapts recorded official-shaped fixtures to existing #5 call signature."""
@@ -27,9 +27,20 @@ class ExistingContractFixture:
         parts=urlsplit(path)
         assert not parts.scheme and not parts.netloc and not parts.fragment
         assert method=="GET" or (method=="POST" and parts.path.endswith("/query"))
-        params={k:v[0] for k,v in parse_qs(parts.query,strict_parsing=True).items()}
+        parsed=parse_qs(parts.query,strict_parsing=True)
+        filters=parsed.pop("filter_properties",None)
+        params={k:v[0] for k,v in parsed.items()}
         if "page_size" in params:params["page_size"]=int(params["page_size"])
         response=self.transport.request(method,parts.path,params=params,body=body)
+        # The pinned API query default returns the title only; explicit
+        # repeated filters select properties by reviewed logical name.
+        rows=response.get("results",[]) if method=="POST" else [response]
+        for row in rows:
+            if row.get("object")=="page" and row.get("parent",{}).get("type")=="data_source_id":
+                values=row["properties"]
+                if method=="POST" or filters is not None:
+                    row["properties"]={name:p for name,p in values.items()
+                                       if (name in filters if filters is not None else p["type"]=="title")}
         if self.mutate:response=self.mutate(method,parts.path,response)
         return response
 
@@ -42,7 +53,7 @@ class ProtectedReaderIntegrationTests(TestCase):
             if b["type"]=="child_database":b["child_database"]={"title":"Reviewed public catalog"}
             children.append(b)
         self.boundary=replace(self.boundary,children=tuple(children))
-        self.roots={b["id"]:root_block_digest(b) for b in children}
+        self.roots=tuple((b["id"],root_block_digest(b)) for b in children)
         self.options={t.name:options_from_source(self.plan["targets"][t.name],t.source) for t in self.boundary.targets}
         self.option_digest=h.digest(self.options)
         self.empty=reviewed_scope(self.plan["targets"],self.roots,self.option_digest)
@@ -61,10 +72,11 @@ class ProtectedReaderIntegrationTests(TestCase):
                               enabled=True,now=lambda:NOW,monotonic=lambda:0,**kw)
     def inspect_owned(self,c,s,ledger):
         return self.inspect(c,s,prior_plan=self.plan,ledger=ledger)
-    def known(self,ledger):
+    def known(self,ledger,*,release_hosts=None,publication_kind=None):
         rows=[]
         for catalog in ("Projects","Publications"):
-            row=next(x for x in self.plan["rows"] if x["catalog"]==catalog)
+            row=next(x for x in self.plan["rows"] if x["catalog"]==catalog and
+                     (catalog!="Publications" or publication_kind is None or x["key"].startswith(publication_kind+":")))
             t=self.plan["targets"][catalog];pid=uid(800+len(rows))
             intent=row_intent(self.plan,row);ledger.write_intent(intent);ledger.write_receipt(Receipt(intent,pid))
             rows.append({"object":"page","id":pid,
@@ -72,7 +84,7 @@ class ProtectedReaderIntegrationTests(TestCase):
                          "is_archived":False,"in_trash":False,"public_url":None,
                          "properties":page_properties(t,self.options[catalog],row["properties"])})
         scope=reviewed_scope(self.plan["targets"],self.roots,self.option_digest,
-                             prior_plan=self.plan,ledger=ledger)
+                             prior_plan=self.plan,ledger=ledger,extra_hosts=release_hosts)
         return scope,rows
     def test_inert_default_no_transport_and_approved_gate(self):
         c=self.client()
@@ -93,7 +105,10 @@ class ProtectedReaderIntegrationTests(TestCase):
         self.assertEqual(sum(method=="POST" for method,_,_ in c.calls),2)
         for method,path,body in c.calls:
             if method=="POST":
-                self.assertTrue(path.endswith("/query"))
+                url=urlsplit(path)
+                self.assertTrue(url.path.endswith("/query"))
+                t=next(v for v in self.plan["targets"].values() if v["source_id"] in url.path)
+                self.assertEqual(parse_qs(url.query)["filter_properties"],sorted(t["schema"]))
                 self.assertEqual(body["archive_status"],"all")
         self.assertEqual(c.transport.create_calls,0)
     def test_known_ledger_receipts_normalize_query_and_independent_get(self):
@@ -106,7 +121,10 @@ class ProtectedReaderIntegrationTests(TestCase):
             self.assertEqual(self.path.read_bytes(),before)
             self.assertEqual(c.transport.create_calls,0)
             for pg in pages:
-                self.assertIn(("GET","/pages/"+pg["id"],None),c.calls)
+                matches=[path for method,path,body in c.calls if method=="GET" and
+                         urlsplit(path).path=="/pages/"+pg["id"] and body is None]
+                self.assertEqual(len(matches),1)
+                self.assertEqual(parse_qs(urlsplit(matches[0]).query)["filter_properties"],sorted(pg["properties"]))
     def test_unknown_foreign_or_missing_row_blocks_before_dependent_reads(self):
         with DurableLedger.create(self.path) as ledger:
             s,pages=self.known(ledger)
@@ -114,7 +132,7 @@ class ProtectedReaderIntegrationTests(TestCase):
                               [{**pages[0],"parent":pages[1]["parent"]},pages[1]]):
                 c=self.client(candidate)
                 with self.assertRaises(h.Blocked):self.inspect_owned(c,s,ledger)
-                self.assertTrue(all("/properties/" not in path and path not in
+                self.assertTrue(all("/properties/" not in path and urlsplit(path).path not in
                                     {"/pages/"+p["id"] for p in pages} for _,path,_ in c.calls))
                 self.assertEqual(c.transport.create_calls,0)
     def test_stale_scope_and_drift_before_dependent_reads(self):
@@ -137,6 +155,67 @@ class ProtectedReaderIntegrationTests(TestCase):
             c=self.client(mutate=mutate)
             with self.assertRaises(h.Blocked):self.inspect(c)
             self.assertEqual(c.transport.create_calls,0)
+    def test_reviewed_root_order_and_digest_including_paginated_reordering(self):
+        obs=self.inspect(self.client())
+        self.assertEqual(obs.root_blocks_digest,h.digest(self.roots))
+        changed=reviewed_scope(self.plan["targets"],tuple(reversed(self.roots)),self.option_digest)
+        self.assertNotEqual(changed.digest,self.empty.digest)
+        def reorder(method,path,result):
+            if path.startswith("/blocks/"):result["results"].reverse()
+            return result
+        c=self.client(mutate=reorder)
+        with self.assertRaises(h.Blocked):self.inspect(c)
+        self.assertFalse(any(method=="POST" for method,_,_ in c.calls))
+        # Simulate two bounded pages: same IDs/contents, changed order.
+        block_rows=list(self.boundary.children)
+        def read(method,path,body=None):
+            if urlsplit(path).path=="/blocks/"+self.boundary.landing_id+"/children":
+                cursor=parse_qs(urlsplit(path).query).get("start_cursor",[None])[0]
+                rows=[block_rows[1]] if cursor is None else [block_rows[0],*block_rows[2:]]
+                return {"object":"list","type":"block","block":{},"results":deepcopy(rows),
+                        "has_more":cursor is None,"next_cursor":"second" if cursor is None else None}
+            return self.client()(method,path,body)
+        with self.assertRaises(h.Blocked):self.inspect(read)
+    def test_filter_property_contract_continuity_on_next_query_page(self):
+        t=self.plan["targets"]["Publications"];calls=[]
+        def query(method,path,body):
+            calls.append((method,path,body))
+            return {"object":"list","type":"page_or_data_source","page_or_data_source":{},
+                    "results":[],"has_more":len(calls)==1,"next_cursor":"second" if len(calls)==1 else None}
+        reader=_ScopedReader(query,self.empty,lambda:0,lambda:None)
+        reader.query(t,"Publications")
+        self.assertEqual(len(calls),2)
+        for method,path,body in calls:
+            self.assertEqual(method,"POST")
+            self.assertEqual(parse_qs(urlsplit(path).query)["filter_properties"],sorted(t["schema"]))
+            self.assertEqual(body["archive_status"],"all")
+        self.assertNotIn("start_cursor",calls[0][2]);self.assertEqual(calls[1][2]["start_cursor"],"second")
+    def test_explicit_release_host_scope_for_owned_rows_and_changed_authority(self):
+        from test_hub_projection import publications_fixture,source_fixture
+        pubs,reg=publications_fixture()
+        hosts={"Books":("books.example.test",),"Research":("research.example.test",)}
+        release="https://books.example.test/released/book"
+        record={"source":"Books","canonical_url":release,"title":"Reviewed release",
+                "kind":"Book","language":"en","published":None,"revised":None,
+                "topics":(),"native_id":"fixture-release"}
+        pubs=tuple(replace(p,urls=(release,),records=(record,),declared_empty=False,
+                           evidence_digest=h.digest(record)) if p.source=="Books" else p for p in pubs)
+        first=h.HubRead(uid(861),source_fixture(),pubs,self.boundary)
+        self.plan,_=h.assemble(first,replace(deepcopy(first),acquisition_id=uid(862)),reg,NOW,extra_hosts=hosts)
+        with DurableLedger.create(self.path) as ledger:
+            s,pages=self.known(ledger,release_hosts=hosts,publication_kind="Books")
+            c=self.client(pages);obs=self.inspect_owned(c,s,ledger)
+            self.assertEqual(len(obs.normalized_pages),2)
+            drift=reviewed_scope(self.plan["targets"],self.roots,self.option_digest,prior_plan=self.plan,
+                                 ledger=ledger,extra_hosts={"Books":["other.example.test"]})
+            self.assertNotEqual(drift.digest,s.digest)
+            c=self.client(pages)
+            with self.assertRaises(h.Blocked):self.inspect(c,drift,run=self.make_run(s),prior_plan=self.plan,ledger=ledger)
+            self.assertEqual(c.calls,[])
+            for denied in ({},{"Books":["other.example.test"]}):
+                missing=reviewed_scope(self.plan["targets"],self.roots,self.option_digest,prior_plan=self.plan,
+                                      ledger=ledger,extra_hosts=denied)
+                with self.assertRaises(h.Blocked):self.inspect_owned(self.client(pages),missing,ledger)
     def test_independent_get_wrong_parent_and_property_read_mismatch(self):
         with DurableLedger.create(self.path) as ledger:
             s,pages=self.known(ledger)
@@ -189,7 +268,7 @@ class ProtectedReaderIntegrationTests(TestCase):
                 c=self.client(pages,mutate)
                 with self.assertRaises(h.Blocked):self.inspect_owned(c,s,ledger)
                 self.assertTrue(all("/properties/" not in path for _,path,_ in c.calls))
-                if mode=="query_public":self.assertTrue(all(path!="/pages/"+pages[0]["id"] for _,path,_ in c.calls))
+                if mode=="query_public":self.assertTrue(all(urlsplit(path).path!="/pages/"+pages[0]["id"] for _,path,_ in c.calls))
     def test_pending_ledger_stops_before_scope_qualification(self):
         with DurableLedger.create(self.path) as ledger:
             ledger.write_intent(row_intent(self.plan,self.plan["rows"][0]))

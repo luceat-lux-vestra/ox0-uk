@@ -194,11 +194,33 @@ class PublicationRead:
     declared_empty:bool=False
 
 
+def reviewed_extra_hosts(extra_hosts=None):
+    """Canonical, caller-reviewed release host authority; no discovery or network.
+
+    Only the two explicitly reviewed release sources may add exact DNS hosts.
+    Absence grants no release host. Format validation does not grant approval.
+    """
+    if extra_hosts is None:
+        return {}
+    require(isinstance(extra_hosts,dict) and set(extra_hosts)<={"Books","Research"},
+            "unexpected publication host authority")
+    out={}
+    label=r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    host_pattern=re.compile(rf"(?:{label}\.)+[a-z](?:[a-z0-9-]{{0,61}}[a-z0-9])?")
+    for source,hosts in extra_hosts.items():
+        require(isinstance(hosts,(list,tuple,set,frozenset)) and len(hosts)<=50,
+                "invalid reviewed release hosts")
+        require(all(isinstance(host,str) and len(host)<=253 and host_pattern.fullmatch(host)
+                    for host in hosts) and len(set(hosts))==len(hosts),
+                "invalid or duplicate reviewed release host")
+        out[source]=tuple(sorted(hosts))
+    return out
+
+
 def publication_rows(sources,registry,now,*,extra_hosts=None):
     require(len(sources)==len(SOURCES) and {x.source for x in sources}==SOURCES,
             "missing or duplicate public source")
-    extra_hosts=extra_hosts or {}
-    require(set(extra_hosts)<={"Books","Research"},"unexpected publication host authority")
+    extra_hosts=reviewed_extra_hosts(extra_hosts)
     hosts={**KNOWN_HOSTS,**extra_hosts}
     out={};seen_urls=set();counts={};revisions={}
     required={"source","canonical_url","title","kind","language","published","revised","topics","native_id"}
@@ -441,10 +463,12 @@ class HubRead:
 
 
 def prepare(read,registry,now,*,extra_hosts=None):
+    extra_hosts=reviewed_extra_hosts(extra_hosts)
     prows,prev,pcounts=project_rows(read.projects,now)
     pubs,pubrev,counts=publication_rows(read.publications,registry,now,extra_hosts=extra_hosts)
     targets,opts,trev=target_properties(read.boundary,now)
-    revision=digest({"projects":prev,"publications":pubs,"publication_evidence":pubrev,"target":trev})
+    revision=digest({"projects":prev,"publications":pubs,"publication_evidence":pubrev,
+                     "target":trev,"release_hosts":extra_hosts})
     rows=[]
     for catalog,vals in (("Projects",{f"github:{k}":v for k,v in prows.items()}),("Publications",pubs)):
         for key,fields in sorted(vals.items()):

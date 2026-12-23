@@ -3,6 +3,7 @@ from dataclasses import replace
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest import TestCase,main
+from unittest.mock import patch
 from uuid import uuid5,NAMESPACE_URL
 import hub_projection as hp
 from durable_ledger import DurableLedger
@@ -11,7 +12,22 @@ from official_fixture_adapter import FixtureTransport,LocalSeedAuthority,simulat
 from test_hub_projection import NOW,uid,source_fixture,boundary_fixture
 import test_source_assembly as source_fixtures
 
-def official_fixture():
+RELEASE_HOSTS={"Books":("books.example.test",),"Research":("papers.example.test",)}
+
+def release_sources():
+    sources=source_fixtures.assembled_sources()
+    out=[]
+    for src in sources:
+        if src.source not in RELEASE_HOSTS:
+            out.append(src);continue
+        url=f"https://{RELEASE_HOSTS[src.source][0]}/released"
+        rec={"source":src.source,"canonical_url":url,"title":"Public release fixture",
+             "kind":"Book" if src.source=="Books" else "Paper","language":"en",
+             "published":None,"revised":None,"topics":[],"native_id":"released-id"}
+        out.append(replace(src,urls=(url,),records=(rec,),declared_empty=False))
+    return tuple(out)
+
+def official_fixture(*,release=False):
     b=boundary_fixture()
     # Official response includes declared option color; acquire/review this
     # exact schema before creating a plan. No post-plan schema mutation.
@@ -19,14 +35,16 @@ def official_fixture():
         for p in t.source["properties"].values():
             if p["type"] in ("select","multi_select"):
                 for op in p[p["type"]]["options"]:op["color"]="default"
-    sources=source_fixtures.assembled_sources()
+    sources=release_sources() if release else source_fixtures.assembled_sources()
     registry={(s.source,r["canonical_url"]):str(uuid5(NAMESPACE_URL,r["canonical_url"]))
               for s in sources for r in s.records if r["native_id"] is None}
     one=hp.HubRead(uid(901),source_fixture(),sources,b)
     two=replace(deepcopy(one),acquisition_id=uid(902))
-    plan,report=hp.assemble(one,two,registry,NOW)
+    hosts=RELEASE_HOSTS if release else {}
+    plan,report=hp.assemble(one,two,registry,NOW,extra_hosts=hosts)
     _,_,boundary_revision=hp.target_properties(b,NOW)
-    authority=LocalSeedAuthority(plan["plan_digest"],plan["expected_revision"],True,hp.digest(boundary_revision))
+    authority=LocalSeedAuthority(plan["plan_digest"],plan["expected_revision"],True,hp.digest(boundary_revision),
+                                extra_hosts=tuple(sorted(hosts.items())),extra_hosts_digest=hp.digest(hosts))
     return plan,b,authority
 
 class OfficialIntegration(TestCase):
@@ -109,6 +127,48 @@ class OfficialIntegration(TestCase):
         with self.assertRaises(hp.Blocked):
             _read_all(lambda p:{"object":"list","results":[],"has_more":False,"next_cursor":None},
                       expected_type="page_or_data_source")
+
+    def test_correct_parent_unknown_row_refused_before_any_dependent_inventory_read(self):
+        t=FixtureTransport(self.plan,self.boundary)
+        with DurableLedger.create(self.path) as ledger:
+            with self.assertRaises(hp.Blocked):
+                self.run_fake(t,ledger,execute=True,event_fault=Fault("after_receipt","interrupt",1))
+        other=deepcopy(t.pages[0]);other["id"]=uid(404)
+        # Place foreign page in second catalog; first known Projects page
+        # must not be normalized before both inventory identities pass.
+        target=self.plan["targets"]["Publications"]
+        other["parent"]={"type":"data_source_id","database_id":target["database_id"],"data_source_id":target["source_id"]}
+        t.pages.append(other)
+        with DurableLedger.open(self.path) as ledger, patch.object(t,"request",wraps=t.request) as read:
+            with self.assertRaises(hp.Blocked):self.run_fake(t,ledger,execute=True)
+            paths=[args.args[1] for args in read.call_args_list]
+            self.assertFalse(any("/properties/" in v or v==f"/blocks/{t.pages[0]['id']}/children" or v==f"/blocks/{other['id']}/children" for v in paths))
+            self.assertEqual(len(ledger.receipts),1)
+            self.assertIsNone(ledger.pending)
+
+    def test_reviewed_nonempty_release_host_authority(self):
+        plan,b,auth=official_fixture(release=True)
+        t=FixtureTransport(plan,b)
+        with DurableLedger.create(self.path) as ledger:
+            with self.assertRaises(hp.Blocked):
+                simulate_official_seed(plan,t,ledger,replace(auth,extra_hosts_digest=None),now=NOW,execute=True)
+            self.assertEqual(t.create_calls,0)
+            no_hosts=replace(auth,extra_hosts=(),extra_hosts_digest=None)
+            with self.assertRaises(hp.Blocked):
+                simulate_official_seed(plan,t,ledger,no_hosts,now=NOW,execute=True)
+            self.assertEqual(t.create_calls,0);self.assertIsNone(ledger.pending)
+            final=simulate_official_seed(plan,t,ledger,auth,now=NOW,execute=True)
+            self.assertEqual(final["confirmed"],59)
+        # Existing owned rows with either absent or incorrect reviewed host
+        # authority cannot normalize; accepted only by exact allowed mapping.
+        for narrowed in ({}, {"Books":("other.example.test",),"Research":RELEASE_HOSTS["Research"]}):
+            wrong=replace(auth,extra_hosts=tuple(sorted(narrowed.items())),extra_hosts_digest=hp.digest(narrowed))
+            with DurableLedger.open(self.path) as ledger:
+                with self.assertRaises(hp.Blocked):
+                    simulate_official_seed(plan,FixtureTransport(plan,b,pages=t.pages),ledger,wrong,now=NOW)
+        with DurableLedger.open(self.path) as ledger:
+            repeat=simulate_official_seed(plan,FixtureTransport(plan,b,pages=t.pages),ledger,auth,now=NOW)
+            self.assertEqual(repeat["confirmed"],59)
 
     def test_router_and_authority_refuse_arbitrary_endpoint_and_real_client(self):
         t=FixtureTransport(self.plan,self.boundary)

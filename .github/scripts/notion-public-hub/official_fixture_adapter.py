@@ -23,6 +23,8 @@ class LocalSeedAuthority:
     owner_scope_attested:bool
     boundary_digest:str
     local_simulation_only:bool=True
+    extra_hosts:tuple=()
+    extra_hosts_digest:str|None=None
 
 
 @dataclass(frozen=True)
@@ -229,14 +231,18 @@ def _read_all(fetch,*,page_size=100,max_pages=20,expected_type=None):
     raise hp.Blocked("fixture pagination over bound")
 
 
-def read_normalized_page(transport,raw,target,source,*,require_empty_children=True):
-    hp.require(type(transport) is FixtureTransport,"only synthetic fixture transport accepted")
-    opts=options_from_source(target,source)
+def checked_page_id(raw,target):
     hp.require(isinstance(raw,dict) and raw.get("object")=="page"
                and raw.get("parent")=={"type":"data_source_id","data_source_id":target["source_id"],
                                        "database_id":target["database_id"]},
                "unverified synthetic page ancestry before property read")
-    pid=hp.uuid_text(raw.get("id"))
+    return hp.uuid_text(raw.get("id"))
+
+
+def read_normalized_page(transport,raw,target,source,*,require_empty_children=True,extra_hosts=None):
+    hp.require(type(transport) is FixtureTransport,"only synthetic fixture transport accepted")
+    opts=options_from_source(target,source)
+    pid=checked_page_id(raw,target)
     props={}
     for logical,typ in target["schema"].items():
         if typ in {"title","rich_text"}:
@@ -246,7 +252,7 @@ def read_normalized_page(transport,raw,target,source,*,require_empty_children=Tr
     children=_read_all(lambda params:transport.request("GET",f"/blocks/{pid}/children",params=params))
     return normalize_page(raw,target,opts,expected_page_id=pid,property_pages=props,
                           children_pages=children,require_complete_properties=True,
-                          require_empty_children=require_empty_children)
+                          require_empty_children=require_empty_children,extra_hosts=hp.reviewed_extra_hosts(extra_hosts))
 
 
 class OfficialFixtureAdapter:
@@ -260,12 +266,28 @@ class OfficialFixtureAdapter:
         hp.require(ledger.private and ledger.durable and ledger.exclusive,"open local ledger required")
         validate_plan(plan)
         self.plan=deepcopy(plan);self.transport=transport;self.ledger=ledger;self.authority=authority
+        hp.require(type(authority.extra_hosts) is tuple,"synthetic host authority must be immutable")
+        self.extra_hosts=hp.reviewed_extra_hosts(dict(authority.extra_hosts))
+        hp.require(authority.extra_hosts==tuple(sorted(self.extra_hosts.items()))
+                   and (authority.extra_hosts_digest==hp.digest(self.extra_hosts)
+                        or (not self.extra_hosts and authority.extra_hosts_digest is None)),
+                   "reviewed synthetic host authority differs")
         self.now=now;self.targets=deepcopy(plan["targets"]);self.revision=plan["expected_revision"]
         self.head_verified=self.source_verified=self.identities_verified=self.complete_archive_all=True
         b=transport.boundary
         checked_targets,_,boundary_revision=hp.target_properties(b,now)
         hp.require(checked_targets==self.targets and hp.digest(boundary_revision)==authority.boundary_digest,
                    "approved synthetic boundary evidence differs")
+        # Validate every proposed public URL against the independently reviewed
+        # authority before any create, including a never-before-observed release.
+        sources={t.name:t.source for t in b.targets}
+        for row in self.plan["rows"]:
+            name=row["catalog"];t=self.targets[name];opts=options_from_source(t,sources[name])
+            raw={"object":"page","id":str(UUID(int=1)),"is_archived":False,"in_trash":False,
+                 "public_url":None,"parent":{"type":"data_source_id","data_source_id":t["source_id"],
+                                              "database_id":t["database_id"]},
+                 "properties":page_properties(t,opts,row["properties"])}
+            normalize_page(raw,t,opts,extra_hosts=self.extra_hosts)
         self.private=b.private_sharing_attested;self.draft=b.landing["public_url"] is None
         self.sole_writer=b.sole_writer_attested;self.landing_public_url=b.landing["public_url"]
         self.unused_history_verified=b.new_draft_attested
@@ -286,7 +308,7 @@ class OfficialFixtureAdapter:
 
     def _normalize(self,raw,name,source,*,expected=None):
         t=self.targets[name]
-        norm=read_normalized_page(self.transport,raw,t,source)
+        norm=read_normalized_page(self.transport,raw,t,source,extra_hosts=self.extra_hosts)
         pid=norm.page_id
         if expected is not None:
             assert_matches(norm,expected,require_private=True,require_empty_children=True,
@@ -314,18 +336,34 @@ class OfficialFixtureAdapter:
         children=_read_all(lambda params:self.transport.request("GET",f"/blocks/{b.landing_id}/children",params=params),
                            expected_type="block")
         blocks=tuple(block for p in children for block in p.response["results"])
-        target_reads=[];out=[]
+        target_reads=[];out=[];raw_catalogs=[]
         # One verified ledger snapshot per aggregate read, under its sole
         # writer context. No O(n) extra durable chain reads per row.
         receipts=self.ledger.receipts
         receipts_by_page={r.page_id:r for r in receipts.values()}
         hp.require(len(receipts_by_page)==len(receipts),"duplicate owned fixture receipt ID")
+        allowed={pid:r.intent.catalog for pid,r in receipts_by_page.items()}
+        if self._pending_page is not None:
+            pid,_,catalog=self._pending_page
+            hp.require(pid not in allowed or allowed[pid]==catalog,"pending receipt ancestry differs")
+            allowed[pid]=catalog
+        seen=set()
         for name,t in self.targets.items():
             db=self.transport.request("GET",f"/databases/{t['database_id']}")
             src=self.transport.request("GET",f"/data_sources/{t['source_id']}")
             pages=_read_all(lambda params:self.transport.request("POST",f"/data_sources/{t['source_id']}/query",
                              body={**params,"archive_status":"all"}),page_size=26 if name=="Projects" else 100,
                              expected_type="page_or_data_source")
+            # Complete both scoped query inventories and verify known identities
+            # before any row property or child read.
+            for pg in pages:
+                for raw in pg.response["results"]:
+                    pid=checked_page_id(raw,t)
+                    hp.require(pid not in seen and allowed.get(pid)==name,"unapproved synthetic inventory ID")
+                    seen.add(pid)
+            raw_catalogs.append((name,t,db,src,pages))
+        hp.require(seen==set(allowed),"synthetic inventory differs from receipts/acknowledgment")
+        for name,t,db,src,pages in raw_catalogs:
             normalized_queries=[]
             for p in pages:
                 r=deepcopy(p.response);normalized=[]
@@ -370,9 +408,12 @@ class OfficialFixtureAdapter:
         hp.require(self._pending_page is not None and self._pending_page[0]==page_id,
                    "readback not bound to acknowledged pending page")
         _,expected,catalog=self._pending_page
+        self.snapshot()  # complete both inventories before separate acknowledged readback
         t=self.targets[catalog]
         src=self.transport.request("GET",f"/data_sources/{t['source_id']}")
-        return self._normalize(self.transport.request("GET",f"/pages/{page_id}"),catalog,src,expected=expected)
+        raw=self.transport.request("GET",f"/pages/{page_id}")
+        hp.require(checked_page_id(raw,t)==page_id,"unexpected acknowledged readback identity")
+        return self._normalize(raw,catalog,src,expected=expected)
 
 
 def simulate_official_seed(plan,transport,ledger,authority,*,now,execute=False,event_fault=None):

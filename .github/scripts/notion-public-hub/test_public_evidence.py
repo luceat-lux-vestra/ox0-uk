@@ -155,6 +155,20 @@ class BlogTests(unittest.TestCase):
             parse_blog_rss(feed(BLOG_KO), "ko", authority,
                            verified_guids={BLOG_KO + "-older": GUID})
 
+    def test_evidence_to_published_projection_preserves_approved_hosts(self):
+        from publication_index import Published
+        for record in (parse_blog_head(BLOG_KO,head(url=BLOG_KO,lang="ko")),
+                       parse_blog_rss(feed(BLOG_KO),"ko",[BLOG_KO])[0],
+                       parse_quartz_head("EK",EK,head()),
+                       parse_quartz_head("R2A",R2A,head(url=R2A))):
+            with self.subTest(source=record.source):
+                value=record.as_published()
+                self.assertIsInstance(value,Published)
+                fields=value.fields()
+                self.assertEqual(fields["Canonical URL"],record.canonical_url)
+                self.assertEqual(fields["Source"],record.source)
+                self.assertEqual(fields["Title"],record.title)
+
     def test_blog_head_optional_dates_and_locale(self):
         meta = head(url=BLOG_KO, lang="ko-KR")
         record = parse_blog_head(BLOG_KO, meta)
@@ -206,6 +220,16 @@ class QuartzTests(unittest.TestCase):
     def test_body_metadata_is_ignored(self):
         record = parse_quartz_head("EK", EK, head(body='<meta property="og:title" content="WRONG">'))
         self.assertEqual(record.title, "Consensus")
+        blog = parse_blog_head(BLOG_KO, head(url=BLOG_KO, lang="ko",
+                                            body='<meta property="og:title" content="WRONG">'))
+        self.assertEqual(blog.title,"Consensus")
+
+    def test_body_start_with_head_still_open_rejected_even_if_later_closed(self):
+        for parse,raw in ((lambda v:parse_quartz_head("EK",EK,v),head()),
+                          (lambda v:parse_blog_head(BLOG_KO,v),head(url=BLOG_KO,lang="ko"))):
+            malformed=raw.replace("</head><body>","<body>").replace("</body>","</head></body>")
+            with self.subTest(raw=malformed[:100]), self.assertRaises(Blocked):
+                parse(malformed)
 
     def test_timezone_and_fraction_order(self):
         record = parse_quartz_head("EK", EK, head(published="2026-12-23T23:00:00+09:00",
