@@ -29,14 +29,6 @@ type = "Exclude"
 id = "STAN-0105"
 scope = "all"
 
-# Test fixture catch-alls often mean “any unexpected outcome fails this test”.
-# Scope the style rule exception to this exact existing test file only.
-# No production module, proof module, directory, or other rule is excluded.
-[[check]]
-file = "test/Spec.hs"
-id = "STAN-0213"
-type = "Exclude"
-
 # Rule-level exclusion for STAN-0213 so edits do not break on line/col-pinned IDs.
 [[check]]
 type = "Exclude"
