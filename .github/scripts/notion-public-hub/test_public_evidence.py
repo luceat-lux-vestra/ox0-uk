@@ -1,0 +1,222 @@
+import unittest
+
+from seed_plan import Blocked
+from public_evidence import (
+    MAX_HEAD_BYTES, MAX_PER_SOURCE, SITEMAP_NS, canonical, classify_sitemap,
+    parse_blog_feeds, parse_blog_head, parse_blog_rss, parse_quartz_head, parse_sitemap,
+)
+
+BLOG_KO = "https://blog.ox0.uk/hello-ko"
+BLOG_EN = "https://blog.ox0.uk/hello-en"
+EK = "https://ek.ox0.uk/concepts/consensus"
+R2A = "https://r2a.ox0.uk/experiments/sample"
+GUID = "ab01" * 6
+NS = SITEMAP_NS[1:-1]
+
+
+def sitemap(*urls, index=False):
+    root, entry = ("sitemapindex", "sitemap") if index else ("urlset", "url")
+    return f'<{root} xmlns="{NS}" xmlns:i="https://example.test/images">' + "".join(
+        f"<{entry}><loc>{u}</loc><i:image><i:loc>https://unrelated.example.test/image</i:loc></i:image></{entry}>"
+        for u in urls
+    ) + f"</{root}>"
+
+
+def feed(link, guid=GUID, *, permalink="false", title="Hello &amp; welcome", date="Wed, 23 Dec 2026 14:00:00 GMT"):
+    return ('<rss version="2.0"><channel><title>Feed</title><item>'
+            f'<title>{title}</title><link>{link}</link><guid isPermaLink="{permalink}">{guid}</guid>'
+            f'<pubDate>{date}</pubDate><description>PRIVATE-LIKE BODY MUST NOT BE OUTPUT</description>'
+            '</item></channel></rss>')
+
+
+def head(url=EK, title="Consensus", lang="en", published="2026-12-23T14:00:00Z",
+         revised="2026-12-23T15:00:00Z", extra="", body="PRIVATE-LIKE BODY"):
+    return (f'<!doctype html><html lang="{lang}"><head><title>{title}</title>'
+            f'<link rel="canonical" href="{url}"><meta property="og:title" content="{title}">'
+            f'<meta property="og:url" content="{url}">'
+            f'<meta property="article:published_time" content="{published}">'
+            f'<meta property="article:modified_time" content="{revised}">{extra}'
+            f'</head><body>{body}</body></html>')
+
+
+class SitemapTests(unittest.TestCase):
+    def test_direct_namespace_only(self):
+        self.assertEqual(parse_sitemap("Blog", sitemap(BLOG_KO, BLOG_EN)), (BLOG_KO, BLOG_EN))
+        self.assertEqual(parse_sitemap("Blog", sitemap("https://blog.ox0.uk/sitemap-posts.xml", index=True), index=True),
+                         ("https://blog.ox0.uk/sitemap-posts.xml",))
+
+    def test_dtd_and_entity_declarations_block(self):
+        for raw in ('<!DOCTYPE urlset [<!ENTITY x "bad">]>' + sitemap(EK),
+                    '<!ENTITY x "bad">' + sitemap(EK), sitemap(EK).encode("utf-16")):
+            with self.subTest(raw=repr(raw)[:60]), self.assertRaises(Blocked):
+                parse_sitemap("EK", raw)
+
+    def test_wrong_namespace_duplicate_loc_and_foreign_host(self):
+        for raw in (
+            sitemap(EK).replace(NS, "https://wrong.example.test"),
+            sitemap(EK).replace("</loc>", "</loc><loc>" + EK + "</loc>", 1),
+            sitemap("https://other.example.test/concepts/consensus"),
+            sitemap(EK, EK + "/"),
+        ):
+            with self.subTest(raw=raw[:100]), self.assertRaises(Blocked):
+                parse_sitemap("EK", raw)
+
+    def test_index_and_caps(self):
+        with self.assertRaises(Blocked):
+            parse_sitemap("Blog", sitemap("https://blog.ox0.uk/plausible-post", index=True), index=True)
+        with self.assertRaises(Blocked):
+            parse_sitemap("Blog", sitemap(BLOG_KO), index=True)
+        with self.assertRaises(Blocked):
+            parse_sitemap("EK", sitemap(*(f"https://ek.ox0.uk/concepts/{i}" for i in range(MAX_PER_SOURCE + 1))))
+
+    def test_url_variants(self):
+        for url in ('http://ek.ox0.uk/concepts/consensus',
+                    'https://ek.ox0.uk:443/concepts/a', 'https://x@ek.ox0.uk/concepts/a',
+                    'https://ek.ox0.uk/concepts/a?x=1', 'https://ek.ox0.uk/concepts/a#x',
+                    'https://ek.ox0.uk/concepts/%2E%2E/a', 'https://ek.ox0.uk/concepts/a%2Fb',
+                    'https://ek.ox0.uk/concepts//a', 'https://ek.ox0.uk/concepts/a%00'):
+            with self.subTest(url=url), self.assertRaises(Blocked):
+                canonical("EK", url)
+
+    def test_unicode_equivalent_paths_cannot_duplicate_rows(self):
+        iri = "https://ek.ox0.uk/concepts/한글"
+        uri = "https://ek.ox0.uk/concepts/%ED%95%9C%EA%B8%80"
+        self.assertEqual(canonical("EK", iri), uri)
+        with self.assertRaises(Blocked):
+            parse_sitemap("EK", sitemap(iri, uri))
+
+    def test_ek_known_navigation(self):
+        urls = ["https://ek.ox0.uk/", "https://ek.ox0.uk/tags/test",
+                "https://ek.ox0.uk/categories", "https://ek.ox0.uk/concepts",
+                "https://ek.ox0.uk/patterns/README", "https://ek.ox0.uk/systems/index",
+                EK, "https://ek.ox0.uk/patterns/factory", "https://ek.ox0.uk/systems/cache"]
+        self.assertEqual(classify_sitemap("EK", urls), tuple(urls[-3:]))
+        with self.assertRaises(Blocked):
+            classify_sitemap("EK", ["https://ek.ox0.uk/unknown/ambiguous"])
+
+    def test_r2a_mandatory_explicit_classification(self):
+        urls = ["https://r2a.ox0.uk/", R2A]
+        self.assertEqual(classify_sitemap("R2A", urls, r2a_routes={
+            "/": "navigation", "/experiments/sample": "article"}), (R2A,))
+        for mapping in (None, {"/": "navigation"}, {"/": "article", "/experiments/sample": "article"},
+                        {"/": "navigation", "/experiments/sample": "article", "/extra": "navigation"}):
+            with self.subTest(mapping=mapping), self.assertRaises(Blocked):
+                classify_sitemap("R2A", urls, r2a_routes=mapping)
+
+    def test_blog_rejects_navigation_in_posts_sitemap(self):
+        for u in ("https://blog.ox0.uk/", "https://blog.ox0.uk/ko", "https://blog.ox0.uk/ko/rss"):
+            with self.subTest(u=u), self.assertRaises(Blocked):
+                classify_sitemap("Blog", [u])
+
+
+class BlogTests(unittest.TestCase):
+    def test_feed_exact_metadata_only_and_default_registry(self):
+        record, = parse_blog_rss(feed(BLOG_KO), "ko", [BLOG_KO, BLOG_EN])
+        self.assertEqual((record.title, record.language, record.published),
+                         ("Hello & welcome", "ko", "2026-12-23T14:00:00Z"))
+        self.assertEqual(record.revised, "")
+        self.assertIsNone(record.native_id)
+        self.assertNotIn("PRIVATE-LIKE BODY", repr(record))
+
+    def test_verified_opaque_persistent_id_only(self):
+        record, = parse_blog_rss(feed(BLOG_KO), "ko", [BLOG_KO], verified_guids={BLOG_KO: GUID})
+        self.assertEqual(record.native_id, GUID)
+        for raw, mapping in ((feed(BLOG_KO, permalink="true"), {BLOG_KO: GUID}),
+                             (feed(BLOG_KO), {BLOG_KO: "different"}),
+                             (feed(BLOG_KO, guid=BLOG_KO), {BLOG_KO: BLOG_KO})):
+            with self.subTest(mapping=mapping), self.assertRaises(Blocked):
+                parse_blog_rss(raw, "ko", [BLOG_KO], verified_guids=mapping)
+
+    def test_locale_coverage_wrong_url_or_date_and_duplicate_field(self):
+        for raw, authority in (
+            (feed(BLOG_EN), [BLOG_KO]),
+            (feed(BLOG_KO, date="yesterday"), [BLOG_KO]),
+            (feed(BLOG_KO).replace("</pubDate>", "</pubDate><pubDate>bad</pubDate>"), [BLOG_KO]),
+        ):
+            with self.subTest(raw=raw[:90]), self.assertRaises(Blocked):
+                parse_blog_rss(raw, "ko", authority)
+
+    def test_both_locale_feeds_require_global_guid_uniqueness(self):
+        records = parse_blog_feeds(feed(BLOG_KO), feed(BLOG_EN, guid="cd" * 12), [BLOG_KO, BLOG_EN])
+        self.assertEqual(len(records), 2)
+        with self.assertRaises(Blocked):
+            parse_blog_feeds(feed(BLOG_KO), feed(BLOG_EN), [BLOG_KO, BLOG_EN])
+        with self.assertRaises(Blocked):
+            parse_blog_feeds(feed(BLOG_KO), feed(BLOG_KO, guid="cd" * 12), [BLOG_KO, BLOG_EN])
+
+    def test_partial_rss_is_only_enrichment_when_explicit(self):
+        authority = [BLOG_KO, BLOG_KO + "-older", BLOG_EN]
+        with self.assertRaises(Blocked):
+            parse_blog_feeds(feed(BLOG_KO), feed(BLOG_EN, guid="cd" * 12), authority, require_complete=True)
+        self.assertEqual(len(parse_blog_feeds(
+            feed(BLOG_KO), feed(BLOG_EN, guid="cd" * 12), authority,
+            require_complete=False)), 2)
+        with self.assertRaises(Blocked):
+            parse_blog_rss(feed(BLOG_KO), "ko", authority,
+                           verified_guids={BLOG_KO + "-older": GUID})
+
+    def test_blog_head_optional_dates_and_locale(self):
+        meta = head(url=BLOG_KO, lang="ko-KR")
+        record = parse_blog_head(BLOG_KO, meta)
+        self.assertEqual(record.language, "ko-KR")
+        self.assertIsNone(record.native_id)
+        raw = meta.replace('property="article:published_time"', 'property="other"').replace(
+            'property="article:modified_time"', 'property="other"')
+        record = parse_blog_head(BLOG_KO, raw)
+        self.assertEqual((record.published, record.revised), ("", ""))
+        with self.assertRaises(Blocked):
+            parse_blog_head(BLOG_KO, head(url=BLOG_KO, lang="fr"))
+
+    def test_duplicate_feed_item(self):
+        raw = feed(BLOG_KO)
+        body = raw.split("<item>", 1)[1].split("</item>", 1)[0]
+        with self.assertRaises(Blocked):
+            parse_blog_rss(raw.replace("</channel>", f"<item>{body}</item></channel>"), "ko", [BLOG_KO])
+
+
+class QuartzTests(unittest.TestCase):
+    def test_metadata_only_exact_host_lang_and_dates(self):
+        record = parse_quartz_head("EK", EK, head())
+        self.assertEqual((record.source, record.title, record.kind, record.language),
+                         ("EK", "Consensus", "Knowledge", "en"))
+        self.assertEqual(record.published, "2026-12-23T14:00:00Z")
+        self.assertEqual(record.revised, "2026-12-23T15:00:00Z")
+        self.assertNotIn("PRIVATE-LIKE BODY", repr(record))
+        self.assertIsNone(record.native_id)
+        self.assertEqual(parse_quartz_head("R2A", R2A, head(url=R2A)).kind, "Research note")
+
+    def test_reject_drift_conflicts_or_missing(self):
+        variants = (
+            head(url="https://ek.ox0.uk/concepts/different"),
+            head(url="https://r2a.ox0.uk/concepts/consensus"),
+            head(extra=f'<link rel="canonical" href="{EK}">'),
+            head(extra='<meta property="article:published_time" content="2026-12-23T15:30:00Z">'),
+            head().replace('property="og:title" content="Consensus"', 'property="og:title" content="Other"'),
+            head().replace('property="article:modified_time"', 'property="other"'),
+            head(lang=""),
+            head(published="2026-12-23"),
+            head(published="2026-12-23T15:00:00.50Z", revised="2026-12-23T15:00:00Z"),
+            head().replace("</head>", ""),
+            "<html><body>" + head() + "</body></html>",
+        )
+        for raw in variants:
+            with self.subTest(raw=raw[:110]), self.assertRaises(Blocked):
+                parse_quartz_head("EK", EK, raw)
+
+    def test_body_metadata_is_ignored(self):
+        record = parse_quartz_head("EK", EK, head(body='<meta property="og:title" content="WRONG">'))
+        self.assertEqual(record.title, "Consensus")
+
+    def test_timezone_and_fraction_order(self):
+        record = parse_quartz_head("EK", EK, head(published="2026-12-23T23:00:00+09:00",
+                                                   revised="2026-12-23T14:00:00.1Z"))
+        self.assertEqual(record.published, "2026-12-23T14:00:00Z")
+        self.assertEqual(record.revised, "2026-12-23T14:00:00.100000Z")
+
+    def test_bounded_head_size(self):
+        with self.assertRaises(Blocked):
+            parse_quartz_head("EK", EK, head() + "x" * MAX_HEAD_BYTES)
+
+
+if __name__ == "__main__":
+    unittest.main()

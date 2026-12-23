@@ -1,0 +1,123 @@
+import unittest
+from copy import deepcopy
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid5,NAMESPACE_URL
+import hub_projection as hp
+from durable_ledger import DurableLedger
+from official_fixture_adapter import FixtureTransport,simulate_official_seed,rich_fragment
+from current_fixture_projection import (approved_options_digest,read_current_fixture,
+    CurrentProjectionRead,assemble_current,current_target_from)
+from scheduled_reconcile import SeedOwnership,CadenceState,ManualRequest,plan_reconciliation
+import test_official_fixture_adapter as fixture
+import test_source_assembly as source_fixtures
+from test_hub_projection import source_fixture,NOW,uid
+
+class CurrentNormalizedIntegration(unittest.TestCase):
+    def test_seed_receipts_to_published_normalized_inventory_noop_plan_hold(self):
+        plan,b,auth=fixture.official_fixture()
+        option_anchor=approved_options_digest(plan,b)
+        transport=FixtureTransport(plan,b)
+        with TemporaryDirectory() as private:
+            path=Path(private)/"ledger.db"
+            with DurableLedger.create(path) as ledger:
+                seeded=simulate_official_seed(plan,transport,ledger,auth,now=NOW,execute=True)
+                self.assertEqual(seeded["confirmed"],57)
+            # Fixture-only observed published state, no publish action exists.
+            b_public=replace(deepcopy(b),private_sharing_attested=False,new_draft_attested=False)
+            b_public.landing["public_url"]="https://public.example.test/hub"
+            transport=FixtureTransport(plan,b_public,pages=transport.pages)
+            for row in transport.pages:row["public_url"]="https://public.example.test/page-"+row["id"]
+            sources=source_fixtures.assembled_sources()
+            registry={(s.source,r["canonical_url"]):str(uuid5(NAMESPACE_URL,r["canonical_url"]))
+                      for s in sources for r in s.records if r["native_id"] is None}
+
+            def snapshot(t=transport):
+                return read_current_fixture(plan,t,NOW,expected_option_digest=option_anchor,
+                      sharing_state="PUBLISHED",approved_sharing_state="PUBLISHED",
+                      owner_sharing_verified=True,approved_root_block_ids=b.approved_root_block_ids)
+            def proposal(source,inv1,inv2):
+                return assemble_current(CurrentProjectionRead(uid(701),source_fixture(),source,inv1),
+                    CurrentProjectionRead(uid(702),source_fixture(),source,inv2),registry,NOW)
+            with DurableLedger.open(path) as ledger:
+                before=sha256(path.read_bytes()).hexdigest()
+                owner=SeedOwnership(ledger.receipts,ledger.binding,ledger.pending,ledger.private,
+                                    ledger.durable,ledger.exclusive,ledger.initial_empty_confirmed)
+                inv1=snapshot();inv2=snapshot()
+                p=proposal(sources,inv1,inv2)
+                cadence=CadenceState(complete_history_verified=True)
+                manual=ManualRequest(uid(733),NOW,True)
+                t=current_target_from(p,inv2)
+                result=plan_reconciliation(plan,p.plan,ownership=owner,target=t,cadence=cadence,now=NOW,manual=manual)
+                self.assertEqual(result["status"],"NOOP",result)
+                self.assertEqual(transport.create_calls,0)
+                # New public metadata + new public identity: actual current
+                # two-snapshot source projection and normalized inventory
+                # produce one exact proposal, not an update execution.
+                blog=sources[0]
+                changed=dict(blog.records[0],title="새 공개 제목")
+                new=dict(changed,title="New public item fixture",
+                         canonical_url="https://blog.ox0.uk/fixture-new",native_id="f"*24)
+                rev=replace(blog,records=(changed,*blog.records[1:],new),
+                            urls=(*blog.urls,new["canonical_url"]),evidence_digest=hp.digest("new public evidence"))
+                now_sources=(rev,*sources[1:])
+                inv_actual=snapshot()
+                mutated_page=replace(inv_actual.pages[0],properties={})
+                forged=replace(inv_actual,pages=(mutated_page,*inv_actual.pages[1:]))
+                with self.assertRaises(hp.Blocked):
+                    proposal(now_sources,forged,snapshot())
+                p2=proposal(now_sources,snapshot(),snapshot())
+                with self.assertRaises(hp.Blocked):
+                    current_target_from(p2,forged)
+                result=plan_reconciliation(plan,p2.plan,ownership=owner,target=current_target_from(p2,snapshot()),
+                                           cadence=cadence,now=NOW,manual=manual)
+                self.assertEqual(result["status"],"PLAN",result)
+                drift_target=current_target_from(p2,snapshot())
+                drift_target.pages[0].properties.clear()
+                rejected=plan_reconciliation(plan,p2.plan,ownership=owner,target=drift_target,
+                                             cadence=cadence,now=NOW,manual=manual)
+                self.assertEqual(rejected["status"],"HOLD")
+                self.assertEqual(result["counts"]["updates"],1)
+                self.assertEqual(result["counts"]["creates"],1)
+                self.assertTrue(result["operation"]["requires_successor_ledger"])
+                self.assertEqual(transport.create_calls,0)
+                self.assertEqual(sha256(path.read_bytes()).hexdigest(),before)
+                # Option ID has stayed the same but visible color/name can
+                # drift; normalizer/scope must refuse old approved metadata.
+                transport.catalogs["Projects"].source["properties"]["Kind"]["select"]["options"][0]["color"]="green"
+                with self.assertRaises(hp.Blocked):snapshot()
+                self.assertEqual(transport.create_calls,0)
+                self.assertEqual(sha256(path.read_bytes()).hexdigest(),before)
+
+    def test_current_inventory_drift_and_proof_binding(self):
+        plan,b,auth=fixture.official_fixture()
+        option_anchor=approved_options_digest(plan,b)
+        t=FixtureTransport(plan,b)
+        inv=read_current_fixture(plan,t,NOW,expected_option_digest=option_anchor,
+                     sharing_state="DRAFT",approved_sharing_state="DRAFT",owner_sharing_verified=True,
+                     approved_root_block_ids=b.approved_root_block_ids)
+        with self.assertRaises(hp.Blocked):
+            read_current_fixture(plan,t,NOW,expected_option_digest=option_anchor,sharing_state="PUBLISHED",
+                      approved_sharing_state="DRAFT",owner_sharing_verified=True,
+                      approved_root_block_ids=b.approved_root_block_ids)
+        t.boundary.landing["public_url"]="javascript:alert(1)"
+        with self.assertRaises(hp.Blocked):
+            read_current_fixture(plan,t,NOW,expected_option_digest=option_anchor,sharing_state="PUBLISHED",
+                      approved_sharing_state="PUBLISHED",owner_sharing_verified=True,
+                      approved_root_block_ids=b.approved_root_block_ids)
+        # Distinct acquisition receipt and exact inventory proof required.
+        sources=source_fixtures.assembled_sources()
+        registry={(s.source,r["canonical_url"]):str(uuid5(NAMESPACE_URL,r["canonical_url"]))
+                  for s in sources for r in s.records if r["native_id"] is None}
+        one=CurrentProjectionRead(uid(1),source_fixture(),sources,inv)
+        with self.assertRaises(hp.Blocked):assemble_current(one,one,registry,NOW)
+        second=replace(deepcopy(one),acquisition_id=uid(2))
+        p=assemble_current(one,second,registry,NOW)
+        for altered in (replace(inv,metadata_digest=hp.digest("different inventory")),
+                        replace(inv,captured_at=NOW-hp.timedelta(hours=1)),
+                        replace(inv,sharing_state="PUBLISHED",approved_sharing_state="PUBLISHED")):
+            with self.assertRaises(hp.Blocked):
+                current_target_from(p,altered)
+if __name__=="__main__":unittest.main()

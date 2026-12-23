@@ -9,6 +9,8 @@ on:
       - '.github/scripts/notion-public-draft-check.py'
       - '.github/scripts/test-notion-public-draft-check.py'
       - 'docs/notion-public-hub-seed.md'
+      - '.github/scripts/notion-public-hub/**'
+      - 'docs/notion-public-hub-production-integration.md'
 
 permissions: {}
 
@@ -28,6 +30,10 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 .github/scripts/test-notion-public-draft-check.py
+      - name: Verify public-hub core and scoped read-client contract (offline fixtures only)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -W error::ResourceWarning -m unittest discover -s .github/scripts/notion-public-hub
       - name: Lint the workflow with pinned actionlint
         env:
           ACTIONLINT_VERSION: "1.7.12"

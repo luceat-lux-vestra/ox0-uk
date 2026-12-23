@@ -1,0 +1,396 @@
+"""Pure deterministic public publication evidence parsing; no clients or I/O.
+
+Input is bounded bytes/text already obtained from independently authorised,
+complete anonymous HTTPS source reads. This module never fetches URLs,
+traverses redirects, reads repositories or handles credentials.
+"""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+import re
+import unicodedata
+from urllib.parse import quote, unquote, urlsplit
+from xml.etree import ElementTree as ET
+
+from seed_plan import Blocked, require
+
+HOSTS = {"Blog": "blog.ox0.uk", "EK": "ek.ox0.uk", "R2A": "r2a.ox0.uk"}
+MAX_BYTES = 2_000_000
+MAX_HEAD_BYTES = 512_000
+MAX_PER_SOURCE = 250
+MAX_TITLE = 400
+MAX_URL = 2048
+MAX_GUID = 256
+SITEMAP_NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+LANG = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z")
+OPAQUE_GUID = re.compile(r"(?:[0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\Z")
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z")
+
+
+@dataclass(frozen=True)
+class EvidenceRecord:
+    source: str
+    canonical_url: str
+    title: str
+    kind: str
+    language: str
+    published: str
+    revised: str = ""
+    topics: tuple = ()
+    native_id: str | None = None
+
+    def as_published(self):
+        from publication_index import Published
+        return Published(
+            source=self.source, canonical_url=self.canonical_url, title=self.title,
+            kind=self.kind, language=self.language, published=self.published,
+            revised=self.revised, topics=self.topics, native_id=self.native_id,
+        )
+
+
+def bounded_text(raw, limit=MAX_BYTES):
+    require(isinstance(raw, (str, bytes)), "invalid public fixture")
+    try:
+        encoded = raw.encode("utf-8") if isinstance(raw, str) else raw
+        require(len(encoded) <= limit, "public fixture over bound")
+        return encoded.decode("utf-8-sig", errors="strict")
+    except UnicodeError:
+        raise Blocked("non-UTF-8 public fixture") from None
+
+
+def metadata_text(value, limit, label):
+    require(isinstance(value, str) and value.strip() and len(value) <= limit
+            and not any(ord(c) < 32 or ord(c) == 127 for c in value),
+            f"invalid public {label}")
+    return value.strip()
+
+
+def canonical(source, url, *, root=False):
+    require(source in HOSTS and isinstance(url, str) and 0 < len(url) <= MAX_URL,
+            "invalid public source URL")
+    require(url == url.strip() and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url),
+            "invalid public source URL")
+    try:
+        p = urlsplit(url)
+    except ValueError:
+        raise Blocked("invalid public source URL") from None
+    require(p.scheme == "https" and p.netloc == HOSTS[source]
+            and not p.query and not p.fragment and "?" not in url and "#" not in url
+            and p.path.startswith("/") and "\\" not in p.path and "//" not in p.path,
+            "noncanonical public source URL")
+    # Escapes cannot disguise separators, dot segments, controls or an
+    # alternate encoding of an ASCII unreserved character.
+    require(not re.search(r"%(?![0-9A-F]{2})", p.path), "invalid URL escape")
+    try:
+        decoded = unquote(p.path, encoding="utf-8", errors="strict")
+    except UnicodeError:
+        raise Blocked("invalid URL escape") from None
+    # ASCII characters other than encoded space must already appear in
+    # their canonical literal path form. Reject encoded delimiters/dots
+    # and double encoding. Canonicalise Unicode IRI paths to UTF-8 escapes
+    # so equivalent literal/escaped paths cannot become two catalog rows.
+    escape_bytes = [int(v, 16) for v in re.findall(r"%([0-9A-F]{2})", p.path)]
+    require(all(v == 0x20 or v >= 0x80 for v in escape_bytes)
+            and "\\" not in decoded and decoded.count("/") == p.path.count("/")
+            and not any(unicodedata.category(c).startswith("C") for c in decoded)
+            and not any(s in {".", ".."} for s in decoded.split("/")),
+            "ambiguous public source URL")
+    path = quote(decoded, safe="/-._~!$&'()*+,;=:@").rstrip("/") or "/"
+    require(root or path != "/", "non-publication root URL")
+    return f"https://{HOSTS[source]}{path}"
+
+
+def parse_xml(raw):
+    text = bounded_text(raw)
+    # UTF-8 only; DTD/entity declarations forbidden before ElementTree.
+    require(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I),
+            "unsafe XML declaration")
+    try:
+        return ET.fromstring(text)
+    except (ET.ParseError, ValueError):
+        raise Blocked("invalid public XML") from None
+
+
+def single_text(parent, tag, label, limit):
+    matches = parent.findall(tag)
+    require(len(matches) == 1 and not list(matches[0]), f"ambiguous public {label}")
+    return metadata_text(matches[0].text, limit, label), matches[0]
+
+
+def parse_sitemap(source, raw, *, index=False):
+    """Read only direct sitemap namespace entries, never image/video locs."""
+    require(source in HOSTS, "invalid public source")
+    root = parse_xml(raw)
+    outer, inner = ("sitemapindex", "sitemap") if index else ("urlset", "url")
+    require(root.tag == SITEMAP_NS + outer, "unexpected sitemap root")
+    entries = list(root)
+    require(len(entries) <= MAX_PER_SOURCE, "sitemap over bound")
+    urls = []
+    for node in entries:
+        require(node.tag == SITEMAP_NS + inner, "unexpected direct sitemap entry")
+        loc, _ = single_text(node, SITEMAP_NS + "loc", "sitemap loc", MAX_URL)
+        # Index loc URLs must be same-host exact XML index paths.
+        u = canonical(source, loc, root=not index)
+        if index:
+            require(urlsplit(u).path.endswith(".xml"), "non-XML sitemap index entry")
+        urls.append(u)
+    require(len(set(urls)) == len(urls), "duplicate sitemap URL")
+    return tuple(urls)
+
+
+def classify_sitemap(source, urls, *, r2a_routes=None):
+    """Select known article routes without content copying or title guessing.
+
+    R2A has no public route taxonomy established: supply an explicit reviewed
+    mapping of *every* exact canonical path to article/navigation. Do not use
+    an inferred wildcard or access its private source tree.
+    """
+    require(source in HOSTS and isinstance(urls, (tuple, list)) and len(urls) <= MAX_PER_SOURCE,
+            "invalid source sitemap inventory")
+    normalized = tuple(canonical(source, u, root=True) for u in urls)
+    require(len(set(normalized)) == len(normalized), "duplicate sitemap URL")
+    paths = tuple(urlsplit(u).path for u in normalized)
+    if source == "R2A":
+        require(isinstance(r2a_routes, dict) and set(r2a_routes) == set(paths)
+                and set(r2a_routes.values()) <= {"article", "navigation"},
+                "incomplete/ambiguous R2A route classification")
+        require(r2a_routes.get("/", "navigation") == "navigation",
+                "R2A root is navigation")
+        return tuple(u for u, p in zip(normalized, paths) if r2a_routes[p] == "article")
+    require(r2a_routes is None, "unexpected route classification")
+    articles = []
+    for u, path in zip(normalized, paths):
+        parts = tuple(p for p in path.split("/") if p)
+        if source == "Blog":
+            # The dedicated posts sitemap is the authority. Ghost may
+            # publish root-level locale-specific slugs; never derive locale
+            # from path. Reject known navigation routes rather than infer a
+            # post from the generic root index.
+            known_nav = {"ko", "en", "rss", "index", "index.html", "robots.txt",
+                         "sitemap.xml", "sitemap-posts.xml", "sitemap-pages.xml"}
+            require(parts and (len(parts) != 1 or parts[0].casefold() not in known_nav)
+                    and parts[0].casefold() not in {"tag", "tags", "author", "authors", "page", "content"}
+                    and parts[-1].casefold() not in {"rss", "index", "index.html"},
+                    "unexpected Blog posts sitemap route")
+            articles.append(u)
+            continue
+        if not parts or parts[0] in {"tags", "categories"}:
+            continue
+        require(parts[0] in {"concepts", "patterns", "systems"},
+                "unexpected EK sitemap route")
+        if len(parts) == 1 or parts[-1].casefold() in {"readme", "readme.html", "index", "index.html"}:
+            continue
+        articles.append(u)
+    return tuple(articles)
+
+
+def iso_utc(value):
+    require(isinstance(value, str) and bool(ISO_DATE.fullmatch(value)),
+            "invalid public ISO date")
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    except (ValueError, OverflowError):
+        raise Blocked("invalid public ISO date") from None
+
+
+def rss_utc(value):
+    try:
+        dt = parsedate_to_datetime(value)
+        require(dt.tzinfo is not None, "RSS date lacks timezone")
+        return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        raise Blocked("invalid public RSS date") from None
+
+
+def _parse_blog_rss(raw, locale, authoritative_urls, *, verified_guids=None):
+    """Read direct RSS item metadata restricted to authorised posts sitemap.
+
+    GUID uniqueness/format alone is not proof of persistent native identity.
+    Only explicitly verified URL→opaque ID evidence can opt into native IDs;
+    default uses the reviewed private canonical-URL registry.
+    """
+    require(locale in {"ko", "en"}, "invalid Blog locale")
+    authority = classify_sitemap("Blog", authoritative_urls)
+    expected = set(authority)
+    root = parse_xml(raw)
+    require(root.tag == "rss" and root.get("version") == "2.0", "unexpected RSS root")
+    channels = root.findall("channel")
+    require(len(channels) == 1, "ambiguous RSS channel")
+    nodes = channels[0].findall("item")
+    require(len(nodes) <= MAX_PER_SOURCE, "RSS over bound")
+    require(verified_guids is None or isinstance(verified_guids, dict),
+            "invalid persistent GUID evidence")
+    verified_guids = verified_guids or {}
+    require(set(verified_guids) <= expected, "GUID evidence outside source scope")
+    records, urls, guid_values = [], set(), set()
+    for item in nodes:
+        link, _ = single_text(item, "link", "RSS link", MAX_URL)
+        title, _ = single_text(item, "title", "RSS title", MAX_TITLE)
+        date, _ = single_text(item, "pubDate", "RSS date", 128)
+        guid, guid_node = single_text(item, "guid", "RSS GUID", MAX_GUID)
+        u = canonical("Blog", link)
+        require(u in expected and u not in urls and guid not in guid_values,
+                "unexpected/duplicate RSS item or GUID")
+        urls.add(u)
+        guid_values.add(guid)
+        identity = None
+        if u in verified_guids:
+            require(verified_guids[u] == guid and guid_node.get("isPermaLink") == "false"
+                    and bool(OPAQUE_GUID.fullmatch(guid)), "unverified persistent RSS GUID")
+            identity = guid
+        records.append(EvidenceRecord("Blog", u, title, "Article", locale,
+                                      rss_utc(date), native_id=identity))
+    return tuple(records), guid_values
+
+
+def parse_blog_rss(raw, locale, authoritative_urls, *, verified_guids=None):
+    """Feed is bounded enrichment; do not assume exhaustive locale inventory."""
+    records, _ = _parse_blog_rss(raw, locale, authoritative_urls,
+                                 verified_guids=verified_guids)
+    require(not verified_guids or set(verified_guids) <= {r.canonical_url for r in records},
+            "verified GUID absent from feed")
+    return records
+
+
+def parse_blog_feeds(ko_raw, en_raw, authoritative_urls, *, verified_guids=None, require_complete=False):
+    """Validate locale feed subsets incl global URL/GUID uniqueness.
+
+    Caller reconciles complete sitemap via independent page HEAD evidence.
+    If both feeds are known exhaustive, explicitly request union equality.
+    """
+    authority = classify_sitemap("Blog", authoritative_urls)
+    require(type(require_complete) is bool and
+            (verified_guids is None or isinstance(verified_guids, dict)),
+            "invalid persistent GUID evidence/coverage")
+    verified_guids = verified_guids or {}
+    require(set(verified_guids) <= set(authority), "GUID evidence outside source scope")
+    ko, ko_ids = _parse_blog_rss(ko_raw, "ko", authority, verified_guids=verified_guids)
+    en, en_ids = _parse_blog_rss(en_raw, "en", authority, verified_guids=verified_guids)
+    ko_urls = {v.canonical_url for v in ko}
+    en_urls = {v.canonical_url for v in en}
+    require(not ko_ids & en_ids and not ko_urls & en_urls,
+            "duplicate URL or GUID across Blog locales")
+    present = ko_urls | en_urls
+    require(set(verified_guids) <= present, "verified GUID absent from feeds")
+    require(not require_complete or present == set(authority),
+            "RSS feed union does not match sitemap")
+    return ko + en
+
+
+class QuartzHead(HTMLParser):
+    """Read only document head fields; body ignored and never projected."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.html_seen = False
+        self.in_head = self.head_seen = self.head_closed = False
+        self.in_title = False
+        self.language = None
+        self.title = []
+        self.title_seen = False
+        self.meta = {}
+        self.canonical = None
+
+    @staticmethod
+    def attrs(attrs):
+        values = dict(attrs)
+        require(len(values) == len(attrs), "duplicate HTML metadata attribute")
+        return values
+
+    def handle_starttag(self, tag, attrs):
+        if self.head_closed:
+            return
+        if tag == "html":
+            require(not self.html_seen and not self.head_seen, "ambiguous HTML root")
+            self.html_seen = True
+            values = self.attrs(attrs)
+            self.language = values.get("lang")
+        elif tag == "head":
+            require(self.html_seen and not self.head_seen, "ambiguous HTML head")
+            self.head_seen = self.in_head = True
+        elif not self.in_head:
+            if tag == "body":
+                raise Blocked("missing HTML head")
+        else:
+            require(not self.in_title, "unexpected HTML title markup")
+            if tag == "title":
+                require(not self.title_seen, "duplicate HTML title")
+                self.title_seen = self.in_title = True
+            elif tag == "link":
+                values = self.attrs(attrs)
+                if "canonical" in (values.get("rel") or "").casefold().split():
+                    require(self.canonical is None and bool(values.get("href")),
+                            "duplicate/missing HTML canonical")
+                    self.canonical = values["href"]
+            elif tag == "meta":
+                values = self.attrs(attrs)
+                keys = [values[k] for k in ("property", "name")
+                        if values.get(k) in {"og:title", "og:url", "article:published_time", "article:modified_time"}]
+                if keys:
+                    require(len(keys) == 1 and keys[0] not in self.meta
+                            and values.get("content") is not None,
+                            "duplicate/missing HTML metadata")
+                    self.meta[keys[0]] = values["content"]
+
+    def handle_endtag(self, tag):
+        if self.head_closed:
+            return
+        if tag == "title":
+            require(self.in_title, "ambiguous HTML title")
+            self.in_title = False
+        elif tag == "head":
+            require(self.in_head and not self.in_title, "ambiguous HTML head")
+            self.in_head = False
+            self.head_closed = True
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title.append(data)
+
+
+def _parse_article_head(source, expected_url, raw, *, require_dates):
+    """Verify exact canonical URL and declared public document head metadata."""
+    expected = canonical(source, expected_url)
+    doc = QuartzHead()
+    try:
+        doc.feed(bounded_text(raw, MAX_HEAD_BYTES))
+        doc.close()
+    except (ValueError, TypeError):
+        raise Blocked("invalid Quartz head") from None
+    require(doc.head_closed and doc.title_seen and doc.canonical is not None,
+            "incomplete Quartz head")
+    require(canonical(source, doc.canonical) == expected, "Quartz canonical drift")
+    title = metadata_text("".join(doc.title), MAX_TITLE, "Quartz title")
+    if "og:title" in doc.meta:
+        require(metadata_text(doc.meta["og:title"], MAX_TITLE, "Quartz og:title") == title,
+                "conflicting Quartz title")
+    if "og:url" in doc.meta:
+        require(canonical(source, doc.meta["og:url"]) == expected, "Quartz og:url drift")
+    require(isinstance(doc.language, str) and bool(LANG.fullmatch(doc.language)),
+            "invalid Quartz language")
+    published = (iso_utc(doc.meta.get("article:published_time"))
+                 if require_dates or "article:published_time" in doc.meta else "")
+    revised = (iso_utc(doc.meta.get("article:modified_time"))
+               if require_dates or "article:modified_time" in doc.meta else "")
+    if published and revised:
+        require(datetime.fromisoformat(published.replace("Z", "+00:00")) <=
+                datetime.fromisoformat(revised.replace("Z", "+00:00")),
+                "public revision precedes publication")
+    if source == "Blog":
+        require(classify_sitemap("Blog", [expected]) == (expected,)
+                and doc.language.split("-")[0].lower() in {"ko", "en"},
+                "Blog canonical route/language unsupported")
+    kind = {"Blog": "Article", "EK": "Knowledge", "R2A": "Research note"}[source]
+    return EvidenceRecord(source, expected, title, kind, doc.language, published, revised)
+
+
+def parse_quartz_head(source, expected_url, raw):
+    require(source in {"EK", "R2A"}, "unexpected Quartz source")
+    return _parse_article_head(source, expected_url, raw, require_dates=True)
+
+
+def parse_blog_head(expected_url, raw):
+    """Blog article metadata only. Missing dates stay empty, not inferred;
+    the caller must reconcile RSS/head or block if required dates absent."""
+    return _parse_article_head("Blog", expected_url, raw, require_dates=False)
