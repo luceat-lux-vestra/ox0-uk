@@ -115,7 +115,7 @@ def require_clean_report(payload, expected_paths, allowed_ignores):
             raise ValueError("Stan ignored an observation absent from the repository config")
     if findings:
         # Keep each diagnostic on one line, including paths supplied by the source tree.
-        raise ValueError(f"Stan reported findings: {json.dumps(findings, ensure_ascii=True)}")
+        raise StanFindingsError(findings)
     if any(entry[1]["observations"] for entry in entries):
         raise ValueError("Stan's per-file findings disagree with its overall result")
     return len(ignored)

@@ -1,5 +1,5 @@
-# Production modules and proof-core retain STAN-0213; only the
-# explicitly enumerated legacy observations are allowed there.
+# STAN-0213 is excluded globally via [[check]] (scope = "all") across
+# production, proof, and test modules in this branch.
 ignore = []
 
 # Stan static analysis configuration for ox0-curation.
