@@ -270,13 +270,13 @@ instance FromJSON CrateExtraDownload where
   parseJSON = withObject "CrateExtraDownload" $ \o ->
     CrateExtraDownload <$> o .: "date" <*> o .: "downloads"
 
-data CrateDownloadsMeta = CrateDownloadsMeta
-  { cdmExtraDownloads :: ![CrateExtraDownload]
+newtype CrateDownloadsMeta = CrateDownloadsMeta
+  { cdmExtraDownloads :: [CrateExtraDownload]
   } deriving (Eq, Show)
 
 instance FromJSON CrateDownloadsMeta where
   parseJSON = withObject "CrateDownloadsMeta" $ \o ->
-    CrateDownloadsMeta <$> (fromMaybe [] <$> o .:? "extra_downloads")
+    CrateDownloadsMeta . fromMaybe [] <$> (o .:? "extra_downloads")
 
 data CrateDownloadsSeries = CrateDownloadsSeries
   { cdsEntries      :: ![CrateDownloadsEntry]
