@@ -1556,7 +1556,8 @@ fetchPackageAdoption pol ctx projects = go False projects Map.empty []
                                                        let dayTotals = aggregateDailyCrateDownloads entries
                                                            delta     = computeCrateMadSpikeDelta dayTotals
                                                            adj       = max 0 (rawDls - delta)
-                                                       in pure (adj, [])
+                                                           adjWarns  = [CollectionWarning (crHost crCfg) ("adjusted " <> T.toLower (dpName p) <> " downloads by -" <> T.pack (show delta) <> " (MAD spike excess)") | delta > 0]
+                                                       in pure (adj, adjWarns)
                                                      Left err ->
                                                        pure (rawDls, [CollectionWarning (crHost crCfg) ("crates.io daily downloads decode fallback: " <> T.pack err)])
                                                  Right dlResp ->

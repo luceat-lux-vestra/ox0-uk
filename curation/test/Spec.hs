@@ -2729,6 +2729,11 @@ main = do
   assert "computeCrateMadSpikeDelta returns 0 for flat series"
     (computeCrateMadSpikeDelta (replicate 30 10) == 0)
   assert "aggregateDailyCrateDownloads sums multi-version rows per day"
-    (null (aggregateDailyCrateDownloads []))
+    (null (aggregateDailyCrateDownloads [])
+      && aggregateDailyCrateDownloads
+           [ CrateDownloadsEntry "2026-12-01" 10
+           , CrateDownloadsEntry "2026-12-01" 15
+           , CrateDownloadsEntry "2026-12-02" 30
+           ] == [25, 30])
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."
