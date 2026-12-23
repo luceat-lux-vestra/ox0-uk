@@ -146,8 +146,18 @@ def plan_recurrence(target, manifest, ledger, *, uncertain_insert=False):
             "unowned/missing row; no automatic adoption or deletion")
     require(set(ledger).issubset(manifest), "formerly listed repository missing/private; suspend public catalog")
     require(len(manifest) <= MAX_ROWS, "catalog growth exceeds bounded run")
+    claimed_urls = {}
     for repo_id, r in ledger.items():
-        require(digest(actual[r.page_id]) == r.field_digest, "manual edit or uncertain prior write")
+        fields = actual[r.page_id]
+        require(digest(fields) == r.field_digest, "manual edit or uncertain prior write")
+        claimed_urls[fields["Repository"].casefold()] = repo_id
+    # The existing owned URL still belongs to its verified stable identity.
+    # A rename may be planned, but transferring a claim to a different
+    # identity requires separate owner reconciliation, not a create/update.
+    for repo_id, fields in manifest.items():
+        url = fields["Repository"].casefold()
+        require(url not in claimed_urls or claimed_urls[url] == repo_id,
+                "canonical URL claims another repository identity")
     updates = tuple((repo_id, ledger[repo_id].page_id, v) for repo_id,v in manifest.items()
                     if repo_id in ledger and digest(v) != ledger[repo_id].field_digest)
     creates = tuple((repo_id,v) for repo_id,v in manifest.items() if repo_id not in ledger)

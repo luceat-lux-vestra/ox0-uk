@@ -64,6 +64,26 @@ class SeedProtocol(unittest.TestCase):
         self.assertEqual(len(p["create"]),1)
         self.assertEqual(len(p["update"]),1)
         self.assertFalse(p["publish"])
+    def test_recurrence_preserves_verified_url_ownership(self):
+        target, receipts = self.complete_fixture()
+        renamed = dict(self.manifest)
+        renamed[1] = dict(renamed[1], Name="renamed-repo",
+                          Repository=f"https://github.com/{OWNER}/renamed-repo")
+        plan = plan_recurrence(target, renamed, receipts)
+        self.assertEqual(plan["update"], ((1, receipts[1].page_id, renamed[1]),))
+        self.assertEqual(plan["create"], ())
+        same_identity = dict(self.manifest)
+        same_identity[1] = dict(same_identity[1], Name="REPO-1",
+                                Repository=f"https://github.com/{OWNER}/REPO-1")
+        self.assertEqual(len(plan_recurrence(target, same_identity, receipts)["update"]), 1)
+        for changed_identity in (2, 14):
+            changed = dict(renamed)
+            changed[changed_identity] = dict(self.manifest[1], Name="Repo-1",
+                                            Repository=f"https://github.com/{OWNER}/Repo-1")
+            with self.subTest(identity=changed_identity), self.assertRaisesRegex(
+                    Blocked, "canonical URL claims another repository identity"):
+                plan_recurrence(target, changed, receipts)
+
     def test_unknown_insert_and_manual_edits_block(self):
         t,r=self.complete_fixture()
         with self.assertRaises(Blocked):
