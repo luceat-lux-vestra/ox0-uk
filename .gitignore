@@ -1,0 +1,18 @@
+# Cabal / GHC / LiquidHaskell build artifacts & resolved Stackage freeze
+dist-newstyle/
+curation/dist-newstyle/
+curation/cabal.project.freeze
+curation/cabal.project.local
+**/.liquid/
+*.hi
+*.o
+*.dyn_hi
+*.dyn_o
+*.p_hi
+*.p_o
+.ghc.environment.*
+
+# Editor / OS clutter
+.DS_Store
+*.swp
+*~
