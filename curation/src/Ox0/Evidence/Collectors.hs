@@ -13,6 +13,7 @@ module Ox0.Evidence.Collectors
   , extractEpPublicRepoMeta
   , extractLiveOwnerRepos
   , parseOwnerRepoName
+  , computeCrateMadSpikeDelta
   , formatDomainHosts
   , isHubFeedUrl
   , isEligibleFeedEntry
@@ -245,6 +246,50 @@ newtype CrateResponse = CrateResponse
 instance FromJSON CrateResponse where
   parseJSON = withObject "CrateResponse" $ \o ->
     CrateResponse <$> o .: "crate"
+
+newtype CrateDownloadsEntry = CrateDownloadsEntry
+  { cdeDownloads :: Integer
+  } deriving (Eq, Show)
+
+instance FromJSON CrateDownloadsEntry where
+  parseJSON = withObject "CrateDownloadsEntry" $ \o ->
+    CrateDownloadsEntry <$> o .: "downloads"
+
+newtype CrateDownloadsSeries = CrateDownloadsSeries
+  { cdsEntries :: [CrateDownloadsEntry]
+  } deriving (Eq, Show)
+
+instance FromJSON CrateDownloadsSeries where
+  parseJSON = withObject "CrateDownloadsSeries" $ \o ->
+    CrateDownloadsSeries <$> o .: "version_downloads"
+
+-- | Dynamic MAD-based spike excess adjustment for crates.io daily downloads.
+-- Returns the sum of (dayTotal - median) over days exceeding
+-- max 20.0 (median + 6.0 * MAD * 1.4826) when MAD > 0, or 0 otherwise.
+computeCrateMadSpikeDelta :: [Integer] -> Integer
+computeCrateMadSpikeDelta dailyTotals
+  | length dailyTotals < 4 = 0
+  | otherwise =
+      let sorted = sort [fromIntegral (max 0 x) :: Double | x <- dailyTotals]
+          n = length sorted
+          med = medianSorted sorted
+          devs = sort [abs (x - med) | x <- sorted]
+          mad = medianSorted devs
+          thresh = max 20.0 (med + 6.0 * mad * 1.4826)
+          excessFor x =
+            if x > thresh
+              then max 0 (round (x - med) :: Integer)
+              else 0
+      in if mad <= 0.0
+           then 0
+           else sum [excessFor x | x <- sorted]
+  where
+    medianSorted xs =
+      let m = length xs
+          mid = m `div` 2
+      in if odd m
+           then xs !! mid
+           else (xs !! (mid - 1) + xs !! mid) / 2.0
 
 data EpRepoMeta = EpRepoMeta
   { epDisplayName :: !(Maybe Text)
@@ -1463,7 +1508,29 @@ fetchPackageAdoption pol ctx projects = go False projects Map.empty []
                                       Just rName -> rName == T.toLower (dpName p)
                                       Nothing    -> False
                               in if repoMatches
-                                   then go True ps (Map.insert (dpId p) (PackageAdoption ("crate:" <> T.toLower (dpName p)) (max 0 (ciDownloads ci)) (crHost crCfg) (ciMaxStableVersion ci)) acc) warns
+                                   then do
+                                     let rawDls = max 0 (ciDownloads ci)
+                                         dlUrl  = url <> "/downloads"
+                                         dlReq  = mkGetRequest dlUrl [("Accept", "application/json")] (crMaxBytes crCfg) (10 * 1000 * 1000)
+                                     pacingOk <- budgetedDelay ctx 1000000
+                                     (adjDls, extraWarns) <-
+                                       if not pacingOk
+                                         then pure (rawDls, [CollectionWarning (crHost crCfg) "skipped crates.io daily downloads MAD adjustment due to budget"])
+                                         else do
+                                           dlRes <- budgetedRequest ctx dlReq
+                                           case dlRes of
+                                             Right dlResp | hresStatus dlResp == 200 ->
+                                               case decodeStrictJson (crMaxBytes crCfg) (hresBody dlResp) of
+                                                 Right (CrateDownloadsSeries entries) ->
+                                                   let delta = computeCrateMadSpikeDelta (map cdeDownloads entries)
+                                                       adj   = max 0 (rawDls - delta)
+                                                       ws    = [ CollectionWarning (crHost crCfg) ("adjusted " <> T.toLower (dpName p) <> " downloads by -" <> T.pack (show delta) <> " (MAD spike excess)")
+                                                             | delta > 0
+                                                             ]
+                                                   in pure (adj, ws)
+                                                 Left _ -> pure (rawDls, [])
+                                             _ -> pure (rawDls, [])
+                                     go True ps (Map.insert (dpId p) (PackageAdoption ("crate:" <> T.toLower (dpName p)) adjDls (crHost crCfg) (ciMaxStableVersion ci)) acc) (extraWarns <> warns)
                                    else go True ps acc warns
                             Left err ->
                               go True ps acc (CollectionWarning (crHost crCfg) (T.pack err) : warns)

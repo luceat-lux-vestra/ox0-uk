@@ -38,6 +38,7 @@ import Ox0.Evidence.Collectors
   , formatDomainHosts
   , isEligibleFeedEntry
   , isHubFeedUrl
+  , computeCrateMadSpikeDelta
   , parseOwnerRepoName
   , rankFocusCandidates
   , scoreImpactBody
@@ -2715,5 +2716,12 @@ main = do
     (incompletePages == [1,2] && ebCollectionStatus incompleteImpact == CollectionIncomplete
       && fixtureHasWarn "incomplete_results=true" incompleteImpact
       && fixtureHasWarn "103 unique items" incompleteImpact)
+
+  let baselineSeries = replicate 83 22 ++ [248, 260, 232, 289, 278, 278]
+      madDelta = computeCrateMadSpikeDelta baselineSeries
+  assert "computeCrateMadSpikeDelta flags 6-day spike excess dynamically"
+    (madDelta == 1453)
+  assert "computeCrateMadSpikeDelta returns 0 for flat series"
+    (computeCrateMadSpikeDelta (replicate 30 10) == 0)
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."
