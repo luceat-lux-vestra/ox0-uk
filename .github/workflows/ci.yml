@@ -1,0 +1,201 @@
+name: CI — Workflow Security, Proofs & Tests
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ox0-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflow-security:
+    name: Workflow Security (actionlint & zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run actionlint, negative control & SHA-pinning gate
+        run: bash .github/scripts/check-actions-security.sh
+
+      - name: Run zizmor static security audit
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github/workflows
+          online-audits: "false"
+          advanced-security: "false"
+          annotations: "true"
+          strict-collection: "true"
+
+  prove-and-test:
+    name: LiquidHaskell Proofs, Build, Static Analysis & Contract Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the Stan report gate
+        run: python3 .github/scripts/test-check-stan.py
+
+      - name: Detect Haskell, policy, or site changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "pull_request" || -z "$BASE_SHA" ]]; then
+            echo "run_haskell=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Let Git match paths directly, including non-ASCII and newline names.
+          if git diff --quiet --no-renames "${BASE_SHA}...HEAD" -- \
+            curation config site templates .github/workflows/{ci,pages}.yml \
+            .github/scripts/{resolve-stackage-lts.sh,record-build-inputs.sh,check-stan.py}; then
+            echo "No Haskell, policy, site, or CI-build files changed; skipping heavy proof/build steps."
+            echo "run_haskell=false" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ "$status" -ne 1 ]]; then exit "$status"; fi
+            echo "run_haskell=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve latest Stackage LTS with LiquidHaskell
+        if: steps.changes.outputs.run_haskell == 'true'
+        id: lts
+        run: bash .github/scripts/resolve-stackage-lts.sh
+
+      - name: Restore GHCup toolchain cache
+        if: steps.changes.outputs.run_haskell == 'true'
+        id: ghcup-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ghcup/ghc
+          key: ghcup-v2-${{ runner.os }}-${{ steps.lts.outputs.ghc_version }}
+
+      - name: Set up GHC (${{ steps.lts.outputs.snapshot }}) and Cabal
+        if: steps.changes.outputs.run_haskell == 'true'
+        uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
+        with:
+          ghc-version: ${{ steps.lts.outputs.ghc_version }}
+          cabal-version: latest
+          cabal-update: false
+
+      - name: Save GHCup toolchain cache
+        if: steps.changes.outputs.run_haskell == 'true' && steps.ghcup-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ghcup/ghc
+          key: ghcup-v2-${{ runner.os }}-${{ steps.lts.outputs.ghc_version }}
+
+      - name: Install Z3 SMT solver
+        if: steps.changes.outputs.run_haskell == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y z3
+          z3 --version
+
+      - name: Restore Cabal store and Hackage index cache
+        if: steps.changes.outputs.run_haskell == 'true'
+        id: cabal-store-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cabal/store
+            ~/.cabal/packages
+          key: cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}
+          restore-keys: |
+            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-
+            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-
+            cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_major }}.
+            cabal-store-v3-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-
+            cabal-store-v4-${{ runner.os }}-
+
+      - name: Restore static analysis tools cache (HLint, Weeder, Stan)
+        if: steps.changes.outputs.run_haskell == 'true'
+        id: static-tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cabal/bin
+          key: static-tools-v5-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('.github/workflows/ci.yml', 'curation/.hlint.yaml', 'curation/.stan.toml', 'curation/weeder.toml') }}
+
+      - name: Prepare package index for fresh proof builds
+        if: steps.changes.outputs.run_haskell == 'true'
+        working-directory: curation
+        env:
+          CABAL_STORE_CACHE_HIT: ${{ steps.cabal-store-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [[ "$CABAL_STORE_CACHE_HIT" != "true" || ! -f "$HOME/.cabal/packages/hackage.haskell.org/01-index.tar" ]]; then
+            cabal update
+          fi
+
+      - name: Verify LiquidHaskell baseline and reject broken proof
+        if: steps.changes.outputs.run_haskell == 'true'
+        run: bash curation/test/negative-proof.sh
+
+      - name: Build, test, and validate policy & static site contract
+        if: steps.changes.outputs.run_haskell == 'true'
+        working-directory: curation
+        run: |
+          set -euo pipefail
+          cabal build all --ghc-options="-fwrite-ide-info -Werror" -j
+          cabal test all --ghc-options="-fwrite-ide-info -Werror" --test-show-details=direct
+          exe="$(cabal list-bin exe:ox0-curation)"
+          "$exe" check-policy ../config/curation.json
+          "$exe" validate-site ../config/curation.json ../site
+
+      - name: Record resolved build inputs
+        if: steps.changes.outputs.run_haskell == 'true'
+        env:
+          STK_SNAPSHOT: ${{ steps.lts.outputs.snapshot }}
+          STK_FALLBACK: ${{ steps.lts.outputs.used_fallback }}
+        run: bash .github/scripts/record-build-inputs.sh >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run static analysis (HLint, Weeder, Stan)
+        if: steps.changes.outputs.run_haskell == 'true'
+        working-directory: curation
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cabal/bin"
+          if [[ ! -x "$HOME/.cabal/bin/hlint" || ! -x "$HOME/.cabal/bin/weeder" || ! -x "$HOME/.cabal/bin/stan" ]]; then
+            cabal install --install-method=copy --overwrite-policy=always --installdir="$HOME/.cabal/bin" hlint weeder stan -j
+          fi
+          "$HOME/.cabal/bin/hlint" --version
+          "$HOME/.cabal/bin/weeder" --version
+          "$HOME/.cabal/bin/stan" --version
+          source_dirs=(src-proof src app test)
+          "$HOME/.cabal/bin/hlint" "${source_dirs[@]}"
+          "$HOME/.cabal/bin/weeder" --hie-directory dist-newstyle
+          python3 ../.github/scripts/check-stan.py "$HOME/.cabal/bin/stan" "${source_dirs[@]}"
+
+      - name: Save static analysis tools cache (HLint, Weeder, Stan)
+        if: always() && steps.changes.outputs.run_haskell == 'true' && steps.lts.outputs.ghc_version != '' && steps.static-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cabal/bin
+          key: static-tools-v5-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('.github/workflows/ci.yml', 'curation/.hlint.yaml', 'curation/.stan.toml', 'curation/weeder.toml') }}
+
+      - name: Save Cabal store and Hackage index cache
+        if: always() && steps.changes.outputs.run_haskell == 'true' && steps.lts.outputs.snapshot != '' && steps.lts.outputs.ghc_version != '' && steps.cabal-store-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cabal/store
+            ~/.cabal/packages
+          key: cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}

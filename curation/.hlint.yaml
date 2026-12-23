@@ -1,0 +1,78 @@
+# HLint static analysis policy for ox0-curation (Layer 1 proof-core & Layer 2 shell).
+# Enforces total-function discipline by forbidding partial Prelude / unsafe calls
+# across the production codebase while accommodating LiquidHaskell proof lemmas.
+
+- arguments:
+    - --color=auto
+
+# Forbid partial & unsafe functions across production code
+- functions:
+    - { name: Prelude.head, within: [], message: "Avoid partial 'head'; use pattern matching." }
+    - { name: Prelude.tail, within: [], message: "Avoid partial 'tail'; use pattern matching." }
+    - { name: Prelude.init, within: [], message: "Avoid partial 'init'; use pattern matching." }
+    - { name: Prelude.last, within: [], message: "Avoid partial 'last'; use pattern matching." }
+    - { name: Prelude.read, within: [], message: "Avoid partial 'read'; use Text.Read.readMaybe." }
+    - { name: Prelude.!!, within: [], message: "Avoid partial '(!!)'; use safe indexing." }
+    - { name: Data.Maybe.fromJust, within: [], message: "Avoid partial 'fromJust'; pattern match on Maybe." }
+    - { name: Prelude.undefined, within: [], message: "Forbid 'undefined' in codebase." }
+    - { name: Prelude.error, within: [], message: "Avoid partial 'error'; return Either/Maybe instead." }
+    - { name: System.IO.Unsafe.unsafePerformIO, within: [], message: "Forbid 'unsafePerformIO' in pure Haskell codebase." }
+    - { name: Unsafe.Coerce.unsafeCoerce, within: [], message: "Forbid 'unsafeCoerce' in pure Haskell codebase." }
+
+# Retain explicit qualification for existing Set, Map and Aeson Key types
+# in these modules only. Other modules keep the general qualifier hint enabled.
+- ignore:
+    name: "Redundant module qualifier"
+    within:
+      - Ox0.Proof.Focus
+      - Ox0.Proof.Impact
+      - Ox0.Proof.Selection
+      - Ox0.Codec.StrictJson
+      - Ox0.Evidence.Collectors
+      - Ox0.Pipeline
+      - Ox0.Policy
+      - Ox0.Site.Contract
+      - Ox0.Site.Staging
+
+# LiquidHaskell proof-core intentionally uses explicit recursion, unit-case lemma
+# witnesses, and NoImplicitPrelude explicit definitions for Z3 SMT reflection stability.
+- ignore:
+    name: "Redundant case"
+    within:
+      - Ox0.Proof.Selection
+      - Ox0.Proof.Focus
+      - Ox0.Proof.Featured
+      - Ox0.Proof.Impact
+      - Ox0.Proof.Retention
+- ignore:
+    name: "Use if"
+    within:
+      - Ox0.Proof.Selection
+      - Ox0.Proof.Focus
+      - Ox0.Proof.Featured
+      - Ox0.Proof.Impact
+      - Ox0.Proof.Retention
+- ignore:
+    name: "Use foldr"
+    within:
+      - Ox0.Proof.Selection
+      - Ox0.Proof.Focus
+      - Ox0.Proof.Featured
+      - Ox0.Proof.Impact
+      - Ox0.Proof.Retention
+- ignore:
+    name: "Use min"
+    within:
+      - Ox0.Proof.Selection
+      - Ox0.Proof.Focus
+      - Ox0.Proof.Featured
+      - Ox0.Proof.Impact
+      - Ox0.Proof.Retention
+- ignore:
+    name: "Use max"
+    within:
+      - Ox0.Proof.Selection
+      - Ox0.Proof.Focus
+      - Ox0.Proof.Featured
+      - Ox0.Proof.Impact
+      - Ox0.Proof.Retention

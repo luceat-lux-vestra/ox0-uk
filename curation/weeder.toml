@@ -1,0 +1,21 @@
+# Weeder whole-program dead-code analysis configuration for ox0-curation.
+#
+# GHC HIE files do not record LiquidHaskell references inside refinement
+# annotations. Keep only those proof declarations as explicit extra roots;
+# ordinary runtime declarations in proof modules remain subject to analysis.
+# Add a root only after confirming that the declaration is needed for a proof
+# and that removing the root would report it as unused.
+roots = [
+  '^Main\.main$',
+  '^Ox0\.Proof\.Featured\.(allFeaturedBeats|allMinScore|isDescFeatured|takeBounded)$',
+  '^Ox0\.Proof\.Focus\.distinctFamilies$',
+  '^Ox0\.Proof\.Impact\.(allImpactBeatsOrEq|allReportEligible|isDescImpactPre|pickImpactRaw|uniqueImpact)$',
+  '^Ox0\.Proof\.Retention\.(retentionSafe|lemmaVisibilityFailureBlocksRetention|lemmaExpiredAgeBlocksRetention|lemmaToctouFailureBlocksRetention|lemmaRetainedNeverDeploys|lemmaDegradedNeverDeploys)$',
+  '^Ox0\.Proof\.Selection\.(itemSet|allBeatsOrEq|isDescPre|pickDistinct)$'
+]
+
+# Retain type-class instances as roots: uses via type-class dispatch are not
+# necessarily observable as references to the concrete instance in HIE data.
+# This exception applies to both layers, including JSON and HTTP instances;
+# it is not a claim that unused instances and their helpers are detected.
+type-class-roots = true
