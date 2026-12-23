@@ -331,9 +331,10 @@ computeCrateMadSpikeDeltaWith params dailyTotals
           med = medianSorted sorted
           devs = sort [abs (x - med) | x <- sorted]
           mad = medianSorted devs
-          thresh = max (cmpMinFloor params) (med + cmpMultiplier params * mad * cmpNormalScale params)
+          scaledMad = mad * cmpNormalScale params
+          thresh = max (cmpMinFloor params) (med + cmpMultiplier params * scaledMad)
           excessFor x =
-            if x > thresh
+            if scaledMad > 0 && x > thresh
               then max 0 (round (x - med) :: Integer)
               else 0
       in sum [excessFor x | x <- sorted]
