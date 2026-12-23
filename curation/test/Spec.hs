@@ -1328,7 +1328,7 @@ main = do
     BS.writeFile (extraDir </> "styles.css")  (pasStylesCss art)
     BS.writeFile (extraDir </> "robots.txt")  (pasRobotsTxt art)
     BS.writeFile (extraDir </> "sitemap.xml") (pasSitemapXml art)
-    BS.writeFile (extraDir </> "extra.txt")   "should fail"
+    BS.writeFile (extraDir </> "unexpected.txt") "should fail"
     loadPublicArtifacts extraDir
   assert "loadPublicArtifacts rejects directory with extra files"
     (case eExtra of Left _ -> True; Right _ -> False)

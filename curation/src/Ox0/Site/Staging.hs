@@ -111,20 +111,40 @@ loadPublicArtifacts rawDir = do
               pure (Left ("cannot list site directory " <> dir <> ": " <> show ex))
             Right entries -> do
               let missing = filter (`notElem` entries) publicFileNames
-                  extras  = filter (`notElem` publicFileNames) entries
+                  allowed = "assets" : publicFileNames
+                  extras  = filter (`notElem` allowed) entries
               if not (null missing)
                 then pure (Left ("missing public files: " <> unwords missing))
                 else if not (null extras)
                   then pure (Left ("unexpected extra entries in public site directory: " <> unwords extras))
                   else do
                     eCheck <- checkRegularNonSymlink dir publicFileNames
-                    case eCheck of
-                      Left err -> pure (Left err)
-                      Right () -> do
+                    eAssets <- if "assets" `elem` entries
+                      then checkAssetsDir (dir </> "assets")
+                      else pure (Right ())
+                    case (eCheck, eAssets) of
+                      (Left err, _) -> pure (Left err)
+                      (_, Left err) -> pure (Left err)
+                      (Right (), Right ()) -> do
                         eFiles <- try (readFourFiles dir) :: IO (Either IOException PublicArtifactSet)
                         case eFiles of
                           Left ex   -> pure (Left ("cannot read public files: " <> show ex))
                           Right art -> pure (Right art)
+
+checkAssetsDir :: FilePath -> IO (Either String ())
+checkAssetsDir assetsDir = do
+  sym <- pathIsSymbolicLink assetsDir
+  if sym
+    then pure (Left ("assets directory must not be a symbolic link: " <> assetsDir))
+    else do
+      isDir <- doesDirectoryExist assetsDir
+      if not isDir
+        then pure (Left ("assets entry is not a directory: " <> assetsDir))
+        else do
+          eEntries <- try (listDirectory assetsDir) :: IO (Either IOException [FilePath])
+          case eEntries of
+            Left ex -> pure (Left ("cannot list assets directory: " <> show ex))
+            Right files -> checkRegularNonSymlink assetsDir files
 
 checkRegularNonSymlink :: FilePath -> [FilePath] -> IO (Either String ())
 checkRegularNonSymlink _ [] = pure (Right ())
