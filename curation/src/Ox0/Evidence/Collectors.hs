@@ -13,7 +13,11 @@ module Ox0.Evidence.Collectors
   , extractEpPublicRepoMeta
   , extractLiveOwnerRepos
   , parseOwnerRepoName
+  , CrateMadParams (..)
+  , defaultCrateMadParams
+  , aggregateDailyCrateDownloads
   , computeCrateMadSpikeDelta
+  , computeCrateMadSpikeDeltaWith
   , formatDomainHosts
   , isHubFeedUrl
   , isEligibleFeedEntry
