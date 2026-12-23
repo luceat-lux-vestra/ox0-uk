@@ -35,7 +35,7 @@ class Fixture:
         props["Kind"]["select"] = {"options": [{"name": "Original"}, {"name": "Maintained fork"}]}
         if path == "/pages/" + LANDING:
             return {"object": "page", "id": LANDING, "parent": {"type": "workspace", "workspace": True},
-                    "public_url": None, "public_url": None, "in_trash": False}
+                    "public_url": None, "in_trash": False}
         if path.startswith("/databases/"):
             return {"object": "database", "id": DB, "public_url": None, "in_trash": False,
                     "parent": {"type": "page_id", "page_id": LANDING},
