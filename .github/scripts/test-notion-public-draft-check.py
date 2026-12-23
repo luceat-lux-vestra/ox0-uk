@@ -35,16 +35,16 @@ class Fixture:
         props["Kind"]["select"] = {"options": [{"name": "Original"}, {"name": "Maintained fork"}]}
         if path == "/pages/" + LANDING:
             return {"object": "page", "id": LANDING, "parent": {"type": "workspace", "workspace": True},
-                    "public_url": None, "in_trash": False}
+                    "public_url": None, "public_url": None, "in_trash": False}
         if path.startswith("/databases/"):
-            return {"object": "database", "id": DB, "in_trash": False,
+            return {"object": "database", "id": DB, "public_url": None, "in_trash": False,
                     "parent": {"type": "page_id", "page_id": LANDING},
                     "public_url": "https://example.test/" if self.published else None, "data_sources": [{"id": DS}]}
         if path.endswith("/query"):
             return {"object": "list", "has_more": self.more, "next_cursor": None, "results": self.rows[:],
                     "request_status": {"type": "incomplete" if self.incomplete else "complete"}}
         if path.startswith("/data_sources/"):
-            return {"object": "data_source", "id": DS, "in_trash": False,
+            return {"object": "data_source", "id": DS, "public_url": None, "in_trash": False,
                     "parent": {"type": "database_id", "database_id": DS if self.wrong_db else DB},
                     "properties": props}
         raise AssertionError("unexpected transport request")
@@ -88,7 +88,7 @@ class MainDraftCheck(unittest.TestCase):
     def test_existing_row_is_counted_not_adopted(self):
         self.fixture.rows = [{
             "object": "page", "id": "30000000-0000-0000-0000-000000000001",
-            "in_trash": False, "parent": {"type": "data_source_id", "data_source_id": DS},
+            "public_url": None, "in_trash": False, "parent": {"type": "data_source_id", "data_source_id": DS},
         }]
         self.check((0, "PASS readonly=true draft=true rows=1 writes=0"))
         self.assertEqual(len(self.fixture.rows), 1)
@@ -132,7 +132,7 @@ class MainDraftCheck(unittest.TestCase):
     @staticmethod
     def inventory_row(number):
         return {"object": "page", "id": f"30000000-0000-0000-0000-{number:012d}",
-                "in_trash": False, "parent": {"type": "data_source_id", "data_source_id": DS}}
+                "public_url": None, "in_trash": False, "parent": {"type": "data_source_id", "data_source_id": DS}}
 
     def test_inventory_bound_is_inclusive_and_fails_closed(self):
         self.fixture.rows = [self.inventory_row(i) for i in range(25)]
@@ -231,6 +231,14 @@ class MainDraftCheck(unittest.TestCase):
             "in_trash": False,
         }]
         self.check((1, "BLOCKED stage=inventory category=invariant"))
+
+    def test_missing_public_url_on_inventory_row_is_rejected(self):
+        self.fixture.rows = [{
+            "object": "page", "id": "30000000-0000-0000-0000-000000000001",
+            "parent": {"type": "data_source_id", "data_source_id": DS},
+            "in_trash": False,
+        }]
+        self.check((1, "BLOCKED stage=inventory category=response_or_input_shape"))
 
 
 
