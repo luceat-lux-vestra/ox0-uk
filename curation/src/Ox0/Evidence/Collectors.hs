@@ -247,13 +247,14 @@ instance FromJSON CrateResponse where
   parseJSON = withObject "CrateResponse" $ \o ->
     CrateResponse <$> o .: "crate"
 
-newtype CrateDownloadsEntry = CrateDownloadsEntry
-  { cdeDownloads :: Integer
+data CrateDownloadsEntry = CrateDownloadsEntry
+  { cdeDate      :: !Text
+  , cdeDownloads :: !Integer
   } deriving (Eq, Show)
 
 instance FromJSON CrateDownloadsEntry where
   parseJSON = withObject "CrateDownloadsEntry" $ \o ->
-    CrateDownloadsEntry <$> o .: "downloads"
+    CrateDownloadsEntry <$> o .: "date" <*> o .: "downloads"
 
 newtype CrateDownloadsSeries = CrateDownloadsSeries
   { cdsEntries :: [CrateDownloadsEntry]
@@ -263,25 +264,40 @@ instance FromJSON CrateDownloadsSeries where
   parseJSON = withObject "CrateDownloadsSeries" $ \o ->
     CrateDownloadsSeries <$> o .: "version_downloads"
 
+madMinSamples :: Int
+madMinSamples = 4
+
+madMinFloor :: Double
+madMinFloor = 20.0
+
+madMultiplier :: Double
+madMultiplier = 6.0
+
+madNormalScale :: Double
+madNormalScale = 1.4826
+
+-- | Aggregate per-version crates.io download rows into daily totals by date.
+aggregateDailyCrateDownloads :: [CrateDownloadsEntry] -> [Integer]
+aggregateDailyCrateDownloads entries =
+  Map.elems (Map.fromListWith (+) [(cdeDate e, max 0 (cdeDownloads e)) | e <- entries])
+
 -- | Dynamic MAD-based spike excess adjustment for crates.io daily downloads.
 -- Returns the sum of (dayTotal - median) over days exceeding
--- max 20.0 (median + 6.0 * MAD * 1.4826) when MAD > 0, or 0 otherwise.
+-- max madMinFloor (median + madMultiplier * MAD * madNormalScale).
 computeCrateMadSpikeDelta :: [Integer] -> Integer
 computeCrateMadSpikeDelta dailyTotals
-  | length dailyTotals < 4 = 0
+  | length dailyTotals < madMinSamples = 0
   | otherwise =
       let sorted = sort [fromIntegral (max 0 x) :: Double | x <- dailyTotals]
           med = medianSorted sorted
           devs = sort [abs (x - med) | x <- sorted]
           mad = medianSorted devs
-          thresh = max 20.0 (med + 6.0 * mad * 1.4826)
+          thresh = max madMinFloor (med + madMultiplier * mad * madNormalScale)
           excessFor x =
             if x > thresh
               then max 0 (round (x - med) :: Integer)
               else 0
-      in if mad <= 0.0
-           then 0
-           else sum [excessFor x | x <- sorted]
+      in sum [excessFor x | x <- sorted]
   where
     medianSorted xs =
       let m = length xs
@@ -1511,24 +1527,30 @@ fetchPackageAdoption pol ctx projects = go False projects Map.empty []
                                      let rawDls = max 0 (ciDownloads ci)
                                          dlUrl  = url <> "/downloads"
                                          dlReq  = mkGetRequest dlUrl [("Accept", "application/json")] (crMaxBytes crCfg) (10 * 1000 * 1000)
-                                     pacingOk <- budgetedDelay ctx 1000000
+                                     remBudget <- remainingMicros ctx
                                      (adjDls, extraWarns) <-
-                                       if not pacingOk
+                                       if remBudget <= 1000000
                                          then pure (rawDls, [CollectionWarning (crHost crCfg) "skipped crates.io daily downloads MAD adjustment due to budget"])
                                          else do
-                                           dlRes <- budgetedRequest ctx dlReq
-                                           case dlRes of
-                                             Right dlResp | hresStatus dlResp == 200 ->
-                                               case decodeStrictJson (crMaxBytes crCfg) (hresBody dlResp) of
-                                                 Right (CrateDownloadsSeries entries) ->
-                                                   let delta = computeCrateMadSpikeDelta (map cdeDownloads entries)
-                                                       adj   = max 0 (rawDls - delta)
-                                                       ws    = [ CollectionWarning (crHost crCfg) ("adjusted " <> T.toLower (dpName p) <> " downloads by -" <> T.pack (show delta) <> " (MAD spike excess)")
-                                                             | delta > 0
-                                                             ]
-                                                   in pure (adj, ws)
-                                                 Left _ -> pure (rawDls, [])
-                                             _ -> pure (rawDls, [])
+                                           pacingOk <- budgetedDelay ctx 1000000
+                                           if not pacingOk
+                                             then pure (rawDls, [CollectionWarning (crHost crCfg) "skipped crates.io daily downloads MAD adjustment due to budget"])
+                                             else do
+                                               dlRes <- budgetedRequest ctx dlReq
+                                               case dlRes of
+                                                 Right dlResp | hresStatus dlResp == 200 ->
+                                                   case decodeStrictJson (crMaxBytes crCfg) (hresBody dlResp) of
+                                                     Right (CrateDownloadsSeries entries) ->
+                                                       let dayTotals = aggregateDailyCrateDownloads entries
+                                                           delta     = computeCrateMadSpikeDelta dayTotals
+                                                           adj       = max 0 (rawDls - delta)
+                                                       in pure (adj, [])
+                                                     Left err ->
+                                                       pure (rawDls, [CollectionWarning (crHost crCfg) ("crates.io daily downloads decode fallback: " <> T.pack err)])
+                                                 Right dlResp ->
+                                                   pure (rawDls, [CollectionWarning (crHost crCfg) ("crates.io daily downloads HTTP " <> T.pack (show (hresStatus dlResp)) <> " fallback")])
+                                                 Left err ->
+                                                   pure (rawDls, [CollectionWarning (crHost crCfg) ("crates.io daily downloads request fallback: " <> T.pack err)])
                                      go True ps (Map.insert (dpId p) (PackageAdoption ("crate:" <> T.toLower (dpName p)) adjDls (crHost crCfg) (ciMaxStableVersion ci)) acc) (extraWarns <> warns)
                                    else go True ps acc warns
                             Left err ->

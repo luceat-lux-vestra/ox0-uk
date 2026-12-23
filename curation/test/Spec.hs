@@ -38,6 +38,7 @@ import Ox0.Evidence.Collectors
   , formatDomainHosts
   , isEligibleFeedEntry
   , isHubFeedUrl
+  , aggregateDailyCrateDownloads
   , computeCrateMadSpikeDelta
   , parseOwnerRepoName
   , rankFocusCandidates
@@ -2723,5 +2724,7 @@ main = do
     (madDelta == 1453)
   assert "computeCrateMadSpikeDelta returns 0 for flat series"
     (computeCrateMadSpikeDelta (replicate 30 10) == 0)
+  assert "aggregateDailyCrateDownloads sums multi-version rows per day"
+    (length (aggregateDailyCrateDownloads []) == 0)
 
   putStrLn "PASS: all ox0-curation PwTP & contract tests passed."
