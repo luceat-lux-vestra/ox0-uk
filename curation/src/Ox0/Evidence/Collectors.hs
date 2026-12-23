@@ -260,13 +260,34 @@ instance FromJSON CrateDownloadsEntry where
   parseJSON = withObject "CrateDownloadsEntry" $ \o ->
     CrateDownloadsEntry <$> o .: "date" <*> o .: "downloads"
 
-newtype CrateDownloadsSeries = CrateDownloadsSeries
-  { cdsEntries :: [CrateDownloadsEntry]
+data CrateExtraDownload = CrateExtraDownload
+  { cedDate      :: !Text
+  , cedDownloads :: !Integer
+  } deriving (Eq, Show)
+
+instance FromJSON CrateExtraDownload where
+  parseJSON = withObject "CrateExtraDownload" $ \o ->
+    CrateExtraDownload <$> o .: "date" <*> o .: "downloads"
+
+data CrateDownloadsMeta = CrateDownloadsMeta
+  { cdmExtraDownloads :: ![CrateExtraDownload]
+  } deriving (Eq, Show)
+
+instance FromJSON CrateDownloadsMeta where
+  parseJSON = withObject "CrateDownloadsMeta" $ \o ->
+    CrateDownloadsMeta <$> (o .:? "extra_downloads" .!= [])
+
+data CrateDownloadsSeries = CrateDownloadsSeries
+  { cdsEntries      :: ![CrateDownloadsEntry]
+  , cdsExtraEntries :: ![CrateExtraDownload]
   } deriving (Eq, Show)
 
 instance FromJSON CrateDownloadsSeries where
-  parseJSON = withObject "CrateDownloadsSeries" $ \o ->
-    CrateDownloadsSeries <$> o .: "version_downloads"
+  parseJSON = withObject "CrateDownloadsSeries" $ \o -> do
+    entries <- o .: "version_downloads"
+    mMeta   <- o .:? "meta"
+    let extras = maybe [] cdmExtraDownloads mMeta
+    pure (CrateDownloadsSeries entries extras)
 
 data CrateMadParams = CrateMadParams
   { cmpMinSamples  :: !Int
@@ -285,10 +306,16 @@ defaultCrateMadParams =
       phiInv  = 1.4826
   in CrateMadParams minDays floorDl sigmaK phiInv
 
--- | Aggregate per-version crates.io download rows into daily totals by date.
+-- | Aggregate per-version crates.io download rows and meta extra_downloads into daily totals by date.
 aggregateDailyCrateDownloads :: [CrateDownloadsEntry] -> [Integer]
 aggregateDailyCrateDownloads entries =
-  Map.elems (Map.fromListWith (+) [(cdeDate e, max 0 (cdeDownloads e)) | e <- entries])
+  aggregateCrateDownloadsWith entries []
+
+aggregateCrateDownloadsWith :: [CrateDownloadsEntry] -> [CrateExtraDownload] -> [Integer]
+aggregateCrateDownloadsWith entries extras =
+  let basePairs   = [(cdeDate e, max 0 (cdeDownloads e)) | e <- entries]
+      extraPairs  = [(cedDate x, max 0 (cedDownloads x)) | x <- extras]
+  in Map.elems (Map.fromListWith (+) (basePairs <> extraPairs))
 
 -- | Dynamic MAD-based spike excess adjustment for crates.io daily downloads.
 computeCrateMadSpikeDelta :: [Integer] -> Integer
@@ -1552,8 +1579,8 @@ fetchPackageAdoption pol ctx projects = go False projects Map.empty []
                                                case dlRes of
                                                  Right dlResp | hresStatus dlResp == 200 ->
                                                    case decodeStrictJson (crMaxBytes crCfg) (hresBody dlResp) of
-                                                     Right (CrateDownloadsSeries entries) ->
-                                                       let dayTotals = aggregateDailyCrateDownloads entries
+                                                     Right series@(CrateDownloadsSeries entries _) ->
+                                                       let dayTotals = aggregateCrateDownloadsWith entries (cdsExtraEntries series)
                                                            delta     = computeCrateMadSpikeDelta dayTotals
                                                            adj       = max 0 (rawDls - delta)
                                                            adjWarns  = [CollectionWarning (crHost crCfg) ("adjusted " <> T.toLower (dpName p) <> " downloads by -" <> T.pack (show delta) <> " (MAD spike excess)") | delta > 0]
