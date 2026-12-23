@@ -28,7 +28,8 @@ import Ox0.Crypto.Sha256 (sha256, sha256Hex)
 import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
 import Ox0.Evidence.Collectors
-  ( EpRepoMeta (..)
+  ( CrateDownloadsEntry (..)
+  , EpRepoMeta (..)
   , collectCuratedData
   , collectCuratedDataWithEnv
   , deduplicateBilingualEntries
