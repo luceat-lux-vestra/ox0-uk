@@ -271,7 +271,6 @@ computeCrateMadSpikeDelta dailyTotals
   | length dailyTotals < 4 = 0
   | otherwise =
       let sorted = sort [fromIntegral (max 0 x) :: Double | x <- dailyTotals]
-          n = length sorted
           med = medianSorted sorted
           devs = sort [abs (x - med) | x <- sorted]
           mad = medianSorted devs
