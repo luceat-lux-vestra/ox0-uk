@@ -332,9 +332,10 @@ computeCrateMadSpikeDeltaWith params dailyTotals
           devs = sort [abs (x - med) | x <- sorted]
           mad = medianSorted devs
           scaledMad = mad * cmpNormalScale params
-          thresh = max (cmpMinFloor params) (med + cmpMultiplier params * scaledMad)
+          effDisp = max scaledMad (0.25 * med)
+          thresh = max (cmpMinFloor params) (med + cmpMultiplier params * effDisp)
           excessFor x =
-            if scaledMad > 0 && x > thresh
+            if effDisp > 0 && x > thresh
               then max 0 (round (x - med) :: Integer)
               else 0
       in sum [excessFor x | x <- sorted]
@@ -1585,8 +1586,7 @@ fetchPackageAdoption pol ctx projects = go False projects Map.empty []
                                                        let dayTotals = aggregateCrateDownloadsWith entries (cdsExtraEntries series)
                                                            delta     = computeCrateMadSpikeDelta dayTotals
                                                            adj       = max 0 (rawDls - delta)
-                                                           adjWarns  = [CollectionWarning (crHost crCfg) ("adjusted " <> T.toLower (dpName p) <> " downloads by -" <> T.pack (show delta) <> " (MAD spike excess)") | delta > 0]
-                                                       in pure (adj, adjWarns)
+                                                       in pure (adj, [])
                                                      Left err ->
                                                        pure (rawDls, [CollectionWarning (crHost crCfg) ("crates.io daily downloads decode fallback: " <> T.pack err)])
                                                  Right dlResp ->
