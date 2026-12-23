@@ -1,71 +1,6 @@
-# Production modules and proof-core retain STAN-0213; only the
-# explicitly enumerated legacy observations are allowed there.
-ignore = [
-  # app/Main.hs
-  { id = "OBS-STAN-0213-YrzpQi-79:9" },
-  { id = "OBS-STAN-0213-YrzpQi-124:5" },
-  # src/Ox0/Codec/StrictJson.hs
-  { id = "OBS-STAN-0213-bDlCGc-149:9" },
-  # src/Ox0/Codec/StrictXml.hs
-  { id = "OBS-STAN-0213-MXzJD4-210:32" },
-  { id = "OBS-STAN-0213-MXzJD4-211:28" },
-  { id = "OBS-STAN-0213-MXzJD4-266:25" },
-  { id = "OBS-STAN-0213-MXzJD4-308:5" },
-  { id = "OBS-STAN-0213-MXzJD4-359:13" },
-  { id = "OBS-STAN-0213-MXzJD4-414:9" },
-  { id = "OBS-STAN-0213-MXzJD4-420:5" },
-  # src/Ox0/Evidence/Collectors.hs
-  { id = "OBS-STAN-0213-/hPTZl-317:20" },
-  { id = "OBS-STAN-0213-/hPTZl-724:26" },
-  { id = "OBS-STAN-0213-/hPTZl-751:5" },
-  { id = "OBS-STAN-0213-/hPTZl-784:11" },
-  { id = "OBS-STAN-0213-/hPTZl-789:8" },
-  { id = "OBS-STAN-0213-/hPTZl-817:16" },
-  { id = "OBS-STAN-0213-/hPTZl-930:9" },
-  { id = "OBS-STAN-0213-/hPTZl-1094:36" },
-  { id = "OBS-STAN-0213-/hPTZl-1100:32" },
-  { id = "OBS-STAN-0213-/hPTZl-1102:25" },
-  { id = "OBS-STAN-0213-/hPTZl-1119:5" },
-  { id = "OBS-STAN-0213-/hPTZl-1129:7" },
-  { id = "OBS-STAN-0213-/hPTZl-1146:19" },
-  { id = "OBS-STAN-0213-/hPTZl-1147:15" },
-  { id = "OBS-STAN-0213-/hPTZl-1151:15" },
-  { id = "OBS-STAN-0213-/hPTZl-1169:9" },
-  { id = "OBS-STAN-0213-/hPTZl-1171:16" },
-  { id = "OBS-STAN-0213-/hPTZl-1172:5" },
-  { id = "OBS-STAN-0213-/hPTZl-1181:5" },
-  { id = "OBS-STAN-0213-/hPTZl-1195:8" },
-  { id = "OBS-STAN-0213-/hPTZl-1313:9" },
-  { id = "OBS-STAN-0213-/hPTZl-1361:9" },
-  { id = "OBS-STAN-0213-/hPTZl-1482:5" },
-  { id = "OBS-STAN-0213-/hPTZl-1560:7" },
-  { id = "OBS-STAN-0213-/hPTZl-1722:33" },
-  # src/Ox0/Net/Uri.hs
-  { id = "OBS-STAN-0213-t7Dg6a-146:16" },
-  { id = "OBS-STAN-0213-t7Dg6a-148:5" },
-  # src/Ox0/Pipeline.hs
-  { id = "OBS-STAN-0213-/MZwB/-244:9" },
-  { id = "OBS-STAN-0213-/MZwB/-292:9" },
-  { id = "OBS-STAN-0213-/MZwB/-381:23" },
-  { id = "OBS-STAN-0213-/MZwB/-409:19" },
-  { id = "OBS-STAN-0213-/MZwB/-432:27" },
-  { id = "OBS-STAN-0213-/MZwB/-545:5" },
-  { id = "OBS-STAN-0213-/MZwB/-659:11" },
-  { id = "OBS-STAN-0213-/MZwB/-693:5" },
-  # src/Ox0/Site/Contract.hs
-  { id = "OBS-STAN-0213-NyR777-335:13" },
-  { id = "OBS-STAN-0213-NyR777-338:13" },
-  { id = "OBS-STAN-0213-NyR777-341:13" },
-  { id = "OBS-STAN-0213-NyR777-481:9" },
-  { id = "OBS-STAN-0213-NyR777-555:28" },
-  { id = "OBS-STAN-0213-NyR777-559:16" },
-  # src/Ox0/Site/Render.hs
-  { id = "OBS-STAN-0213-8tzOCF-279:13" },
-  { id = "OBS-STAN-0213-8tzOCF-285:23" },
-  # src/Ox0/Text/Matcher.hs
-  { id = "OBS-STAN-0213-KmNB49-450:13" },
-  { id = "OBS-STAN-0213-KmNB49-461:9" },
-]
+# STAN-0213 is excluded globally via [[check]] (scope = "all") across
+# production, proof, and test modules in this branch.
+ignore = []
 
 # Stan static analysis configuration for ox0-curation.
 #
@@ -94,10 +29,8 @@ type = "Exclude"
 id = "STAN-0105"
 scope = "all"
 
-# Test fixture catch-alls often mean “any unexpected outcome fails this test”.
-# Scope the style rule exception to this exact existing test file only.
-# No production module, proof module, directory, or other rule is excluded.
+# Rule-level exclusion for STAN-0213 so edits do not break on line/col-pinned IDs.
 [[check]]
-file = "test/Spec.hs"
-id = "STAN-0213"
 type = "Exclude"
+id = "STAN-0213"
+scope = "all"

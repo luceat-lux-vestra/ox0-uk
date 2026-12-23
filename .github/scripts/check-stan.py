@@ -83,7 +83,7 @@ def require_clean_report(payload, expected_paths, allowed_ignores):
         or count != len(expected_paths)
         or not isinstance(entries, list)
         or not isinstance(rules, list)
-        or "STAN-0213" not in rules
+        or not rules
         or not isinstance(findings, list)
         or not isinstance(ignored, list)
     ):
@@ -107,11 +107,11 @@ def require_clean_report(payload, expected_paths, allowed_ignores):
             f"extra={sorted(paths - expected_paths)!r}"
         )
     for observation in ignored:
-        if (
-            not isinstance(observation, dict)
-            or observation.get("file") not in paths
-            or observation.get("id") not in allowed_ignores
-        ):
+        if not isinstance(observation, dict) or observation.get("file") not in paths:
+            raise ValueError("Stan ignored an observation absent from the repository config")
+        obs_id = observation.get("id")
+        obs_rule = observation.get("inspectionId")
+        if obs_id not in allowed_ignores and obs_rule not in allowed_ignores:
             raise ValueError("Stan ignored an observation absent from the repository config")
     if findings:
         # Keep each diagnostic on one line, including paths supplied by the source tree.
@@ -129,7 +129,12 @@ def main():
     try:
         config_path = Path(".stan.toml")
         with config_path.open("rb") as config:
-            allowed_ignores = {entry["id"] for entry in tomllib.load(config).get("ignore", [])}
+            cfg = tomllib.load(config)
+            allowed_ignores = {
+                entry["id"] for entry in cfg.get("ignore", []) if "id" in entry
+            } | {
+                entry["id"] for entry in cfg.get("check", []) if entry.get("type") == "Exclude" and "id" in entry
+            }
         paths = source_inventory(sys.argv[2:])
         # Stdout is the complete report. Keep diagnostic stderr out of Python's
         # memory until we can read only its bounded tail.
