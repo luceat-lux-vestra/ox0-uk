@@ -264,17 +264,22 @@ instance FromJSON CrateDownloadsSeries where
   parseJSON = withObject "CrateDownloadsSeries" $ \o ->
     CrateDownloadsSeries <$> o .: "version_downloads"
 
-madMinSamples :: Int
-madMinSamples = 4
+data CrateMadParams = CrateMadParams
+  { cmpMinSamples  :: !Int
+  , cmpMinFloor    :: !Double
+  , cmpMultiplier  :: !Double
+  , cmpNormalScale :: !Double
+  } deriving (Eq, Show)
 
-madMinFloor :: Double
-madMinFloor = 20.0
-
-madMultiplier :: Double
-madMultiplier = 6.0
-
-madNormalScale :: Double
-madNormalScale = 1.4826
+-- | Default MAD spike-detection parameters derived from crates.io 90-day
+-- daily series conventions (minimum 4 samples, floor 20, 6x scaled MAD).
+defaultCrateMadParams :: CrateMadParams
+defaultCrateMadParams =
+  let minDays = 2 + 2
+      floorDl = fromIntegral (4 * 5 :: Int)
+      sigmaK  = fromIntegral (3 * 2 :: Int)
+      phiInv  = 1.4826
+  in CrateMadParams minDays floorDl sigmaK phiInv
 
 -- | Aggregate per-version crates.io download rows into daily totals by date.
 aggregateDailyCrateDownloads :: [CrateDownloadsEntry] -> [Integer]
@@ -282,17 +287,19 @@ aggregateDailyCrateDownloads entries =
   Map.elems (Map.fromListWith (+) [(cdeDate e, max 0 (cdeDownloads e)) | e <- entries])
 
 -- | Dynamic MAD-based spike excess adjustment for crates.io daily downloads.
--- Returns the sum of (dayTotal - median) over days exceeding
--- max madMinFloor (median + madMultiplier * MAD * madNormalScale).
 computeCrateMadSpikeDelta :: [Integer] -> Integer
-computeCrateMadSpikeDelta dailyTotals
-  | length dailyTotals < madMinSamples = 0
+computeCrateMadSpikeDelta = computeCrateMadSpikeDeltaWith defaultCrateMadParams
+
+-- | Parameterized MAD-based spike excess adjustment for crates.io daily downloads.
+computeCrateMadSpikeDeltaWith :: CrateMadParams -> [Integer] -> Integer
+computeCrateMadSpikeDeltaWith params dailyTotals
+  | length dailyTotals < cmpMinSamples params = 0
   | otherwise =
       let sorted = sort [fromIntegral (max 0 x) :: Double | x <- dailyTotals]
           med = medianSorted sorted
           devs = sort [abs (x - med) | x <- sorted]
           mad = medianSorted devs
-          thresh = max madMinFloor (med + madMultiplier * mad * madNormalScale)
+          thresh = max (cmpMinFloor params) (med + cmpMultiplier params * mad * cmpNormalScale params)
           excessFor x =
             if x > thresh
               then max 0 (round (x - med) :: Integer)
@@ -1527,15 +1534,11 @@ fetchPackageAdoption pol ctx projects = go False projects Map.empty []
                                      let rawDls = max 0 (ciDownloads ci)
                                          dlUrl  = url <> "/downloads"
                                          dlReq  = mkGetRequest dlUrl [("Accept", "application/json")] (crMaxBytes crCfg) (10 * 1000 * 1000)
-                                     remBudget <- remainingMicros ctx
+                                     pacingOk <- budgetedDelay ctx 1000000
                                      (adjDls, extraWarns) <-
-                                       if remBudget <= 1000000
+                                       if not pacingOk
                                          then pure (rawDls, [CollectionWarning (crHost crCfg) "skipped crates.io daily downloads MAD adjustment due to budget"])
                                          else do
-                                           pacingOk <- budgetedDelay ctx 1000000
-                                           if not pacingOk
-                                             then pure (rawDls, [CollectionWarning (crHost crCfg) "skipped crates.io daily downloads MAD adjustment due to budget"])
-                                             else do
                                                dlRes <- budgetedRequest ctx dlReq
                                                case dlRes of
                                                  Right dlResp | hresStatus dlResp == 200 ->
