@@ -215,6 +215,15 @@ class AssembleTests(unittest.TestCase):
         self.assertEqual(h.canonical_public_url("https://blog.ox0.uk/한글/",hosts),
                          h.canonical_public_url("https://blog.ox0.uk/%ED%95%9C%EA%B8%80",hosts))
 
+    def test_encoded_public_url_bound_and_round_trip(self):
+        hosts={"ek.ox0.uk"}
+        literal="https://ek.ox0.uk/"+"한"*219+"a"*11
+        canonical=h.canonical_public_url(literal,hosts)
+        self.assertEqual(len(canonical),2000)
+        self.assertEqual(h.canonical_public_url(canonical,hosts),canonical)
+        with self.assertRaises(h.Blocked):
+            h.canonical_public_url(literal+"a",hosts)
+
     def test_root_ancestry_or_sharing_or_child_block(self):
         b=self.first.boundary
         for x in (replace(b,private_sharing_attested=False),replace(b,sole_writer_attested=False),

@@ -231,6 +231,20 @@ class QuartzTests(unittest.TestCase):
             with self.subTest(raw=malformed[:100]), self.assertRaises(Blocked):
                 parse(malformed)
 
+    def test_explicit_head_structure_required(self):
+        for raw in (head(extra="<div></div>"), head(extra="stray text"),
+                    head(extra="<template></template>"),
+                    head(extra="<noscript></noscript>")):
+            with self.subTest(raw=raw[:80]), self.assertRaises(Blocked):
+                parse_quartz_head("EK", EK, raw)
+
+    def test_well_formed_head_raw_and_void_elements_accepted(self):
+        raw=head(extra=('\n<script type="application/json">{"value":"sample"}</script>'
+                        '<style>body { color: black; }</style>'
+                        '<meta name="description" content="sample" />\n'))
+        record=parse_quartz_head("EK",EK,raw)
+        self.assertEqual(record.title,"Consensus")
+
     def test_timezone_and_fraction_order(self):
         record = parse_quartz_head("EK", EK, head(published="2026-12-23T23:00:00+09:00",
                                                    revised="2026-12-23T14:00:00.1Z"))

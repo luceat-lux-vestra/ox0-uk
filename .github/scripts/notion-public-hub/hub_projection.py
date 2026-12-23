@@ -110,7 +110,9 @@ def canonical_public_url(url,hosts):
                 and decoded.count("/")==p.path.count("/"),"ambiguous public path")
         # Normalise literal Unicode and escaped UTF-8 to the same URI.
         path=quote(decoded,safe="/-._~!$&'()*+,;=:@").rstrip("/")
-        return f"https://{p.hostname}{path}"
+        result=f"https://{p.hostname}{path}"
+        require(len(result)<=2000,"encoded public URL exceeds bound")
+        return result
     except (ValueError,TypeError,AttributeError,UnicodeError):
         raise Blocked("invalid public URL") from None
 

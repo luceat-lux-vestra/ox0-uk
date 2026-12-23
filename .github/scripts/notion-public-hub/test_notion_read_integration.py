@@ -161,6 +161,26 @@ class ProtectedReaderIntegrationTests(TestCase):
         with self.assertRaisesRegex(h.Blocked,"read deadline"):reader.root(self.boundary.landing_id)
         self.assertEqual(len(calls),1)
 
+    def test_complete_observation_respects_final_monotonic_budget(self):
+        for final_time,accepted in ((MAX_SECONDS,True),(MAX_SECONDS+1,False)):
+            with self.subTest(final_time=final_time):
+                c=self.client()
+                # One initial timestamp, two checks for each of eight reads,
+                # then a final check after preparing the result.
+                ticks=iter([0]*17+[final_time])
+                def run():
+                    return inspect_scoped(c,self.empty,self.make_run(self.empty),
+                                          enabled=True,now=lambda:NOW,
+                                          monotonic=lambda:next(ticks))
+                if accepted:
+                    self.assertEqual(run().requests,8)
+                else:
+                    with self.assertRaisesRegex(h.Blocked,"read deadline"):
+                        run()
+                self.assertEqual(next(ticks,None),None)
+                self.assertEqual(len(c.calls),8)
+                self.assertEqual(c.transport.create_calls,0)
+
     def test_inert_default_no_transport_and_approved_gate(self):
         c=self.client()
         self.assertIsNone(inspect_scoped(c,None,None));self.assertEqual(c.calls,[])

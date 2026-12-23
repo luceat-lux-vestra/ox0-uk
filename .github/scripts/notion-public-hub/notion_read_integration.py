@@ -280,6 +280,10 @@ class _ScopedReader:
         self._check_lineage()
         return obj
 
+    def require_deadline(self):
+        h.require(0<=self._clock()-self._start<=MAX_SECONDS,
+                  "read deadline exceeded")
+
     def root(self,landing):
         return self._call("GET","/pages/"+landing)
     def database(self,target):
@@ -463,8 +467,10 @@ def inspect_scoped(read: ExistingReadClient,scope: ReviewedScope,run: ReviewedRu
         check_lineage()
         ended=now();h.fresh(started,ended)
         nd=h.digest([asdict(p) for p in sorted(normalized,key=lambda p:p.page_id)])
-        return ReadObservation(started,s.digest,root_vis,db_vis,s.option_digest,
-                               h.digest(observed_blocks),tuple(sorted(normalized,key=lambda p:p.page_id)),nd,reader.count)
+        observation=ReadObservation(started,s.digest,root_vis,db_vis,s.option_digest,
+                                    h.digest(observed_blocks),tuple(sorted(normalized,key=lambda p:p.page_id)),nd,reader.count)
+        reader.require_deadline()
+        return observation
     except h.Blocked:
         raise
     except (TypeError,ValueError,KeyError,AttributeError,OverflowError):

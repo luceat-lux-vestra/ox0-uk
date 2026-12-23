@@ -282,11 +282,17 @@ def parse_blog_feeds(ko_raw, en_raw, authoritative_urls, *, verified_guids=None,
 
 class QuartzHead(HTMLParser):
     """Read only document head fields; body ignored and never projected."""
+    # This evidence reader accepts an explicit, unambiguous head subset.
+    # Conditional/template content is not interpreted as document metadata.
+    VOID_HEAD = frozenset({"base", "link", "meta"})
+    RAW_HEAD = frozenset({"script", "style"})
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.html_seen = False
         self.in_head = self.head_seen = self.head_closed = False
         self.in_title = False
+        self.raw_head = None
         self.language = None
         self.title = []
         self.title_seen = False
@@ -316,7 +322,12 @@ class QuartzHead(HTMLParser):
             require(self.html_seen and not self.head_seen, "ambiguous HTML head")
             self.head_seen = self.in_head = True
         elif self.in_head:
-            require(not self.in_title, "unexpected HTML title markup")
+            require(not self.in_title and self.raw_head is None, "unexpected HTML head markup")
+            require(tag in self.VOID_HEAD or tag in self.RAW_HEAD or tag == "title",
+                    "unsupported or implicit HTML head closure")
+            if tag in self.RAW_HEAD:
+                self.raw_head = tag
+                return
             if tag == "title":
                 require(not self.title_seen, "duplicate HTML title")
                 self.title_seen = self.in_title = True
@@ -335,21 +346,38 @@ class QuartzHead(HTMLParser):
                             and values.get("content") is not None,
                             "duplicate/missing HTML metadata")
                     self.meta[keys[0]] = values["content"]
+        else:
+            raise Blocked("unexpected markup before HTML head")
+
+    def handle_startendtag(self, tag, attrs):
+        if self.head_closed:
+            return
+        require(self.in_head and tag in self.VOID_HEAD, "unexpected self-closing HTML head markup")
+        self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
         if self.head_closed:
             return
-        if tag == "title":
+        if self.raw_head is not None:
+            require(tag == self.raw_head, "ambiguous raw HTML head content")
+            self.raw_head = None
+        elif tag == "title":
             require(self.in_title, "ambiguous HTML title")
             self.in_title = False
         elif tag == "head":
             require(self.in_head and not self.in_title, "ambiguous HTML head")
             self.in_head = False
             self.head_closed = True
+        else:
+            raise Blocked("unexpected HTML head end tag")
 
     def handle_data(self, data):
+        if self.head_closed or self.raw_head is not None:
+            return
         if self.in_title:
             self.title.append(data)
+        else:
+            require(not data.strip(" \t\n\r\f"), "unexpected HTML head text")
 
 
 def _parse_article_head(source, expected_url, raw, *, require_dates):
