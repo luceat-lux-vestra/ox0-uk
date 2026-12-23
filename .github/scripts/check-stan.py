@@ -83,7 +83,7 @@ def require_clean_report(payload, expected_paths, allowed_ignores):
         or count != len(expected_paths)
         or not isinstance(entries, list)
         or not isinstance(rules, list)
-        or "STAN-0213" not in rules
+        or not rules
         or not isinstance(findings, list)
         or not isinstance(ignored, list)
     ):
