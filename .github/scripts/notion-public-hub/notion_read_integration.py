@@ -27,6 +27,41 @@ RUN_SHA = re.compile(r"[a-f0-9]{40}")
 MAX_REQUESTS = 500
 MAX_SECONDS = 240
 
+@dataclass(frozen=True)
+class ReadBudget:
+    projects: int
+    publications: int
+    minimum_requests: int
+    reserved_requests: int
+    request_headroom: int
+
+def plan_read_budget(projects, publications):
+    """Admit one complete, bounded readback, not the full projection limit.
+
+    Reserve the maximum cursor-chain budget for the landing children and
+    both archive-all queries, plus the direct landing/database/source reads.
+    Per owned row the floor is Page GET, one list request per textual
+    property, and one empty-child list. Additional dependent pagination,
+    real latency, or throttling can still fail closed under the unchanged
+    runtime request/deadline guards; this is not a throughput guarantee.
+    """
+    h.require(type(projects) is int and 0<=projects<=h.MAX_PROJECTS
+              and type(publications) is int and 0<=publications<=h.MAX_PUBLICATIONS,
+              "invalid catalog read sizes")
+    # One landing GET, and database + source GET for each catalog.
+    direct=1+2*2
+    # Three complete lists: root children plus two catalog queries.
+    minimum_collections=1+max(1,(projects+25)//26)+max(1,(publications+99)//100)
+    reserved_collections=3*h.MAX_QUERY_PAGES
+    floor=lambda schema:2+sum(t in {"title","rich_text"} for t in schema.values())
+    owned=projects*floor(h.PROJECT_SCHEMA)+publications*floor(h.PUBLICATION_SCHEMA)
+    minimum=direct+minimum_collections+owned
+    reserved=direct+reserved_collections+owned
+    h.require(reserved<=MAX_REQUESTS,
+              "single-pass read capacity exceeded; reviewed resumable reconciliation required")
+    return ReadBudget(projects,publications,minimum,reserved,MAX_REQUESTS-reserved)
+
+
 class ExistingReadClient(Protocol):
     """The existing #5 authorized fixed-origin REST client's call contract."""
     def __call__(self, method: str, path: str, body: dict | None = None) -> dict: ...
@@ -135,6 +170,9 @@ def _validated_scope(scope):
             ids.append(h.uuid_text(pid))
             h.require(isinstance(properties,dict) and set(properties)==set(target["properties"].values()),
                       "unreviewed row property scope")
+    # Use the same admission contract for all actual scopes, including
+    # manually malformed or stale scope inputs, before any transport use.
+    plan_read_budget(len(scope.owned_rows["Projects"]),len(scope.owned_rows["Publications"]))
     h.require(len(roots)==1 and len(set(ids)|roots)==1+len(ids)
               and {v["database_id"] for v in scope.targets.values()}<=root_ids
               and root_ids.intersection(set(ids)|roots)=={v["database_id"] for v in scope.targets.values()}
@@ -155,6 +193,11 @@ def reviewed_scope(targets, root_blocks, option_digest, *, prior_plan=None, ledg
     plan_digest=state_digest=None
     if prior_plan is not None or ledger is not None:
         validate_plan(prior_plan)
+        # The complete intended plan must also be recoverable within this
+        # single-pass lane, even while only a subset has durable receipts.
+        planned_counts={name:sum(row["catalog"]==name for row in prior_plan["rows"])
+                        for name in ("Projects","Publications")}
+        plan_read_budget(planned_counts["Projects"],planned_counts["Publications"])
         h.require(prior_plan["targets"]==targets and type(ledger) is DurableLedger
                   and ledger.private and ledger.durable and ledger.exclusive,
                   "exact durable receipt inventory required")

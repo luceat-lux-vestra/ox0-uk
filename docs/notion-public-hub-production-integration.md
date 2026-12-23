@@ -93,6 +93,59 @@ owner public-safety/privacy/exclusivity attestations, and separately bind
 actual observation/review timestamps and canonical visibility scope. The
 synthetic `BoundaryRead` flags are not a production authority source.
 
+## Bounded first inspection lane and long-term capacity
+
+The pure source projection bounds (25 projects and 1,000 publication rows)
+are not the throughput promise of the current single-pass protected
+reader. Its request ceiling (500) and monotonic deadline (240 seconds)
+are unchanged. For each complete inspection, admission reserves one
+landing GET, two database/source GET pairs, and up to 20 cursor requests
+for each of the three collection lists (root children and both complete
+catalog queries). The resulting reserve is 65 requests. Each owned row
+requires at least one independent page GET, two text-property list
+requests and one empty-child list request (4 per row on the reviewed
+schemas). The combined first-lane ceiling is therefore 108 owned rows
+(65 + 4 × 108 = 497). A known 109-or-more-row scope or a complete intended
+seed plan exceeding this ceiling is rejected before any transport call,
+even if the durable ledger contains only the first few receipts. This is
+an explicit admission decision, not a truncation or partial-success path.
+
+The historical 57 candidate rows need at least 236 requests with
+single-page collection/property results, and their conservative
+collection reservation is 293. The full projection limit of 1,025 rows
+would require at least 4,117 requests; it is not feasible in this
+single-pass lane. Both counts are planning calculations,
+not measurements of a live workspace. The existing client paces request
+starts by at least 0.4 s, so even 497 planned requests need about 198 s
+of ideal pacing, before slower responses and other overhead. The provider
+also documents per-connection, shared-workspace and endpoint-specific
+rate limits (ordinary plans 180 requests/minute; do not assume the
+higher Business/Enterprise allowance). Actual extra property/child
+cursor pages, response latency or rate limits can exhaust the runtime
+budget or deadline even within admission. Stop and retain no complete
+observation in that case; no automatic retry, increased rate or claim
+of successful coverage is added here.
+
+For long-term full-catalog operation beyond the first lane, a separate
+reviewed design must establish a stable source and target inventory epoch
+and an exclusive authorized writer. Persist a private durable
+reconciliation run/claim and the complete reviewed inventory identity,
+revision, schema/options and visibility evidence. Partition owned rows
+deterministically into bounded read-only passes (without omitting any
+row); persist per-pass completeness and normalized observation digest,
+cursor/row identities, and failure state. Resume only against the same
+independently verified source/target epoch; restart or obtain fresh approval
+if any identity, eligibility, schema, sharing or concurrent state drifts.
+Reverify the full aggregate against independently complete source and
+target inventories, requiring every intended row exactly once and no
+unknown, duplicate, missing or out-of-epoch page before producing an
+accepted whole-catalog plan. A missing/failed/partial/stale pass is HOLD,
+never permission to write, delete, archive, publish, or treat the catalog
+as complete. Actual implementation requires separately approved durable
+run lineage, rate/deadline/error handling and coherent-snapshot recovery
+under the normal protected environment. No multi-pass execution, real
+write, scheduling or activation is supplied by this PR.
+
 ## Deployment and durable-state decision
 
 Existing protected environment `notion-catalog-read` read-only run
@@ -136,7 +189,9 @@ answering those questions alone.
    extra user-facing diagnostic run. Public URL null is not private-sharing
    proof. Query archive-all excludes Trash and is connection scoped.
 3. Complete the actual writer design after the storage/exclusivity choice:
-   persist immutable intent before any create; bind exact pending intent,
+   reject complete intended plans outside the recoverable single-pass lane
+   until the separately reviewed multi-pass design is qualified; persist
+   immutable intent before any create; bind exact pending intent,
    target, expected revision, scope, page identity and fresh preflight;
    independent full normalized readback before receipt. Real endpoints,
    supported property shapes, rate/freshness limits and actual authorized

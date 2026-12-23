@@ -14,7 +14,8 @@ from notion_response import options_from_source
 from test_official_fixture_adapter import official_fixture
 from test_hub_projection import NOW,uid
 from notion_read_integration import (reviewed_scope, root_block_digest, ReviewedRun, inspect_scoped,
-                                    _property_segment, _ScopedReader, ENVIRONMENT, REPOSITORY, OWNER_ID, VERSION)
+                                    _property_segment, _ScopedReader, plan_read_budget, _scope_digest,
+                                    MAX_REQUESTS, MAX_SECONDS, ENVIRONMENT, REPOSITORY, OWNER_ID, VERSION)
 
 class ExistingContractFixture:
     """Adapts recorded official-shaped fixtures to existing #5 call signature."""
@@ -86,6 +87,80 @@ class ProtectedReaderIntegrationTests(TestCase):
         scope=reviewed_scope(self.plan["targets"],self.roots,self.option_digest,
                              prior_plan=self.plan,ledger=ledger,extra_hosts=release_hosts)
         return scope,rows
+    def plan_with_total_rows(self,total):
+        from test_hub_projection import publications_fixture,source_fixture
+        pubs,reg=publications_fixture()
+        blog=next(p for p in pubs if p.source=="Blog")
+        needed=total-13-sum(len(p.records) for p in pubs)
+        assert needed>=0
+        extra=tuple(dict(blog.records[0],canonical_url=f"https://blog.ox0.uk/extra-public-fixture-{i}",
+                         native_id=f"{500+i:024x}") for i in range(needed))
+        changed=replace(blog,records=(*blog.records,*extra),urls=(*blog.urls,*(x["canonical_url"] for x in extra)),
+                        evidence_digest=h.digest(["additional fixture",total]))
+        pubs=tuple(changed if p.source=="Blog" else p for p in pubs)
+        first=h.HubRead(uid(861),source_fixture(),pubs,self.boundary)
+        return h.assemble(first,replace(deepcopy(first),acquisition_id=uid(862)),reg,NOW)[0]
+
+    def test_single_pass_capacity_floor_and_reservation(self):
+        current=plan_read_budget(13,44)
+        self.assertEqual((current.minimum_requests,current.reserved_requests,current.request_headroom),(236,293,207))
+        largest=plan_read_budget(13,95)
+        self.assertEqual((largest.minimum_requests,largest.reserved_requests,largest.request_headroom),(440,497,3))
+        self.assertEqual((MAX_REQUESTS,MAX_SECONDS),(500,240))
+        for projects,publications in ((13,96),(0,109),(25,1000),(True,0),(-1,0),(26,0),(0,1001)):
+            with self.assertRaises(h.Blocked):plan_read_budget(projects,publications)
+
+    def test_oversize_intended_plan_and_forged_scope_refused_before_transport(self):
+        self.plan=self.plan_with_total_rows(109)
+        with DurableLedger.create(self.path) as ledger:
+            with self.assertRaisesRegex(h.Blocked,"single-pass read capacity exceeded"):
+                reviewed_scope(self.plan["targets"],self.roots,self.option_digest,prior_plan=self.plan,ledger=ledger)
+            self.assertIsNone(ledger.pending);self.assertEqual(ledger.receipts,{})
+        # Even a shape-correct manually assembled scope with a recomputed
+        # digest and synthetically declared lineage must fail admission,
+        # before the client or any actual ledger operation is attempted.
+        rows={"Projects":{},"Publications":{}}
+        for i,row in enumerate(self.plan["rows"]):
+            rows[row["catalog"]][uid(1000+i)]=row["properties"]
+        forged=replace(self.empty,owned_rows=rows,ledger_plan_digest=self.plan["plan_digest"],ledger_state_digest="a"*64)
+        forged=replace(forged,digest=_scope_digest(forged))
+        c=self.client()
+        with self.assertRaisesRegex(h.Blocked,"single-pass read capacity exceeded"):self.inspect(c,forged)
+        self.assertEqual(c.calls,[])
+
+    def test_largest_admitted_scope_reads_all_exact_owned_rows(self):
+        self.plan=self.plan_with_total_rows(108)
+        budget=plan_read_budget(13,95);pages=[]
+        with DurableLedger.create(self.path) as ledger:
+            for i,row in enumerate(self.plan["rows"]):
+                catalog=row["catalog"];t=self.plan["targets"][catalog];pid=uid(1000+i)
+                intent=row_intent(self.plan,row);ledger.write_intent(intent);ledger.write_receipt(Receipt(intent,pid))
+                pages.append({"object":"page","id":pid,
+                              "parent":{"type":"data_source_id","data_source_id":t["source_id"],"database_id":t["database_id"]},
+                              "is_archived":False,"in_trash":False,"public_url":None,
+                              "properties":page_properties(t,self.options[catalog],row["properties"])})
+            s=reviewed_scope(self.plan["targets"],self.roots,self.option_digest,prior_plan=self.plan,ledger=ledger)
+            before=self.path.read_bytes();c=self.client(pages)
+            obs=self.inspect_owned(c,s,ledger)
+            self.assertEqual(len(obs.normalized_pages),108)
+            self.assertEqual(obs.requests,budget.minimum_requests)
+            self.assertEqual({p.page_id for p in obs.normalized_pages},{p["id"] for p in pages})
+            self.assertTrue(all(p.complete_properties_verified and p.children_empty_verified for p in obs.normalized_pages))
+            self.assertEqual(self.path.read_bytes(),before)
+            self.assertEqual(c.transport.create_calls,0)
+
+    def test_runtime_request_deadline_guards_remain_fail_closed(self):
+        calls=[]
+        def accepted(*a):calls.append(a);return {"object":"page"}
+        reader=_ScopedReader(accepted,self.empty,lambda:0,lambda:None)
+        reader.count=MAX_REQUESTS
+        with self.assertRaisesRegex(h.Blocked,"bounded read budget exhausted"):reader.root(self.boundary.landing_id)
+        self.assertEqual(calls,[])
+        samples=iter((0,0,MAX_SECONDS+1))
+        reader=_ScopedReader(accepted,self.empty,lambda:next(samples),lambda:None)
+        with self.assertRaisesRegex(h.Blocked,"read deadline"):reader.root(self.boundary.landing_id)
+        self.assertEqual(len(calls),1)
+
     def test_inert_default_no_transport_and_approved_gate(self):
         c=self.client()
         self.assertIsNone(inspect_scoped(c,None,None));self.assertEqual(c.calls,[])
