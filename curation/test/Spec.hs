@@ -2723,8 +2723,8 @@ main = do
       madDeltaZeroMad = computeCrateMadSpikeDelta baselineSeries
       dispersedSeries = [10, 12, 14, 15, 16, 18, 20, 22, 25, 28, 30, 300, 320]
       madDeltaDispersed = computeCrateMadSpikeDelta dispersedSeries
-  assert "computeCrateMadSpikeDelta returns 0 on zero-MAD baseline series"
-    (madDeltaZeroMad == 0)
+  assert "computeCrateMadSpikeDelta removes spike excess on a zero-MAD baseline"
+    (madDeltaZeroMad == 1453)
   assert "computeCrateMadSpikeDelta flags spike excess on positive-MAD series"
     (madDeltaDispersed > 0)
   assert "computeCrateMadSpikeDelta returns 0 for flat series"
