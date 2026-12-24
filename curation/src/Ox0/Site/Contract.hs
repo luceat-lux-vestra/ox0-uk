@@ -147,14 +147,16 @@ validateBundledAsset sp maxB relPath bs = do
   validateRasterAssetBytes relTxt bs
   forbidOpsHostsInAsset sp relTxt bs
 
--- | Scan uncompressed printable ASCII/UTF-8/UTF-16 metadata runs embedded in
--- raster image bytes (EXIF, XMP, IPTC, COM, uncompressed PNG tEXt/iTXt)
--- against 'siteForbiddenHosts'. Compressed PNG text chunks (@zTXt@ and
--- compressed @iTXt@) are rejected fail-closed during PNG chunk validation.
+-- | Scan uncompressed ASCII/UTF-8/UTF-16 metadata runs embedded in raster image
+-- bytes (EXIF, XMP, IPTC, COM, uncompressed PNG tEXt/iTXt) against
+-- 'siteForbiddenHosts'. Preserves ASCII control bytes (including DEL) until
+-- 'forbidOpsHosts' strips them, so control-byte-obfuscated hosts cannot be
+-- split across spaces. Compressed or unlisted PNG ancillary chunks are
+-- rejected fail-closed during PNG chunk validation.
 forbidOpsHostsInAsset :: SitePolicy -> Text -> ByteString -> Either ContractError ()
 forbidOpsHostsInAsset sp relTxt bs =
   let noNul = BS.filter (/= 0) bs
-      isTextByte b = b == 0x09 || b == 0x0a || b == 0x0d || (b >= 0x20 && b <= 0x7e)
+      isTextByte b = b <= 0x7f
       runs =
         [ TE.decodeLatin1 chunk
         | chunk <- BS.splitWith (not . isTextByte) noNul
@@ -178,9 +180,10 @@ validateRasterAssetBytes relTxt bs =
          Left (ContractError ("public asset failed raster signature check: " <> relTxt))
      else Left (ContractError ("public asset failed raster signature check: " <> relTxt))
 
--- | Verify PNG signature and chunk framing while rejecting compressed text
--- chunks (@zTXt@ and compressed @iTXt@) fail-closed so metadata cannot bypass
--- the forbidden-host scan.
+-- | Verify PNG signature and chunk framing against an explicit allowlist of
+-- known non-compressed or raw-scannable chunk types, rejecting compressed
+-- (@zTXt@, compressed @iTXt@, @iCCP@) and unlisted ancillary chunks fail-closed
+-- so metadata cannot bypass the forbidden-host scan.
 validatePngAsset :: Text -> ByteString -> Either ContractError ()
 validatePngAsset relTxt bs
   | not (pngSig `BS.isPrefixOf` bs) =
@@ -188,6 +191,10 @@ validatePngAsset relTxt bs
   | otherwise = walkChunks True (BS.drop 8 bs)
   where
     pngSig = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    allowedPngChunks =
+      [ "IDAT", "PLTE", "tRNS", "gAMA", "cHRM", "sRGB"
+      , "pHYs", "tIME", "bKGD", "hIST", "sBIT", "sPLT", "tEXt", "eXIf"
+      ]
 
     walkChunks expectIhdr rest =
       case BS.unpack (BS.take 4 rest) of
@@ -210,6 +217,8 @@ validatePngAsset relTxt bs
                       else case chunkType of
                         "zTXt" ->
                           Left (ContractError ("compressed PNG zTXt metadata chunk is forbidden in public asset: " <> relTxt))
+                        "iCCP" ->
+                          Left (ContractError ("compressed PNG iCCP chunk is forbidden in public asset: " <> relTxt))
                         "iTXt" ->
                           if isUncompressedItxt chunkData
                             then walkChunks False afterChunk
@@ -218,7 +227,10 @@ validatePngAsset relTxt bs
                           | chunkLen == 0 && BS.null afterChunk -> Right ()
                           | otherwise ->
                               Left (ContractError ("malformed PNG IEND chunk in public asset: " <> relTxt))
-                        _ -> walkChunks False afterChunk
+                        _ | chunkType `elem` allowedPngChunks ->
+                              walkChunks False afterChunk
+                          | otherwise ->
+                              Left (ContractError ("unsupported PNG ancillary chunk in public asset: " <> relTxt))
         _ -> Left (ContractError ("malformed or truncated PNG chunk stream in public asset: " <> relTxt))
 
     isUncompressedItxt dat =

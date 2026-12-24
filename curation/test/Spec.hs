@@ -2782,10 +2782,14 @@ main = do
   let jpegWithExifHost = BS.pack [0xFF, 0xD8, 0xFF, 0xFE] <> TE.encodeUtf8 "EXIF comment stats.ox0.uk"
       jpegWithXmpEntityHost = BS.pack [0xFF, 0xD8, 0xFF, 0xE1] <> TE.encodeUtf8 "<x:xmpmeta>stats&#46;ox0.uk</x:xmpmeta>"
       jpegWithUtf16Host = BS.pack [0xFF, 0xD8, 0xFF, 0xE1] <> BS.concatMap (\b -> BS.pack [b, 0x00]) (TE.encodeUtf8 "stats.ox0.uk")
-  assert "validatePublicSite rejects forbidden operations host in raster asset metadata (EXIF, XMP entity, UTF-16)"
+      jpegWithDelCtrlHost = BS.pack [0xFF, 0xD8, 0xFF, 0xFE] <> "EXIF comment stats." <> BS.pack [0x7F] <> "ox0.uk"
+      jpegWithSohCtrlHost = BS.pack [0xFF, 0xD8, 0xFF, 0xFE] <> "EXIF comment stats." <> BS.pack [0x01] <> "ox0.uk"
+  assert "validatePublicSite rejects forbidden operations host in raster asset metadata (EXIF, XMP entity, UTF-16, DEL/control bytes)"
     (isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithExifHost (pasAssets art) }))
       && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithXmpEntityHost (pasAssets art) }))
-      && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithUtf16Host (pasAssets art) })))
+      && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithUtf16Host (pasAssets art) }))
+      && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithDelCtrlHost (pasAssets art) }))
+      && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithSohCtrlHost (pasAssets art) })))
 
   assert "validatePublicSite rejects non-allowlisted asset extension (.svg) in <img src>"
     (isLeft (validatePublicSite pol (art
@@ -2833,13 +2837,17 @@ main = do
       leakedTextPng = mkPng [pngChunk "tEXt" ("Comment" <> BS.pack [0] <> "stats.ox0.uk")]
       ztxtPng = mkPng [pngChunk "zTXt" ("Comment" <> BS.pack [0, 0, 0x78, 0x9c, 0x2b, 0x2e, 0x49, 0x2c])]
       compressedItxtPng = mkPng [pngChunk "iTXt" ("Comment" <> BS.pack [0, 1, 0] <> "en" <> BS.pack [0, 0, 0x78, 0x9c, 0x2b])]
+      iccpPng = mkPng [pngChunk "iCCP" ("sRGB" <> BS.pack [0, 0, 0x78, 0x9c, 0x2b])]
+      unlistedChunkPng = mkPng [pngChunk "prVt" (BS.pack [0x78, 0x9c, 0x2b, 0x2e])]
       truncatedPng = pngSigBytes <> pngIhdr
   assert "validatePublicSite accepts PNG with uncompressed clean tEXt and iTXt chunks"
     (validatePublicSite pol (mkPngArt cleanPng) == Right ())
-  assert "validatePublicSite rejects PNG with forbidden host in tEXt, compressed zTXt/iTXt, or truncated chunk stream"
+  assert "validatePublicSite rejects PNG with forbidden host in tEXt, compressed zTXt/iTXt/iCCP, unlisted chunk, or truncated chunk stream"
     (isLeft (validatePublicSite pol (mkPngArt leakedTextPng))
       && isLeft (validatePublicSite pol (mkPngArt ztxtPng))
       && isLeft (validatePublicSite pol (mkPngArt compressedItxtPng))
+      && isLeft (validatePublicSite pol (mkPngArt iccpPng))
+      && isLeft (validatePublicSite pol (mkPngArt unlistedChunkPng))
       && isLeft (validatePublicSite pol (mkPngArt truncatedPng)))
 
   withTempDir "ox0-test-assets-staging" $ \tmpDir -> do
