@@ -62,6 +62,20 @@ def bounded_text(raw, limit=MAX_BYTES):
         raise Blocked("non-UTF-8 public fixture") from None
 
 
+def utf8_media_type(value, allowed):
+    """Ordinary media type, optionally one explicit UTF-8 charset.
+
+    Evidence does not support ambiguous or additional MIME parameters.
+    """
+    require(isinstance(value,str),"missing public media declaration")
+    match = re.fullmatch(
+        r"""([A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+)(?:[ \t\n\f]*;[ \t\n\f]*charset[ \t\n\f]*=[ \t\n\f]*(?:utf-8|"utf-8"|'utf-8'))?""",
+        value.strip(" \t\n\f"),flags=re.ASCII | re.IGNORECASE)
+    require(match is not None and match[1].lower() in allowed,
+            "unsupported/non-UTF-8 public media declaration")
+    return match[1].lower()
+
+
 def metadata_text(value, limit, label):
     require(isinstance(value, str) and value.strip() and len(value) <= limit
             and not any(ord(c) < 32 or ord(c) == 127 for c in value),
@@ -111,8 +125,19 @@ def parse_xml(raw):
     # UTF-8 only; DTD/entity declarations forbidden before ElementTree.
     require(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I),
             "unsafe XML declaration")
+    # Decode once under the bounded UTF-8 contract, then preserve the
+    # agreement of that contract with any explicit XML declaration.
+    # ElementTree must still validate the complete declaration syntax.
+    if re.match(r"<\?xml[ \t\r\n]", text):
+        end = text.find("?>")
+        require(end != -1, "invalid public XML declaration")
+        declaration = text[:end]
+        encoding = re.search(r"""[ \t\r\n]encoding[ \t\r\n]*=[ \t\r\n]*(['"])([^'"]+)\1""",
+                             declaration)
+        if encoding:
+            require(encoding[2].lower() == "utf-8", "non-UTF-8 public XML declaration")
     try:
-        return ET.fromstring(text)
+        return ET.fromstring(text.encode("utf-8"))
     except (ET.ParseError, ValueError):
         raise Blocked("invalid public XML") from None
 
@@ -404,6 +429,18 @@ class QuartzHead(HTMLParser):
                 "ambiguous HTML metadata attribute value")
         return decoded
 
+    def _check_encoding_declaration(self, values, literals):
+        # Metadata is already decoded by bounded_text. Accept only ordinary
+        # explicit UTF-8 declarations (or no encoding declaration).
+        if "charset" in literals:
+            charset = self._checked_attr(values, literals, "charset")
+            require(charset is not None and charset.lower() == "utf-8",
+                    "non-UTF-8 public HTML declaration")
+        pragma = self._checked_attr(values, literals, "http-equiv")
+        if pragma is not None and pragma.strip(" \t\n\r\f").lower() == "content-type":
+            content = self._checked_attr(values, literals, "content")
+            utf8_media_type(content, {"text/html"})
+
     def _offset(self):
         line, column = self.getpos()
         return self.line_starts[line - 1] + column
@@ -484,6 +521,7 @@ class QuartzHead(HTMLParser):
                             "duplicate/missing HTML canonical")
                     self.canonical = href
             elif tag == "meta":
+                self._check_encoding_declaration(values, literals)
                 keys = [v for v in (self._checked_attr(values, literals, k) for k in ("property", "name"))
                         if v in {"og:title", "og:url", "article:published_time", "article:modified_time"}]
                 if keys:

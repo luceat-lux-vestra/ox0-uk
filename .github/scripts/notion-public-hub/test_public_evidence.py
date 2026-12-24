@@ -45,6 +45,26 @@ class SitemapTests(unittest.TestCase):
         self.assertEqual(parse_sitemap("Blog", sitemap("https://blog.ox0.uk/sitemap-posts.xml", index=True), index=True),
                          ("https://blog.ox0.uk/sitemap-posts.xml",))
 
+    def test_xml_utf8_declaration_agrees_with_localized_metadata(self):
+        url="https://ek.ox0.uk/concepts/café"
+        expected=("https://ek.ox0.uk/concepts/caf%C3%A9",)
+        for declaration in ("", '<?xml version="1.0"?>',
+                            '<?xml version="1.0" encoding="UTF-8"?>',
+                            "<?xml version='1.0' encoding = 'utf-8' standalone='yes'?>"):
+            with self.subTest(declaration=declaration):
+                raw=declaration+sitemap(url)
+                self.assertEqual(parse_sitemap("EK",raw.encode("utf-8")),expected)
+                self.assertEqual(parse_sitemap("EK",raw),expected)
+                self.assertEqual(parse_sitemap("EK",raw.encode("utf-8-sig")),expected)
+        for encoding in ("ISO-8859-1","windows-1252","UTF-16","US-ASCII"):
+            declaration=f'<?xml version="1.0" encoding="{encoding}"?>'
+            with self.subTest(encoding=encoding),self.assertRaisesRegex(Blocked,"non-UTF-8 public XML declaration"):
+                parse_sitemap("EK",(declaration+sitemap(url)).encode("utf-8"))
+            with self.assertRaisesRegex(Blocked,"non-UTF-8 public XML declaration"):
+                parse_blog_rss((declaration+feed(BLOG_KO,title="Café")).encode("utf-8"),"ko",[BLOG_KO])
+        for prefix in ("", '<?xml version="1.0" encoding="UTF-8"?>'):
+            rss=(prefix+feed(BLOG_KO,title="Café")).encode("utf-8")
+            self.assertEqual(parse_blog_rss(rss,"ko",[BLOG_KO])[0].title,"Café")
     def test_dtd_and_entity_declarations_block(self):
         for raw in ('<!DOCTYPE urlset [<!ENTITY x "bad">]>' + sitemap(EK),
                     '<!ENTITY x "bad">' + sitemap(EK), sitemap(EK).encode("utf-16")):
@@ -307,6 +327,24 @@ class QuartzTests(unittest.TestCase):
             with self.assertRaises(Blocked):
                 parse(raw.replace("Consensus","Consensus<!-- note -->",1))
 
+    def test_html_utf8_declarations_agree_with_localized_metadata(self):
+        for url,parse in ((EK,lambda raw:parse_quartz_head("EK",EK,raw)),
+                          (BLOG_KO,lambda raw:parse_blog_head(BLOG_KO,raw))):
+            for declaration in ("", '<meta charset="UTF-8">', '<meta charset=utf-8 />',
+                '<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">',
+                """<meta http-equiv=content-type content='text/html; charset="utf-8"'>"""):
+                raw=head(url=url,title="Café").replace("<head>","<head>"+declaration)
+                with self.subTest(declaration=declaration):
+                    self.assertEqual(parse(raw.encode("utf-8")).title,"Café")
+                    self.assertEqual(parse(raw.encode("utf-8-sig")).title,"Café")
+            for declaration in ('<meta charset="ISO-8859-1">',
+                '<meta charset="windows-1252">',
+                '<meta http-equiv="content-type" content="text/html; charset=US-ASCII">',
+                '<meta http-equiv="content-type" content="text/html; charset=UTF-8; charset=UTF-16">',
+                '<meta charset>', '<meta http-equiv="content-type">'):
+                raw=head(url=url,title="Café").replace("<head>","<head>"+declaration)
+                with self.subTest(declaration=declaration),self.assertRaises(Blocked):
+                    parse(raw.encode("utf-8"))
     def test_all_admitted_head_start_tags_require_same_attribute_syntax(self):
         for url,parse in ((EK,lambda raw:parse_quartz_head("EK",EK,raw)),
                           (BLOG_KO,lambda raw:parse_blog_head(BLOG_KO,raw))):

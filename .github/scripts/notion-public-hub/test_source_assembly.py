@@ -79,6 +79,18 @@ def assembled_sources():
             empty_release("Books"),empty_release("Research"))
 
 class SourceAdapterTests(unittest.TestCase):
+    def test_transport_media_charset_agrees_with_public_utf8(self):
+        sm,heads,routes=raw_quartz("EK")
+        for charset in ("", "; charset=UTF-8", '; charset="utf-8"'):
+            accepted=replace(sm,mime="application/xml"+charset)
+            accepted_heads={u:replace(x,mime="text/html"+charset) for u,x in heads.items()}
+            self.assertTrue(a.build_quartz("EK",accepted,accepted_heads,NOW).records)
+        for suffix in ("; charset=windows-1252","; charset=UTF-16",
+                       "; charset=UTF-8; charset=US-ASCII"):
+            with self.subTest(suffix=suffix),self.assertRaises(h.Blocked):
+                a.build_quartz("EK",replace(sm,mime="application/xml"+suffix),heads,NOW)
+            with self.assertRaises(h.Blocked):
+                a.build_quartz("EK",sm,{u:replace(x,mime="text/html"+suffix) for u,x in heads.items()},NOW)
     def test_live_shape_root_slug_partial_locale_feed_full_19(self):
         i,p,heads,feeds,guids=raw_blog()
         b=a.build_blog(i,p,heads,NOW,feeds=feeds,verified_guids=guids)

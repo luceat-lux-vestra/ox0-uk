@@ -27,6 +27,10 @@ def doc_digest(doc,expected,source,now,*,article=False,mime=None):
               "public document not independently verified")
     allowed_mime={"text/html"} if article else (mime or {"application/xml","text/xml","application/rss+xml"})
     h.require(doc.mime.split(";",1)[0].strip().lower() in allowed_mime,"unexpected public document type")
+    # XML/HTML interpretations use the UTF-8 evidence contract; do not
+    # silently disregard a conflicting charset from the acquisition.
+    if article or mime is None:
+        ev.utf8_media_type(doc.mime, allowed_mime)
     if article:
         h.require(ev.canonical(source,doc.requested_url)==expected
                   and ev.canonical(source,doc.final_url)==expected,"public article redirect/identity mismatch")
