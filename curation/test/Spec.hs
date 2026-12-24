@@ -107,7 +107,7 @@ import Ox0.Proof.Retention
   , decideRetention
   )
 import Ox0.Proof.Selection (SelectItem (..), beats, isDesc, selectTopDistinct, uniqueKeys)
-import Ox0.Site.Contract (PublicArtifactSet (..), containsForbiddenHost, validatePublicSite)
+import Ox0.Site.Contract (PublicArtifactSet (..), containsForbiddenHost, extractReferencedLocalAssets, validatePublicSite)
 import Ox0.Site.Render (formatWithCommas, renderPublicSite, renderSafeShell)
 import Ox0.Site.Staging (computeManifest, loadOptionalAssetsDir, loadPublicArtifacts, stagePublicArtifacts, writeAtomic)
 import Ox0.Text.Matcher
@@ -2812,6 +2812,35 @@ main = do
   assert "validatePublicSite rejects HEIC (mif1+heic) or truncated ftyp disguised as .avif"
     (isLeft (validatePublicSite pol (mkAvifArt heicDisguisedBytes))
       && isLeft (validatePublicSite pol (mkAvifArt truncatedAvifBytes)))
+
+  let dupAssetHtml = pasIndexHtml art <> TE.encodeUtf8 "<img src=\"assets/hero-architecture.jpg\" alt=\"\" />"
+  assert "validatePublicSite rejects duplicate <img src> reference to the same local asset while live extractor deduplicates"
+    (isLeft (validatePublicSite pol (art { pasIndexHtml = dupAssetHtml }))
+      && extractReferencedLocalAssets dupAssetHtml == Right ["assets/hero-architecture.jpg"])
+
+  let pngHtml = TE.encodeUtf8 (T.replace "assets/hero-architecture.jpg" "assets/hero-architecture.png" (TE.decodeUtf8 (pasIndexHtml art)))
+      mkPngArt bs = art { pasIndexHtml = pngHtml, pasAssets = Map.singleton "assets/hero-architecture.png" bs }
+      pngSigBytes = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+      be32 n = BS.pack [fromIntegral ((n `div` 16777216) `mod` 256), fromIntegral ((n `div` 65536) `mod` 256), fromIntegral ((n `div` 256) `mod` 256), fromIntegral (n `mod` 256)]
+      pngChunk ctype dat = be32 (BS.length dat) <> ctype <> dat <> BS.pack [0, 0, 0, 0]
+      pngIhdr = pngChunk "IHDR" (BS.replicate 13 0)
+      pngIend = pngChunk "IEND" BS.empty
+      mkPng chunks = pngSigBytes <> BS.concat (pngIhdr : chunks <> [pngIend])
+      cleanPng = mkPng
+        [ pngChunk "tEXt" ("Comment" <> BS.pack [0] <> "clean hero photo")
+        , pngChunk "iTXt" ("Description" <> BS.pack [0, 0, 0] <> "en" <> BS.pack [0, 0] <> "clean utf8 text")
+        ]
+      leakedTextPng = mkPng [pngChunk "tEXt" ("Comment" <> BS.pack [0] <> "stats.ox0.uk")]
+      ztxtPng = mkPng [pngChunk "zTXt" ("Comment" <> BS.pack [0, 0, 0x78, 0x9c, 0x2b, 0x2e, 0x49, 0x2c])]
+      compressedItxtPng = mkPng [pngChunk "iTXt" ("Comment" <> BS.pack [0, 1, 0] <> "en" <> BS.pack [0, 0, 0x78, 0x9c, 0x2b])]
+      truncatedPng = pngSigBytes <> pngIhdr
+  assert "validatePublicSite accepts PNG with uncompressed clean tEXt and iTXt chunks"
+    (validatePublicSite pol (mkPngArt cleanPng) == Right ())
+  assert "validatePublicSite rejects PNG with forbidden host in tEXt, compressed zTXt/iTXt, or truncated chunk stream"
+    (isLeft (validatePublicSite pol (mkPngArt leakedTextPng))
+      && isLeft (validatePublicSite pol (mkPngArt ztxtPng))
+      && isLeft (validatePublicSite pol (mkPngArt compressedItxtPng))
+      && isLeft (validatePublicSite pol (mkPngArt truncatedPng)))
 
   withTempDir "ox0-test-assets-staging" $ \tmpDir -> do
     let stageDir = tmpDir </> "staged"

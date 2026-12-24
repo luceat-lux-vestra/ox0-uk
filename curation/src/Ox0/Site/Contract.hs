@@ -147,8 +147,10 @@ validateBundledAsset sp maxB relPath bs = do
   validateRasterAssetBytes relTxt bs
   forbidOpsHostsInAsset sp relTxt bs
 
--- | Scan printable ASCII/UTF-8/UTF-16 metadata runs embedded in raster image
--- bytes (EXIF, XMP, IPTC, COM, PNG tEXt/iTXt) against 'siteForbiddenHosts'.
+-- | Scan uncompressed printable ASCII/UTF-8/UTF-16 metadata runs embedded in
+-- raster image bytes (EXIF, XMP, IPTC, COM, uncompressed PNG tEXt/iTXt)
+-- against 'siteForbiddenHosts'. Compressed PNG text chunks (@zTXt@ and
+-- compressed @iTXt@) are rejected fail-closed during PNG chunk validation.
 forbidOpsHostsInAsset :: SitePolicy -> Text -> ByteString -> Either ContractError ()
 forbidOpsHostsInAsset sp relTxt bs =
   let noNul = BS.filter (/= 0) bs
@@ -163,18 +165,73 @@ forbidOpsHostsInAsset sp relTxt bs =
 validateRasterAssetBytes :: Text -> ByteString -> Either ContractError ()
 validateRasterAssetBytes relTxt bs =
   let low = T.toLower relTxt
-      ok
-        | ".jpg" `T.isSuffixOf` low || ".jpeg" `T.isSuffixOf` low =
-            BS.pack [0xFF, 0xD8, 0xFF] `BS.isPrefixOf` bs
-        | ".png" `T.isSuffixOf` low =
-            BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] `BS.isPrefixOf` bs
-        | ".webp" `T.isSuffixOf` low =
-            BS.length bs >= 12 && BS.take 4 bs == "RIFF" && BS.take 4 (BS.drop 8 bs) == "WEBP"
-        | ".avif" `T.isSuffixOf` low =
-            isValidAvifFtyp bs
-        | otherwise = False
-  in unless ok $
-       Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+  in if ".jpg" `T.isSuffixOf` low || ".jpeg" `T.isSuffixOf` low
+       then unless (BS.pack [0xFF, 0xD8, 0xFF] `BS.isPrefixOf` bs) $
+         Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+     else if ".png" `T.isSuffixOf` low
+       then validatePngAsset relTxt bs
+     else if ".webp" `T.isSuffixOf` low
+       then unless (BS.length bs >= 12 && BS.take 4 bs == "RIFF" && BS.take 4 (BS.drop 8 bs) == "WEBP") $
+         Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+     else if ".avif" `T.isSuffixOf` low
+       then unless (isValidAvifFtyp bs) $
+         Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+     else Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+
+-- | Verify PNG signature and chunk framing while rejecting compressed text
+-- chunks (@zTXt@ and compressed @iTXt@) fail-closed so metadata cannot bypass
+-- the forbidden-host scan.
+validatePngAsset :: Text -> ByteString -> Either ContractError ()
+validatePngAsset relTxt bs
+  | not (pngSig `BS.isPrefixOf` bs) =
+      Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+  | otherwise = walkChunks True (BS.drop 8 bs)
+  where
+    pngSig = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+
+    walkChunks expectIhdr rest =
+      case BS.unpack (BS.take 4 rest) of
+        [b0, b1, b2, b3] | BS.length rest >= 12 ->
+          let chunkLen :: Integer
+              chunkLen =
+                ((toInteger b0 * 256 + toInteger b1) * 256 + toInteger b2) * 256 + toInteger b3
+              avail = toInteger (BS.length rest - 12)
+          in if chunkLen > avail
+               then Left (ContractError ("truncated PNG chunk in public asset: " <> relTxt))
+               else
+                 let lenInt = fromInteger chunkLen :: Int
+                     chunkType = BS.take 4 (BS.drop 4 rest)
+                     chunkData = BS.take lenInt (BS.drop 8 rest)
+                     afterChunk = BS.drop (12 + lenInt) rest
+                 in if expectIhdr
+                      then if chunkType == "IHDR" && chunkLen == 13
+                             then walkChunks False afterChunk
+                             else Left (ContractError ("missing or malformed PNG IHDR chunk in public asset: " <> relTxt))
+                      else case chunkType of
+                        "zTXt" ->
+                          Left (ContractError ("compressed PNG zTXt metadata chunk is forbidden in public asset: " <> relTxt))
+                        "iTXt" ->
+                          if isUncompressedItxt chunkData
+                            then walkChunks False afterChunk
+                            else Left (ContractError ("compressed or malformed PNG iTXt metadata chunk is forbidden in public asset: " <> relTxt))
+                        "IEND"
+                          | chunkLen == 0 && BS.null afterChunk -> Right ()
+                          | otherwise ->
+                              Left (ContractError ("malformed PNG IEND chunk in public asset: " <> relTxt))
+                        _ -> walkChunks False afterChunk
+        _ -> Left (ContractError ("malformed or truncated PNG chunk stream in public asset: " <> relTxt))
+
+    isUncompressedItxt dat =
+      let (kw, afterKw) = BS.break (== 0) dat
+      in not (BS.null kw)
+           && BS.length kw <= 79
+           && case BS.unpack (BS.take 3 afterKw) of
+                [0, 0, _] ->
+                  let afterHeader = BS.drop 3 afterKw
+                      (_, afterLang) = BS.break (== 0) afterHeader
+                  in not (BS.null afterLang)
+                       && not (BS.null (snd (BS.break (== 0) (BS.drop 1 afterLang))))
+                _ -> False
 
 -- | Verify a bounded ISO BMFF @ftyp@ box declaring an AVIF-specific brand
 -- (@avif@ or @avis@) as major brand or compatible brand (AOM AVIF v1.1.0).
@@ -458,6 +515,13 @@ validateHtml sp htmlTxt = do
             Left (ContractError ("empty or duplicate id: " <> ident))
           pure (Set.insert ident (stIds st))
 
+      assets' <- case (tag, lookup "src" attrs) of
+        ("img", Just srcVal) | isValidLocalAssetPath srcVal -> do
+          when (srcVal `Set.member` stLocalAssets st) $
+            Left (ContractError ("duplicate local asset reference: " <> srcVal))
+          pure (Set.insert srcVal (stLocalAssets st))
+        _ -> pure (stLocalAssets st)
+
       let relTokens = relTokensOf attrs
           links' = case (tag, lookup "href" attrs) of
             ("a", Just href)    -> Set.insert href (stLinks st)
@@ -469,9 +533,6 @@ validateHtml sp htmlTxt = do
           css' = case (tag, "stylesheet" `elem` relTokens, lookup "href" attrs) of
             ("link", True, Just h) -> h : stStylesheets st
             _                      -> stStylesheets st
-          assets' = case (tag, lookup "src" attrs) of
-            ("img", Just srcVal) | isValidLocalAssetPath srcVal -> Set.insert srcVal (stLocalAssets st)
-            _                                                   -> stLocalAssets st
           lang'  = stHasLang st || (tag == "html" && maybe False (not . T.null) (lookup "lang" attrs))
           h1'    = stH1Count st + if tag == "h1" then 1 else 0
           main'  = stMainCount st + if tag == "main" then 1 else 0
