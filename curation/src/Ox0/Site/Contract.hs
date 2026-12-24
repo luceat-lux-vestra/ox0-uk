@@ -17,9 +17,9 @@
 --     (including verified @assets/<name>.(jpg|jpeg|png|webp|avif)@ on @<img src>@).
 --   * Exact 1-to-1 match between local assets referenced in @index.html@ and
 --     bounded raster-verified bytes bundled in 'pasAssets'.
---   * Zero internal operations host leakage (including HTML5 named/numeric entities
---     via @tagsoup@, CSS backslash escapes, percent-encoding via @http-types@, and
---     split-tag obfuscation).
+--   * Zero internal operations host leakage across the four curated text files
+--     (including HTML5 named/numeric entities via @tagsoup@, CSS backslash
+--     escapes, percent-encoding via @http-types@, and split-tag obfuscation).
 --   * Strict XML Sitemap validation via @xml-conduit@ ('parseSitemapUrls').
 module Ox0.Site.Contract
   ( PublicArtifactSet (..)

@@ -1,7 +1,7 @@
 """Check the same-run Pages tar against the separately validated staged files."""
 import sys
 import tarfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 
 def collect_staged_entries(staged: Path) -> tuple[dict[str, Path], set[str]]:
@@ -30,7 +30,7 @@ def normalize_member_name(raw_name: str, *, is_dir: bool) -> str:
         name = name.rstrip("/")
     if name in ("", "."):
         return name
-    parts = PurePosixPath(name).parts
+    parts = name.split("/")
     if any(part in ("", ".", "..") for part in parts) or "\\" in name:
         raise ValueError("Pages package contains an unexpected entry")
     return "/".join(parts)
