@@ -308,8 +308,8 @@ class QuartzHead(HTMLParser):
         self.meta = {}
         self.canonical = None
 
-    # This restricted lexer is for evidence-bearing start attributes only;
-    # it validates the callback's raw token and attribute boundaries without
+    # Every admitted start tag through explicit head closure uses this
+    # restricted lexer. It validates raw token and attribute boundaries without
     # trying to recover malformed HTML or implement an HTML5 tree builder.
     HTML_SPACE = frozenset(" \t\n\r\f")
     ATTR_NAME = re.compile(r"[A-Za-z_:][A-Za-z0-9_.:-]*")
@@ -460,11 +460,13 @@ class QuartzHead(HTMLParser):
             self.language = self._checked_attr(values, literals, "lang")
         elif tag == "head":
             require(self.html_seen and not self.head_seen, "ambiguous HTML head")
+            self.attrs(tag, attrs)
             self.head_seen = self.in_head = True
         elif self.in_head:
             require(not self.in_title and self.raw_head is None, "unexpected HTML head markup")
             require(tag in self.VOID_HEAD or tag in self.RAW_HEAD or tag == "title",
                     "unsupported or implicit HTML head closure")
+            values, literals = self.attrs(tag, attrs)
             if tag in self.RAW_HEAD:
                 self.raw_head = tag
                 self.script_data_tail = ""
@@ -473,7 +475,6 @@ class QuartzHead(HTMLParser):
                 require(not self.title_seen, "duplicate HTML title")
                 self.title_seen = self.in_title = True
             elif tag == "link":
-                values, literals = self.attrs(tag, attrs)
                 rel = self._checked_attr(values, literals, "rel") or ""
                 tokens = re.split(r"[ \t\n\r\f]+", rel)
                 if any(re.fullmatch("canonical", token, flags=re.IGNORECASE | re.ASCII)
@@ -483,7 +484,6 @@ class QuartzHead(HTMLParser):
                             "duplicate/missing HTML canonical")
                     self.canonical = href
             elif tag == "meta":
-                values, literals = self.attrs(tag, attrs)
                 keys = [v for v in (self._checked_attr(values, literals, k) for k in ("property", "name"))
                         if v in {"og:title", "og:url", "article:published_time", "article:modified_time"}]
                 if keys:

@@ -363,14 +363,21 @@ class BoundaryRead:
     targets:tuple[TargetRead,...]
 
 
+def active_landing(l,landing_id):
+    # Archive is distinct from Trash in the pinned API. Require both
+    # observations explicitly for the reviewed top-level landing.
+    require(isinstance(l,dict) and l.get("object")=="page" and l.get("id")==landing_id
+            and l.get("parent")=={"type":"workspace","workspace":True}
+            and l.get("is_archived") is False and l.get("in_trash") is False
+            and "public_url" in l,"unverified landing identity/archive")
+
+
 def target_properties(b,now,*,must_empty=True):
     fresh(b.captured_at,now)
     landing_id=uuid_text(b.landing_id)
     l=b.landing
-    require(l.get("object")=="page" and l.get("id")==landing_id and
-            l.get("parent")=={"type":"workspace","workspace":True}
-            and "public_url" in l and l["public_url"] is None and l.get("in_trash") is False,
-            "unverified top-level private landing")
+    active_landing(l,landing_id)
+    require(l["public_url"] is None,"unverified top-level private landing")
     require(all(x is True for x in (b.complete_children,b.public_safe_attested,b.new_draft_attested,
                                     b.private_sharing_attested,b.sole_writer_attested)),
             "missing draft/root-sharing/exclusive-writer attestation")

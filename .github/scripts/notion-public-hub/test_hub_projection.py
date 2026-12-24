@@ -62,7 +62,7 @@ def boundary_fixture():
     children.append({"object":"block","id":uid(30),"type":"paragraph","in_trash":False,"has_children":False,
                      "paragraph":{"rich_text":[{"text":{"content":"Public navigation only"}}]}})
     return h.BoundaryRead(NOW,landing,{"object":"page","id":landing,
-                       "parent":{"type":"workspace","workspace":True},"public_url":None,"in_trash":False},
+                       "parent":{"type":"workspace","workspace":True},"public_url":None,"is_archived":False,"in_trash":False},
                       True,tuple(children),True,True,True,True,
                       frozenset(c["id"] for c in children),tuple(targets))
 
@@ -231,6 +231,13 @@ class AssembleTests(unittest.TestCase):
                   replace(b,landing=dict(b.landing,public_url="https://published.example")),
                   replace(b,children=b.children+(dict(b.children[-1],id=uid(65),type="child_page"),))):
             self.block_both(replace(self.first,boundary=x))
+    def test_landing_archive_and_trash_observations_required(self):
+        b=self.first.boundary
+        for field in ("is_archived","in_trash"):
+            for value in (True,None,0):
+                self.block_both(replace(self.first,boundary=replace(b,landing=dict(b.landing,**{field:value}))))
+            missing=dict(b.landing);missing.pop(field)
+            self.block_both(replace(self.first,boundary=replace(b,landing=missing)))
     def test_revised_approved_paragraph_drift_detected(self):
         b=copy.deepcopy(self.second.boundary)
         b.children[-1]["paragraph"]["rich_text"][0]["text"]["content"]="Changed public paragraph"

@@ -177,6 +177,20 @@ class CurrentNormalizedIntegration(unittest.TestCase):
         with self.assertRaises(hp.Blocked):
             current_target_from(proposal,replace(fresh2,acquisition_digest=stale.acquisition_digest))
 
+    def test_current_landing_archive_state_required(self):
+        plan,b,auth=fixture.official_fixture()
+        option_anchor=approved_options_digest(plan,b)
+        for field in ("is_archived","in_trash"):
+            for value in (True,None,0,"missing"):
+                t=FixtureTransport(plan,deepcopy(b))
+                if value=="missing":t.boundary.landing.pop(field)
+                else:t.boundary.landing[field]=value
+                with self.subTest(field=field,value=value),self.assertRaisesRegex(hp.Blocked,"landing identity/archive"):
+                    read_current_fixture(plan,t,NOW,expected_option_digest=option_anchor,
+                        sharing_state="DRAFT",approved_sharing_state="DRAFT",owner_sharing_verified=True,
+                        approved_root_block_ids=b.approved_root_block_ids)
+                self.assertEqual(t.read_calls,1)
+                self.assertEqual(t.create_calls,0)
     def test_current_inventory_drift_and_proof_binding(self):
         plan,b,auth=fixture.official_fixture()
         option_anchor=approved_options_digest(plan,b)

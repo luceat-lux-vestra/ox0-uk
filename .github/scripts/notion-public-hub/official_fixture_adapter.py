@@ -344,6 +344,7 @@ class OfficialFixtureAdapter:
                    "synthetic plan/source/target revision drift")
         b=self.transport.boundary
         landing=self.transport.request("GET",f"/pages/{b.landing_id}")
+        hp.active_landing(landing,b.landing_id)
         children=_read_all(lambda params:self.transport.request("GET",f"/blocks/{b.landing_id}/children",params=params),
                            expected_type="block")
         blocks=tuple(block for p in children for block in p.response["results"])

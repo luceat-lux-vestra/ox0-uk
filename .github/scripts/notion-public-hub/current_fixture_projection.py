@@ -111,10 +111,7 @@ def read_current_fixture(prior_plan,transport,now,*,expected_option_digest,
                "unverified public-safe landing or exclusive writer")
     landing_id=next(iter(prior_plan["targets"].values()))["landing_id"]
     root=transport.request("GET",f"/pages/{landing_id}")
-    hp.require(root.get("object")=="page" and root.get("id")==landing_id and
-               root.get("parent")=={"type":"workspace","workspace":True}
-               and root.get("in_trash") is False and "public_url" in root,
-               "unverified current landing identity")
+    hp.active_landing(root,landing_id)
     visibility_url(root["public_url"])
     if sharing_state=="DRAFT":
         hp.require(root["public_url"] is None and b.private_sharing_attested is True,

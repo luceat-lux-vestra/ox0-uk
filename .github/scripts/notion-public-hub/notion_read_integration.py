@@ -420,10 +420,7 @@ def inspect_scoped(read: ExistingReadClient,scope: ReviewedScope,run: ReviewedRu
         reader=_ScopedReader(read,s,monotonic,check_lineage)
         landing=next(iter(s.targets.values()))["landing_id"]
         root=reader.root(landing)
-        h.require(root.get("object")=="page" and root.get("id")==landing
-                  and root.get("parent")=={"type":"workspace","workspace":True}
-                  and root.get("in_trash") is False and "public_url" in root,
-                  "unverified landing identity")
+        h.active_landing(root,landing)
         root_vis=_visibility(root["public_url"])
         h.require(not s.draft_only or root_vis is None,"unexpected published draft")
         block_by_id=dict(s.root_blocks); observed_blocks=[]; block_ids=set()

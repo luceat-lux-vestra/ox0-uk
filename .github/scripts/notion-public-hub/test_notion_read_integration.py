@@ -250,6 +250,19 @@ class ProtectedReaderIntegrationTests(TestCase):
             c=self.client(mutate=mutate)
             with self.assertRaises(h.Blocked):self.inspect(c)
             self.assertEqual(c.transport.create_calls,0)
+    def test_landing_archive_and_trash_rejected_before_children(self):
+        for field in ("is_archived","in_trash"):
+            for value in (True,None,0,"missing"):
+                def mutate(method,path,result):
+                    if path=="/pages/"+self.boundary.landing_id:
+                        if value=="missing":result.pop(field)
+                        else:result[field]=value
+                    return result
+                c=self.client(mutate=mutate)
+                with self.subTest(field=field,value=value),self.assertRaisesRegex(h.Blocked,"landing identity/archive"):
+                    self.inspect(c)
+                self.assertEqual(len(c.calls),1)
+                self.assertEqual(c.transport.create_calls,0)
     def test_reviewed_root_order_and_digest_including_paginated_reordering(self):
         obs=self.inspect(self.client())
         self.assertEqual(obs.root_blocks_digest,h.digest(self.roots))

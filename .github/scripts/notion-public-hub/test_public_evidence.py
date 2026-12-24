@@ -307,6 +307,17 @@ class QuartzTests(unittest.TestCase):
             with self.assertRaises(Blocked):
                 parse(raw.replace("Consensus","Consensus<!-- note -->",1))
 
+    def test_all_admitted_head_start_tags_require_same_attribute_syntax(self):
+        for url,parse in ((EK,lambda raw:parse_quartz_head("EK",EK,raw)),
+                          (BLOG_KO,lambda raw:parse_blog_head(BLOG_KO,raw))):
+            raw=head(url=url,extra="<script type='text/javascript'>sample</script><style>p { color: blue }</style><base href='/'>")
+            self.assertEqual(parse(raw).title,"Consensus")
+            for tag in ("head","title","script","style","base"):
+                valid=raw.replace(f"<{tag}",f'<{tag} data-note="sample"',1)
+                self.assertEqual(parse(valid).title,"Consensus")
+                invalid=raw.replace(f"<{tag}",f'<{tag} data-note="first" data-note="second"',1)
+                with self.subTest(tag=tag),self.assertRaises(Blocked):
+                    parse(invalid)
     def test_metadata_attributes_require_unambiguous_references(self):
         for url,parse in (("https://ek.ox0.uk/concepts/a&topic",lambda u,v:parse_quartz_head("EK",u,v)),
                           ("https://blog.ox0.uk/a&topic",parse_blog_head)):
