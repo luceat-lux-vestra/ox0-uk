@@ -296,6 +296,7 @@ class QuartzHead(HTMLParser):
         self.in_head = self.head_seen = self.head_closed = False
         self.in_title = False
         self.raw_head = None
+        self.script_data_tail = ""
         self.language = None
         self.title = []
         self.title_seen = False
@@ -330,6 +331,7 @@ class QuartzHead(HTMLParser):
                     "unsupported or implicit HTML head closure")
             if tag in self.RAW_HEAD:
                 self.raw_head = tag
+                self.script_data_tail = ""
                 return
             if tag == "title":
                 require(not self.title_seen, "duplicate HTML title")
@@ -364,6 +366,7 @@ class QuartzHead(HTMLParser):
         if self.raw_head is not None:
             require(tag == self.raw_head, "ambiguous raw HTML head content")
             self.raw_head = None
+            self.script_data_tail = ""
         elif tag == "title":
             require(self.in_title, "ambiguous HTML title")
             self.in_title = False
@@ -375,7 +378,17 @@ class QuartzHead(HTMLParser):
             raise Blocked("unexpected HTML head end tag")
 
     def handle_data(self, data):
-        if self.head_closed or self.raw_head is not None:
+        if self.head_closed:
+            return
+        if self.raw_head is not None:
+            if self.raw_head == "script":
+                # HTMLParser uses a raw-text approximation for script.
+                # Legacy comment openers enter HTML5 escaped script states
+                # that it does not implement; don't certify ambiguous head
+                # metadata. Retain the short suffix across callbacks.
+                adjacent = self.script_data_tail + data
+                require("<!--" not in adjacent, "unsupported HTML script escape state")
+                self.script_data_tail = adjacent[-3:]
             return
         if self.in_title:
             self.title.append(data)

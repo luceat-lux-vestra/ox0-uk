@@ -203,8 +203,12 @@ def due_slot(cadence, now, manual=None):
     if now.day not in (1,16) or now.timetz() < cadence.utc_time:
         return None, 'outside UTC calendar slot'
     key = f'calendar:{now.date().isoformat()}'
-    if key in keys or (cadence.last_success is not None
-                       and cadence.last_success.completed_at.date() == now.date()):
+    # Only the matching calendar receipt or a verified manual completion
+    # on that UTC day satisfies the slot; an earlier delayed calendar run
+    # never substitutes for it. The complete history can contain a manual
+    # completion even when a different receipt is the most recent one.
+    if key in keys or any(s.run_key.startswith('manual:') and
+                          s.completed_at.date() == now.date() for s in cadence.successes):
         return key, 'slot already satisfied by verified success'
     return key, None
 

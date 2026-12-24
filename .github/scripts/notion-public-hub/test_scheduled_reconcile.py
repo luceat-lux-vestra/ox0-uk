@@ -308,6 +308,20 @@ class ReconcileTests(unittest.TestCase):
         manual=success("manual:"+uid(501),slot_at-timedelta(minutes=1),self.prior["plan_digest"])
         self.assert_status(self.plan(cadence=self.with_successes(manual)),"NOT_DUE")
 
+    def test_only_matching_calendar_or_manual_day_satisfies_slot(self):
+        plan_digest=self.prior["plan_digest"]
+        slot_at=datetime.combine(NOW.date(), DUE_TIME)
+        delayed=success("calendar:2026-12-16",slot_at-timedelta(minutes=1),plan_digest)
+        self.assert_status(self.plan(cadence=self.with_successes(delayed)),"NOOP")
+        previous_manual=success("manual:"+uid(501),slot_at-timedelta(days=1),plan_digest)
+        self.assert_status(self.plan(cadence=self.with_successes(previous_manual,delayed)),"NOOP")
+        same_day_manual=success("manual:"+uid(502),slot_at-timedelta(minutes=2),plan_digest)
+        self.assert_status(self.plan(cadence=self.with_successes(same_day_manual,delayed)),"NOT_DUE")
+        matching=success("calendar:2027-01-01",slot_at,plan_digest)
+        self.assert_status(self.plan(cadence=self.with_successes(delayed,matching)),"NOT_DUE")
+        with self.subTest("manual receipt not verified"):
+            self.assert_status(self.plan(cadence=self.with_successes(replace(same_day_manual,verified=False),delayed)),"HOLD")
+
     def test_completed_manual_identity_cannot_replay_after_later_success(self):
         first=success('manual:'+uid(501),NOW-timedelta(hours=2),self.prior['plan_digest'])
         later=success('manual:'+uid(502),NOW-timedelta(hours=1),self.prior['plan_digest'])

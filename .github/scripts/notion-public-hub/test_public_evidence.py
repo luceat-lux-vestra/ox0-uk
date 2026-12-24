@@ -275,6 +275,16 @@ class QuartzTests(unittest.TestCase):
         record=parse_quartz_head("EK",EK,raw)
         self.assertEqual(record.title,"Consensus")
 
+    def test_legacy_script_escape_state_is_unsupported(self):
+        for parse,raw in ((lambda v:parse_quartz_head("EK",EK,v),head()),
+                          (lambda v:parse_blog_head(BLOG_KO,v),head(url=BLOG_KO,lang="ko"))):
+            standard=raw.replace("</head>",'<script>const sample = 1;</script>'
+                                         '<style><!-- body { color: black; } --></style></head>')
+            self.assertEqual(parse(standard).title,"Consensus")
+            unsupported=raw.replace("</head>",'<script><!-- const sample = 1; --></script></head>')
+            with self.assertRaises(Blocked):
+                parse(unsupported)
+
     def test_timezone_and_fraction_order(self):
         record = parse_quartz_head("EK", EK, head(published="2026-12-23T23:00:00+09:00",
                                                    revised="2026-12-23T14:00:00.1Z"))
