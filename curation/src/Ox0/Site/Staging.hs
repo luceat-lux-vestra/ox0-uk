@@ -15,7 +15,7 @@ module Ox0.Site.Staging
   , writeAtomic
   ) where
 
-import Control.Exception (IOException, bracketOnError, finally, onException, try)
+import Control.Exception (IOException, bracket, bracketOnError, finally, onException, try)
 import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -35,15 +35,25 @@ import System.Directory
 import System.FilePath ((</>), dropTrailingPathSeparator, takeDirectory, takeFileName)
 import System.IO (Handle, hClose, hSetBinaryMode, openBinaryTempFileWithDefaultPermissions)
 import System.IO.Error (isDoesNotExistError)
-import System.Posix.Files (FileStatus, getFdStatus, getSymbolicLinkStatus, isDirectory, isRegularFile, isSymbolicLink)
+import System.Posix.Files
+  ( FileStatus
+  , deviceID
+  , fileID
+  , getFdStatus
+  , getSymbolicLinkStatus
+  , isDirectory
+  , isRegularFile
+  , isSymbolicLink
+  )
 import System.Posix.IO
   ( OpenFileFlags (..)
   , OpenMode (ReadOnly)
   , closeFd
   , defaultFileFlags
   , fdToHandle
-  , openFd
+  , openFdAt
   )
+import System.Posix.Types (Fd)
 
 publicFileNames :: [FilePath]
 publicFileNames = ["index.html", "styles.css", "robots.txt", "sitemap.xml"]
@@ -132,40 +142,32 @@ writeAtomic target bytes =
 -- | Load strictly the 4 canonical regular (non-symlink) public files plus any
 -- verified static raster files inside @assets/@, enforcing a per-file byte cap
 -- during reading. Rejects missing files, unexpected extra files/subdirectories,
--- empty @assets/@, invalid asset names, oversized files, and symbolic links
--- using @lstat@ on directories and @O_NOFOLLOW@ + @fstat@ on every file read.
+-- empty @assets/@, invalid asset names, oversized files, and symbolic links by
+-- pinning both the site directory and @assets/@ with @O_DIRECTORY | O_NOFOLLOW@
+-- and opening every entry relative to those descriptors via @openFdAt@ + @fstat@.
 loadPublicArtifacts :: Int -> FilePath -> IO (Either String PublicArtifactSet)
 loadPublicArtifacts maxBytes rawDir = do
   let dir = dropTrailingPathSeparator rawDir
-  eDirStat <- try (getSymbolicLinkStatus dir) :: IO (Either IOException FileStatus)
-  case eDirStat of
-    Left ex ->
-      pure (Left ("site directory does not exist or cannot be inspected: " <> dir <> ": " <> show ex))
-    Right st
-      | isSymbolicLink st ->
-          pure (Left ("site directory must not be a symbolic link: " <> dir))
-      | not (isDirectory st) ->
-          pure (Left ("site path is not a directory: " <> dir))
-      | otherwise -> do
-          eEntries <- try (listDirectory dir) :: IO (Either IOException [FilePath])
-          case eEntries of
-            Left ex ->
-              pure (Left ("cannot list site directory " <> dir <> ": " <> show ex))
-            Right entries -> do
-              let missing = filter (`notElem` entries) publicFileNames
-                  allowed = "assets" : publicFileNames
-                  extras  = filter (`notElem` allowed) entries
-              if not (null missing)
-                then pure (Left ("missing public files: " <> unwords missing))
-                else if not (null extras)
-                  then pure (Left ("unexpected extra entries in public site directory: " <> unwords extras))
-                  else do
-                    eAssets <- if "assets" `elem` entries
-                      then readAssetsDir maxBytes (dir </> "assets")
-                      else pure (Right Map.empty)
-                    case eAssets of
-                      Left err -> pure (Left err)
-                      Right assets -> readCoreFiles maxBytes dir assets
+  withPinnedDirFd Nothing dir "site directory" $ \siteFd siteSt -> do
+    eEntries <- listPinnedDir dir siteSt "site directory"
+    case eEntries of
+      Left err -> pure (Left err)
+      Right entries -> do
+        let missing = filter (`notElem` entries) publicFileNames
+            allowed = "assets" : publicFileNames
+            extras  = filter (`notElem` allowed) entries
+        if not (null missing)
+          then pure (Left ("missing public files: " <> unwords missing))
+          else if not (null extras)
+            then pure (Left ("unexpected extra entries in public site directory: " <> unwords extras))
+            else do
+              eAssets <- if "assets" `elem` entries
+                then withPinnedDirFd (Just siteFd) "assets" "assets directory"
+                       (readPinnedAssetsDir maxBytes (dir </> "assets"))
+                else pure (Right Map.empty)
+              case eAssets of
+                Left err -> pure (Left err)
+                Right assets -> readCoreFiles maxBytes siteFd assets
 
 -- | Load verified static assets from an optional @assets/@ directory under a
 -- per-file byte cap. Returns an empty map only if the path does not exist;
@@ -174,68 +176,116 @@ loadPublicArtifacts maxBytes rawDir = do
 loadOptionalAssetsDir :: Int -> FilePath -> IO (Either String (Map.Map FilePath ByteString))
 loadOptionalAssetsDir maxBytes rawDir = do
   let assetsDir = dropTrailingPathSeparator rawDir
-  eStat <- try (getSymbolicLinkStatus assetsDir) :: IO (Either IOException FileStatus)
-  case eStat of
+      dirFlags  = defaultFileFlags { directory = True, nofollow = True, cloexec = True }
+  eOpen <- try (openFdAt Nothing assetsDir ReadOnly dirFlags) :: IO (Either IOException Fd)
+  case eOpen of
     Left ex | isDoesNotExistError ex -> pure (Right Map.empty)
-    Left ex -> pure (Left ("cannot stat assets directory " <> assetsDir <> ": " <> show ex))
-    Right st
-      | isSymbolicLink st -> pure (Left ("assets directory must not be a symbolic link: " <> assetsDir))
-      | not (isDirectory st) -> pure (Left ("assets entry is not a directory: " <> assetsDir))
-      | otherwise -> readListedAssetsDir maxBytes assetsDir
+    Left ex -> pure (Left ("cannot open assets directory " <> assetsDir <> ": " <> show ex))
+    Right assetsFd ->
+      (do
+        eSt <- try (getFdStatus assetsFd) :: IO (Either IOException FileStatus)
+        case eSt of
+          Left ex -> pure (Left ("cannot stat assets directory " <> assetsDir <> ": " <> show ex))
+          Right assetsSt
+            | not (isDirectory assetsSt) ->
+                pure (Left ("assets entry is not a directory: " <> assetsDir))
+            | otherwise ->
+                readPinnedAssetsDir maxBytes assetsDir assetsFd assetsSt
+      ) `finally` closeFd assetsFd
 
-readAssetsDir :: Int -> FilePath -> IO (Either String (Map.Map FilePath ByteString))
-readAssetsDir maxBytes assetsDir = do
-  eStat <- try (getSymbolicLinkStatus assetsDir) :: IO (Either IOException FileStatus)
-  case eStat of
-    Left ex -> pure (Left ("cannot stat assets directory " <> assetsDir <> ": " <> show ex))
-    Right st
-      | isSymbolicLink st -> pure (Left ("assets directory must not be a symbolic link: " <> assetsDir))
-      | not (isDirectory st) -> pure (Left ("assets entry is not a directory: " <> assetsDir))
-      | otherwise -> readListedAssetsDir maxBytes assetsDir
+withPinnedDirFd
+  :: Maybe Fd
+  -> FilePath
+  -> String
+  -> (Fd -> FileStatus -> IO (Either String a))
+  -> IO (Either String a)
+withPinnedDirFd mParent path label action = do
+  let dirFlags = defaultFileFlags { directory = True, nofollow = True, cloexec = True }
+  eRes <- try @IOException (bracket (openFdAt mParent path ReadOnly dirFlags) closeFd $ \fd -> do
+    st <- getFdStatus fd
+    if not (isDirectory st)
+      then pure (Left (label <> " is not a directory: " <> path))
+      else action fd st)
+  case eRes of
+    Left ex -> pure (Left ("cannot open " <> label <> " " <> path <> ": " <> show ex))
+    Right r -> pure r
 
-readListedAssetsDir :: Int -> FilePath -> IO (Either String (Map.Map FilePath ByteString))
-readListedAssetsDir maxBytes assetsDir = do
-  eEntries <- try (listDirectory assetsDir) :: IO (Either IOException [FilePath])
+listPinnedDir :: FilePath -> FileStatus -> String -> IO (Either String [FilePath])
+listPinnedDir dirPath pinnedSt label = do
+  eBefore <- try (getSymbolicLinkStatus dirPath) :: IO (Either IOException FileStatus)
+  case eBefore of
+    Left ex -> pure (Left ("cannot stat " <> label <> " " <> dirPath <> ": " <> show ex))
+    Right stBefore
+      | not (samePinnedDir pinnedSt stBefore) ->
+          pure (Left (label <> " changed before listing: " <> dirPath))
+      | otherwise -> do
+          eEntries <- try (listDirectory dirPath) :: IO (Either IOException [FilePath])
+          case eEntries of
+            Left ex -> pure (Left ("cannot list " <> label <> " " <> dirPath <> ": " <> show ex))
+            Right entries -> do
+              eAfter <- try (getSymbolicLinkStatus dirPath) :: IO (Either IOException FileStatus)
+              case eAfter of
+                Left ex -> pure (Left ("cannot re-stat " <> label <> " " <> dirPath <> ": " <> show ex))
+                Right stAfter
+                  | not (samePinnedDir pinnedSt stAfter) ->
+                      pure (Left (label <> " changed during listing: " <> dirPath))
+                  | otherwise -> pure (Right entries)
+
+samePinnedDir :: FileStatus -> FileStatus -> Bool
+samePinnedDir pinnedSt pathSt =
+  not (isSymbolicLink pathSt)
+    && isDirectory pathSt
+    && deviceID pathSt == deviceID pinnedSt
+    && fileID pathSt == fileID pinnedSt
+
+readPinnedAssetsDir
+  :: Int
+  -> FilePath
+  -> Fd
+  -> FileStatus
+  -> IO (Either String (Map.Map FilePath ByteString))
+readPinnedAssetsDir maxBytes assetsPath assetsFd assetsSt = do
+  eEntries <- listPinnedDir assetsPath assetsSt "assets directory"
   case eEntries of
-    Left ex -> pure (Left ("cannot list assets directory: " <> show ex))
-    Right [] -> pure (Left ("assets directory must not be empty: " <> assetsDir))
+    Left err -> pure (Left err)
+    Right [] -> pure (Left ("assets directory must not be empty: " <> assetsPath))
     Right files
       | length files > maxPublicAssets ->
-          pure (Left ("assets directory exceeds maximum static asset count: " <> assetsDir))
+          pure (Left ("assets directory exceeds maximum static asset count: " <> assetsPath))
       | otherwise ->
           let badNames = filter (not . isValidAssetFileName) files
           in if not (null badNames)
                then pure (Left ("unexpected asset entry in assets directory: " <> unwords (sort badNames)))
-               else readAssetBytes maxBytes assetsDir (sort files)
+               else readAssetBytes maxBytes assetsFd (sort files)
 
-readAssetBytes :: Int -> FilePath -> [FilePath] -> IO (Either String (Map.Map FilePath ByteString))
-readAssetBytes maxBytes assetsDir = go Map.empty
+readAssetBytes :: Int -> Fd -> [FilePath] -> IO (Either String (Map.Map FilePath ByteString))
+readAssetBytes maxBytes assetsFd = go Map.empty
   where
     go acc [] = pure (Right acc)
     go acc (f:fs) = do
-      eBytes <- readRegularNonSymlinkBounded maxBytes assetsDir f
+      eBytes <- readRegularNonSymlinkBounded maxBytes assetsFd f
       case eBytes of
         Left err -> pure (Left err)
         Right bs -> go (Map.insert ("assets/" <> f) bs acc) fs
 
-readCoreFiles :: Int -> FilePath -> Map.Map FilePath ByteString -> IO (Either String PublicArtifactSet)
-readCoreFiles maxBytes dir assets = do
-  eIdx <- readRegularNonSymlinkBounded maxBytes dir "index.html"
-  eCss <- readRegularNonSymlinkBounded maxBytes dir "styles.css"
-  eRob <- readRegularNonSymlinkBounded maxBytes dir "robots.txt"
-  eSmp <- readRegularNonSymlinkBounded maxBytes dir "sitemap.xml"
+readCoreFiles :: Int -> Fd -> Map.Map FilePath ByteString -> IO (Either String PublicArtifactSet)
+readCoreFiles maxBytes siteFd assets = do
+  eIdx <- readRegularNonSymlinkBounded maxBytes siteFd "index.html"
+  eCss <- readRegularNonSymlinkBounded maxBytes siteFd "styles.css"
+  eRob <- readRegularNonSymlinkBounded maxBytes siteFd "robots.txt"
+  eSmp <- readRegularNonSymlinkBounded maxBytes siteFd "sitemap.xml"
   pure (PublicArtifactSet <$> eIdx <*> eCss <*> eRob <*> eSmp <*> pure assets)
 
--- | Open a file with @O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC@, confirm via @fstat@
+-- | Open an entry strictly relative to a pinned directory descriptor with
+-- @openFdAt@ and @O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC@, confirm via @fstat@
 -- that the opened descriptor is a regular file, and read at most @maxBytes@
 -- bytes without allocating unbounded memory.
-readRegularNonSymlinkBounded :: Int -> FilePath -> FilePath -> IO (Either String ByteString)
-readRegularNonSymlinkBounded maxBytes dir f
+readRegularNonSymlinkBounded :: Int -> Fd -> FilePath -> IO (Either String ByteString)
+readRegularNonSymlinkBounded maxBytes dirFd f
   | maxBytes < 0 = pure (Left ("invalid max_live_file_bytes: " <> show maxBytes))
   | otherwise = do
-      let full = dir </> f
-          flags = defaultFileFlags { nofollow = True, nonBlock = True, cloexec = True }
-      eOpened <- try (openCheckedHandle full flags) :: IO (Either IOException (Either String Handle))
+      let flags = defaultFileFlags { nofollow = True, nonBlock = True, cloexec = True }
+      eOpened <- try (openCheckedHandle flags) :: IO (Either IOException (Either String Handle))
       case eOpened of
         Left ex -> pure (Left ("cannot open public entry " <> f <> ": " <> show ex))
         Right (Left err) -> pure (Left err)
@@ -245,8 +295,8 @@ readRegularNonSymlinkBounded maxBytes dir f
             Left ex -> pure (Left ("cannot read public entry " <> f <> ": " <> show ex))
             Right r -> pure r
   where
-    openCheckedHandle full flags =
-      bracketOnError (openFd full ReadOnly flags) closeFd $ \fd -> do
+    openCheckedHandle flags =
+      bracketOnError (openFdAt (Just dirFd) f ReadOnly flags) closeFd $ \fd -> do
         st <- getFdStatus fd
         if not (isRegularFile st)
           then do
