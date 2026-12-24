@@ -20,8 +20,10 @@ def collect_staged_entries(staged: Path) -> tuple[dict[str, Path], set[str]]:
     return expected_files, expected_dirs
 
 
-def normalize_member_name(raw_name: str, is_dir: bool) -> str:
+def normalize_member_name(raw_name: str, *, is_dir: bool) -> str:
     if raw_name.startswith("/"):
+        raise ValueError("Pages package contains an unexpected entry")
+    if not is_dir and raw_name.endswith("/"):
         raise ValueError("Pages package contains an unexpected entry")
     name = raw_name.removeprefix("./")
     if is_dir:

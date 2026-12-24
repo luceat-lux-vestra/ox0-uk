@@ -157,12 +157,37 @@ validateRasterAssetBytes relTxt bs =
         | ".webp" `T.isSuffixOf` low =
             BS.length bs >= 12 && BS.take 4 bs == "RIFF" && BS.take 4 (BS.drop 8 bs) == "WEBP"
         | ".avif" `T.isSuffixOf` low =
-            BS.length bs >= 12
-              && BS.take 4 (BS.drop 4 bs) == "ftyp"
-              && BS.take 4 (BS.drop 8 bs) `elem` ["avif", "avis", "mif1"]
+            isValidAvifFtyp bs
         | otherwise = False
   in unless ok $
        Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+
+-- | Verify a bounded ISO BMFF @ftyp@ box declaring an AVIF-specific brand
+-- (@avif@ or @avis@) as major brand or compatible brand (AOM AVIF v1.1.0).
+isValidAvifFtyp :: ByteString -> Bool
+isValidAvifFtyp bs =
+  case BS.unpack (BS.take 4 bs) of
+    [b0, b1, b2, b3]
+      | BS.length bs >= 16
+      , BS.take 4 (BS.drop 4 bs) == "ftyp" ->
+          let boxSize :: Integer
+              boxSize =
+                ((toInteger b0 * 256 + toInteger b1) * 256 + toInteger b2) * 256 + toInteger b3
+              major = BS.take 4 (BS.drop 8 bs)
+              compatLen = fromInteger (boxSize - 16) :: Int
+              compatBytes = BS.take compatLen (BS.drop 16 bs)
+              isAvifBrand b = b == "avif" || b == "avis"
+              hasAvifCompat rest
+                | BS.length rest < 4 = False
+                | otherwise =
+                    let (brand, next) = BS.splitAt 4 rest
+                    in isAvifBrand brand || hasAvifCompat next
+          in boxSize >= 16
+               && boxSize <= toInteger (BS.length bs)
+               && boxSize <= 4096
+               && (boxSize - 16) `mod` 4 == 0
+               && (isAvifBrand major || hasAvifCompat compatBytes)
+    _ -> False
 
 requireBoundedBytes :: Int -> Text -> ByteString -> Either ContractError ()
 requireBoundedBytes maxB name bs = do

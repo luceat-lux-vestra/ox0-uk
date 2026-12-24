@@ -2792,6 +2792,19 @@ main = do
     (let legacyHtml = TE.encodeUtf8 (T.replace "<img class=\"monograph-photo\" src=\"assets/hero-architecture.jpg\" width=\"1200\" height=\"896\" alt=\"\" loading=\"eager\" decoding=\"async\" />" "<svg></svg>" (TE.decodeUtf8 (pasIndexHtml art)))
      in validatePublicSite pol (art { pasIndexHtml = legacyHtml, pasAssets = Map.empty }) == Right ())
 
+  let avifHtml = TE.encodeUtf8 (T.replace "assets/hero-architecture.jpg" "assets/hero-architecture.avif" (TE.decodeUtf8 (pasIndexHtml art)))
+      mkAvifArt bs = art { pasIndexHtml = avifHtml, pasAssets = Map.singleton "assets/hero-architecture.avif" bs }
+      avifMajorBytes = BS.pack [0, 0, 0, 20] <> "ftypavif" <> BS.pack [0, 0, 0, 0] <> "mif1"
+      avifCompatBytes = BS.pack [0, 0, 0, 24] <> "ftypmif1" <> BS.pack [0, 0, 0, 0] <> "mif1avif"
+      heicDisguisedBytes = BS.pack [0, 0, 0, 24] <> "ftypmif1" <> BS.pack [0, 0, 0, 0] <> "mif1heic"
+      truncatedAvifBytes = BS.pack [0, 0, 0, 32] <> "ftypavif" <> BS.pack [0, 0, 0, 0]
+  assert "validatePublicSite accepts .avif with avif major brand or mif1+avif compatible brand"
+    (validatePublicSite pol (mkAvifArt avifMajorBytes) == Right ()
+      && validatePublicSite pol (mkAvifArt avifCompatBytes) == Right ())
+  assert "validatePublicSite rejects HEIC (mif1+heic) or truncated ftyp disguised as .avif"
+    (isLeft (validatePublicSite pol (mkAvifArt heicDisguisedBytes))
+      && isLeft (validatePublicSite pol (mkAvifArt truncatedAvifBytes)))
+
   withTempDir "ox0-test-assets-staging" $ \tmpDir -> do
     let stageDir = tmpDir </> "staged"
     eMan <- stagePublicArtifacts stageDir art

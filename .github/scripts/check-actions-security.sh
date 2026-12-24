@@ -282,9 +282,22 @@ ASSET_TAR="$TMP_DIR/pages-assets.tar"
 COPYFILE_DISABLE=1 tar -C "$STAGED" -cf "$ASSET_TAR" .
 python3 "$SCRIPT_DIR/check-pages-package.py" "$ASSET_TAR" "$STAGED"
 require_package_rejection "$CONTROL_TAR" 'Pages package is missing staged file(s)'
+TRAILING_SLASH_TAR="$TMP_DIR/pages-trailing-slash.tar"
+python3 - "$STAGED" "$TRAILING_SLASH_TAR" <<'PY'
+import sys, tarfile
+from pathlib import Path
+staged, out_tar = Path(sys.argv[1]), Path(sys.argv[2])
+with tarfile.open(out_tar, "w") as tar:
+    for rel in ["index.html", "styles.css", "robots.txt", "sitemap.xml", "assets/hero-architecture.jpg"]:
+        src = staged / rel
+        info = tar.gettarinfo(str(src), arcname=rel + ("/" if rel == "assets/hero-architecture.jpg" else ""))
+        with src.open("rb") as fh:
+            tar.addfile(info, fh)
+PY
+require_package_rejection "$TRAILING_SLASH_TAR" 'Pages package contains an unexpected entry'
 printf '\xff\xd8\xff\xe0asset-tamperd\n' > "$STAGED/assets/hero-architecture.jpg"
 require_package_rejection "$ASSET_TAR" 'bytes differ for assets/hero-architecture.jpg'
-echo "PASS: Pages package rejects missing, extra, differently sized, and differently valued files (including assets/)"
+echo "PASS: Pages package rejects missing, extra, trailing-slash, differently sized, and differently valued files (including assets/)"
 
 # Drive the production revision guard with a local gh stub; no API writes,
 # run reruns, or deploy commands are involved.
