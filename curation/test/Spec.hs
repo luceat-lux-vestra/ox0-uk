@@ -107,7 +107,7 @@ import Ox0.Proof.Retention
   , decideRetention
   )
 import Ox0.Proof.Selection (SelectItem (..), beats, isDesc, selectTopDistinct, uniqueKeys)
-import Ox0.Site.Contract (PublicArtifactSet (..), containsForbiddenHost, extractReferencedLocalAssets, validatePublicSite)
+import Ox0.Site.Contract (ContractError (..), PublicArtifactSet (..), containsForbiddenHost, extractReferencedLocalAssets, validatePublicSite)
 import Ox0.Site.Render (formatWithCommas, renderPublicSite, renderSafeShell)
 import Ox0.Site.Staging (computeManifest, loadOptionalAssetsDir, loadPublicArtifacts, stagePublicArtifacts, writeAtomic)
 import Ox0.Text.Matcher
@@ -1148,7 +1148,8 @@ main = do
   -- 12. Single-pass template slot substitution (no re-scanning inserted content)
   tmplRaw <- BS.readFile "../templates/index.html"
   cssRaw  <- BS.readFile "../site/styles.css"
-  eSiteAssets <- loadOptionalAssetsDir "../site/assets"
+  let maxLiveBytes = rtMaxLiveFileBytes (polRuntime pol)
+  eSiteAssets <- loadOptionalAssetsDir maxLiveBytes "../site/assets"
   siteAssets <- case eSiteAssets of
     Right a  -> pure a
     Left err -> putStrLn ("FAIL: loadOptionalAssetsDir ../site/assets: " <> err) >> exitFailure
@@ -1196,7 +1197,7 @@ main = do
        Left _  -> False)
 
   -- 13. Public 4-File Site Contract validation + entity/split-tag obfuscation + extra-file rejection
-  eArt <- loadPublicArtifacts "../site"
+  eArt <- loadPublicArtifacts maxLiveBytes "../site"
   art <- case eArt of
     Left err -> putStrLn ("FAIL: loadPublicArtifacts ../site: " <> err) >> exitFailure
     Right a  -> pure a
@@ -1337,7 +1338,7 @@ main = do
     BS.writeFile (extraDir </> "robots.txt")  (pasRobotsTxt art)
     BS.writeFile (extraDir </> "sitemap.xml") (pasSitemapXml art)
     BS.writeFile (extraDir </> "unexpected.txt") "should fail"
-    loadPublicArtifacts extraDir
+    loadPublicArtifacts maxLiveBytes extraDir
   assert "loadPublicArtifacts rejects directory with extra files"
     (case eExtra of Left _ -> True; Right _ -> False)
 
@@ -2105,7 +2106,7 @@ main = do
   (eVisBad, visBadBytes) <- withTempDir "ox0-test-safeshell-bytes" $ \tmpDir -> do
     let stageDir = tmpDir </> "stage"
     res <- runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" stageDir Nothing badNormalVisLossTransport Nothing Nothing
-    staged <- loadPublicArtifacts stageDir
+    staged <- loadPublicArtifacts maxLiveBytes stageDir
     pure (res, staged)
   case (eVisBad, visBadBytes) of
     (Right rec, Right stagedArt) -> do
@@ -2125,7 +2126,7 @@ main = do
   (eBootBytes, bootArt) <- withTempDir "ox0-test-boot-bytes" $ \tmpDir -> do
     let stageDir = tmpDir </> "stage"
     res <- runCurateAndStage "../config/curation.json" "../templates/index.html" "../site/styles.css" stageDir Nothing coldBootTransport Nothing Nothing
-    staged <- loadPublicArtifacts stageDir
+    staged <- loadPublicArtifacts maxLiveBytes stageDir
     pure (res, staged)
   case (eBootBytes, bootArt, renderSafeShell pol tmplTxt cssRaw siteAssets) of
     (Right rec, Right stagedArt, Right expectedShell) ->
@@ -2249,7 +2250,7 @@ main = do
         afterPreflight <- BS.readFile committedPath
         assert "proposal preflight never changes the already committed state" (afterPreflight == stateBytes)
 
-        Right candidateB <- loadPublicArtifacts stageBDir
+        Right candidateB <- loadPublicArtifacts maxLiveBytes stageBDir
         let alternateStage = tmpDir </> "style-only-candidate"
             alternateArt = candidateB { pasStylesCss = pasStylesCss candidateB <> "\n" }
         Right _ <- stagePublicArtifacts alternateStage alternateArt
@@ -2269,8 +2270,8 @@ main = do
           Right recC -> do
             assert "next run after failed deploy B restores A and stages cleanly"
               (rcMode recC == "fresh" && rcDeploy recC && not (rcStateCommitted recC))
-            Right stagedBArt <- loadPublicArtifacts stageCDir
-            Right firstCandidate <- loadPublicArtifacts stageBDir
+            Right stagedBArt <- loadPublicArtifacts maxLiveBytes stageCDir
+            Right firstCandidate <- loadPublicArtifacts maxLiveBytes stageBDir
             assert "failed publish does not change next staged candidate bytes" (firstCandidate == stagedBArt)
             writeIORef liveArtRef stagedBArt
             let changingLive = HttpTransport $ \req -> do
@@ -2341,7 +2342,7 @@ main = do
             let statelessStage = tmpDir </> "stage-stateless"
             Right statelessCandidate <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" statelessStage Nothing Nothing noSleepEnv Nothing Nothing
             assert "stateless candidate is fresh" (rcMode statelessCandidate == "fresh")
-            Right statelessArtifact <- loadPublicArtifacts statelessStage
+            Right statelessArtifact <- loadPublicArtifacts maxLiveBytes statelessStage
             writeIORef liveArtRef statelessArtifact
             eStateless <- runCurateAndStageWithState "../config/curation.json" "../templates/index.html" "../site/styles.css" (tmpDir </> "stage-stateless-noop") Nothing Nothing noSleepEnv Nothing Nothing
             assert "stateless exact-match curation does not claim to persist Focus state"
@@ -2779,17 +2780,44 @@ main = do
   assert "validatePublicSite rejects non-raster magic bytes disguised as .jpg"
     (isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" "<svg></svg>" (pasAssets art) })))
 
-  let jpegWithExifHost = BS.pack [0xFF, 0xD8, 0xFF, 0xFE] <> TE.encodeUtf8 "EXIF comment stats.ox0.uk"
-      jpegWithXmpEntityHost = BS.pack [0xFF, 0xD8, 0xFF, 0xE1] <> TE.encodeUtf8 "<x:xmpmeta>stats&#46;ox0.uk</x:xmpmeta>"
-      jpegWithUtf16Host = BS.pack [0xFF, 0xD8, 0xFF, 0xE1] <> BS.concatMap (\b -> BS.pack [b, 0x00]) (TE.encodeUtf8 "stats.ox0.uk")
-      jpegWithDelCtrlHost = BS.pack [0xFF, 0xD8, 0xFF, 0xFE] <> "EXIF comment stats." <> BS.pack [0x7F] <> "ox0.uk"
-      jpegWithSohCtrlHost = BS.pack [0xFF, 0xD8, 0xFF, 0xFE] <> "EXIF comment stats." <> BS.pack [0x01] <> "ox0.uk"
-  assert "validatePublicSite rejects forbidden operations host in raster asset metadata (EXIF, XMP entity, UTF-16, DEL/control bytes)"
-    (isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithExifHost (pasAssets art) }))
-      && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithXmpEntityHost (pasAssets art) }))
-      && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithUtf16Host (pasAssets art) }))
-      && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithDelCtrlHost (pasAssets art) }))
-      && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithSohCtrlHost (pasAssets art) })))
+  let be16 n = BS.pack [fromIntegral ((n `div` 256) `mod` 256), fromIntegral (n `mod` 256)]
+      jpegSeg marker payload = BS.pack [0xFF, marker] <> be16 (BS.length payload + 2) <> payload
+      mkJpeg segs = BS.pack [0xFF, 0xD8] <> BS.concat segs <> BS.pack [0xFF, 0xD9]
+      mkJpegArt bs = art { pasAssets = Map.insert "assets/hero-architecture.jpg" bs (pasAssets art) }
+      failsWith needle bs = case validatePublicSite pol (mkJpegArt bs) of
+        Left (ContractError msg) -> needle `T.isInfixOf` msg
+        Right () -> False
+      cleanFramedJpeg = mkJpeg
+        [ jpegSeg 0xE0 ("JFIF" <> BS.pack [0, 1, 1, 0, 0, 1, 0, 1, 0, 0])
+        , jpegSeg 0xFE "clean hero comment"
+        , jpegSeg 0xDA (BS.pack [1, 1, 0, 0, 63, 0]) <> BS.pack [0x12, 0xFF, 0x00, 0x34]
+        ]
+      jpegWithExifHost = mkJpeg [jpegSeg 0xFE (TE.encodeUtf8 "EXIF comment stats.ox0.uk")]
+      jpegWithXmpEntityHost = mkJpeg [jpegSeg 0xE1 (TE.encodeUtf8 "<x:xmpmeta>stats&#46;ox0.uk</x:xmpmeta>")]
+      jpegWithUtf16Host = mkJpeg [jpegSeg 0xE1 (BS.concatMap (\b -> BS.pack [b, 0x00]) (TE.encodeUtf8 "stats.ox0.uk"))]
+      jpegWithDelCtrlHost = mkJpeg [jpegSeg 0xFE ("EXIF comment stats." <> BS.pack [0x7F] <> "ox0.uk")]
+      jpegWithSohCtrlHost = mkJpeg [jpegSeg 0xFE ("EXIF comment stats." <> BS.pack [0x01] <> "ox0.uk")]
+      extXmpHdr = "http:" <> "//ns.adobe.com/xmp/extension/" <> BS.pack [0] <> BS.replicate 32 0x30 <> BS.pack [0, 0, 0, 20, 0, 0, 0, 0]
+      jpegWithExtXmp = mkJpeg
+        [ jpegSeg 0xE1 (extXmpHdr <> "stats.")
+        , jpegSeg 0xE1 (extXmpHdr <> "ox0.uk")
+        ]
+      jpegTrailingAfterEoi = cleanFramedJpeg <> "extra"
+      jpegTruncated = BS.pack [0xFF, 0xD8, 0xFF, 0xFE, 0x00, 0x10] <> "short"
+  assert "validatePublicSite accepts validly framed JPEG with clean metadata and byte-stuffed entropy"
+    (validatePublicSite pol (mkJpegArt cleanFramedJpeg) == Right ())
+  assert "validatePublicSite rejects forbidden operations host in validly framed JPEG metadata (EXIF, XMP entity, UTF-16, DEL/control bytes)"
+    (all (failsWith "operations host leaked")
+      [ jpegWithExifHost
+      , jpegWithXmpEntityHost
+      , jpegWithUtf16Host
+      , jpegWithDelCtrlHost
+      , jpegWithSohCtrlHost
+      ])
+  assert "validatePublicSite rejects JPEG Extended XMP, truncated segments, and bytes trailing EOI"
+    (failsWith "Extended XMP" jpegWithExtXmp
+      && isLeft (validatePublicSite pol (mkJpegArt jpegTrailingAfterEoi))
+      && isLeft (validatePublicSite pol (mkJpegArt jpegTruncated)))
 
   assert "validatePublicSite rejects non-allowlisted asset extension (.svg) in <img src>"
     (isLeft (validatePublicSite pol (art
@@ -2858,7 +2886,7 @@ main = do
       Right man -> do
         assert "stagePublicArtifacts includes assets/hero-architecture.jpg in manifest"
           (Map.lookup "assets/hero-architecture.jpg" man == Just (sha256Hex (pasAssets art Map.! "assets/hero-architecture.jpg")))
-        eReload <- loadPublicArtifacts stageDir
+        eReload <- loadPublicArtifacts maxLiveBytes stageDir
         assert "loadPublicArtifacts round-trips staged core files and static assets"
           (eReload == Right art)
 
@@ -2868,7 +2896,7 @@ main = do
     BS.writeFile (emptyAssetsDir </> "styles.css")  (pasStylesCss art)
     BS.writeFile (emptyAssetsDir </> "robots.txt")  (pasRobotsTxt art)
     BS.writeFile (emptyAssetsDir </> "sitemap.xml") (pasSitemapXml art)
-    eEmptyAssets <- loadPublicArtifacts emptyAssetsDir
+    eEmptyAssets <- loadPublicArtifacts maxLiveBytes emptyAssetsDir
     assert "loadPublicArtifacts rejects empty assets/ directory" (isLeft eEmptyAssets)
 
     let badExtSite = tmpDir </> "bad-ext-site"
@@ -2878,7 +2906,7 @@ main = do
     BS.writeFile (badExtSite </> "robots.txt")  (pasRobotsTxt art)
     BS.writeFile (badExtSite </> "sitemap.xml") (pasSitemapXml art)
     BS.writeFile (badExtSite </> "assets" </> "extra.html") "<html></html>"
-    eBadExt <- loadPublicArtifacts badExtSite
+    eBadExt <- loadPublicArtifacts maxLiveBytes badExtSite
     assert "loadPublicArtifacts rejects non-raster files in assets/" (isLeft eBadExt)
 
     let symAssetsSite = tmpDir </> "sym-assets-site"
@@ -2891,8 +2919,24 @@ main = do
     BS.writeFile (symAssetsSite </> "robots.txt")  (pasRobotsTxt art)
     BS.writeFile (symAssetsSite </> "sitemap.xml") (pasSitemapXml art)
     createDirectoryLink realAssets (symAssetsSite </> "assets")
-    eSymAssets <- loadPublicArtifacts symAssetsSite
+    eSymAssets <- loadPublicArtifacts maxLiveBytes symAssetsSite
     assert "loadPublicArtifacts rejects symlinked assets/ directory" (isLeft eSymAssets)
+
+    let heroLen = BS.length (pasAssets art Map.! "assets/hero-architecture.jpg")
+    eOverAssetSite <- loadPublicArtifacts (heroLen - 1) stageDir
+    eOverAssetDir <- loadOptionalAssetsDir (heroLen - 1) (stageDir </> "assets")
+    assert "loadPublicArtifacts and loadOptionalAssetsDir enforce max_live_file_bytes during bounded reads"
+      (isLeft eOverAssetSite && isLeft eOverAssetDir)
+
+    let symFileSite = tmpDir </> "sym-file-site"
+    createDirectoryIfMissing True (symFileSite </> "assets")
+    BS.writeFile (symFileSite </> "index.html")  (pasIndexHtml art)
+    BS.writeFile (symFileSite </> "styles.css")  (pasStylesCss art)
+    BS.writeFile (symFileSite </> "robots.txt")  (pasRobotsTxt art)
+    BS.writeFile (symFileSite </> "sitemap.xml") (pasSitemapXml art)
+    createFileLink (realAssets </> "hero-architecture.jpg") (symFileSite </> "assets" </> "hero-architecture.jpg")
+    eSymAssetFile <- loadPublicArtifacts maxLiveBytes symFileSite
+    assert "loadPublicArtifacts rejects symlinked asset file via O_NOFOLLOW" (isLeft eSymAssetFile)
 
     let missingAssetLive = HttpTransport $ \req ->
           case hreqUrl req of

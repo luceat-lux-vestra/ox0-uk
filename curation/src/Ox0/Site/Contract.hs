@@ -168,8 +168,7 @@ validateRasterAssetBytes :: Text -> ByteString -> Either ContractError ()
 validateRasterAssetBytes relTxt bs =
   let low = T.toLower relTxt
   in if ".jpg" `T.isSuffixOf` low || ".jpeg" `T.isSuffixOf` low
-       then unless (BS.pack [0xFF, 0xD8, 0xFF] `BS.isPrefixOf` bs) $
-         Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+       then validateJpegAsset relTxt bs
      else if ".png" `T.isSuffixOf` low
        then validatePngAsset relTxt bs
      else if ".webp" `T.isSuffixOf` low
@@ -179,6 +178,64 @@ validateRasterAssetBytes relTxt bs =
        then unless (isValidAvifFtyp bs) $
          Left (ContractError ("public asset failed raster signature check: " <> relTxt))
      else Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+
+-- | Verify JPEG marker framing through terminal @EOI@ while rejecting Extended
+-- XMP (@APP1@ @http://ns.adobe.com/xmp/extension/@) fail-closed so hostnames
+-- split across multi-chunk Extended XMP segments cannot bypass metadata checks.
+validateJpegAsset :: Text -> ByteString -> Either ContractError ()
+validateJpegAsset relTxt bs
+  | not (BS.pack [0xFF, 0xD8, 0xFF] `BS.isPrefixOf` bs) =
+      Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+  | otherwise = walkMarkers (BS.drop 2 bs)
+  where
+    extXmpPrefix :: ByteString
+    extXmpPrefix = "http:" <> "//ns.adobe.com/xmp/extension/"
+
+    walkMarkers rest =
+      case BS.uncons rest of
+        Just (0xFF, afterFF) ->
+          let afterFill = BS.dropWhile (== 0xFF) afterFF
+          in case BS.uncons afterFill of
+               Nothing ->
+                 Left (ContractError ("truncated JPEG marker in public asset: " <> relTxt))
+               Just (0x00, _) ->
+                 Left (ContractError ("invalid JPEG marker 0x00 in public asset: " <> relTxt))
+               Just (0xD8, _) ->
+                 Left (ContractError ("unexpected nested JPEG SOI in public asset: " <> relTxt))
+               Just (0xD9, trailing)
+                 | BS.null trailing -> Right ()
+                 | otherwise ->
+                     Left (ContractError ("unexpected trailing bytes after JPEG EOI in public asset: " <> relTxt))
+               Just (m, afterM)
+                 | m == 0x01 || (m >= 0xD0 && m <= 0xD7) ->
+                     walkMarkers afterM
+                 | otherwise ->
+                     case BS.unpack (BS.take 2 afterM) of
+                       [b0, b1] ->
+                         let segLen = fromIntegral b0 * 256 + fromIntegral b1
+                         in if segLen < 2 || BS.length afterM < segLen
+                              then Left (ContractError ("truncated JPEG segment in public asset: " <> relTxt))
+                              else
+                                let payload = BS.take (segLen - 2) (BS.drop 2 afterM)
+                                    afterSeg = BS.drop segLen afterM
+                                in if m == 0xE1 && extXmpPrefix `BS.isPrefixOf` payload
+                                     then Left (ContractError ("JPEG Extended XMP metadata is forbidden in public asset: " <> relTxt))
+                                     else if m == 0xDA
+                                       then skipEntropy afterSeg
+                                       else walkMarkers afterSeg
+                       _ ->
+                         Left (ContractError ("truncated JPEG segment length in public asset: " <> relTxt))
+        _ ->
+          Left (ContractError ("malformed JPEG marker stream in public asset: " <> relTxt))
+
+    skipEntropy rest =
+      let (_, atFF) = BS.break (== 0xFF) rest
+      in case BS.unpack (BS.take 2 atFF) of
+           [0xFF, 0x00] -> skipEntropy (BS.drop 2 atFF)
+           [0xFF, 0xFF] -> skipEntropy (BS.drop 1 atFF)
+           [0xFF, b] | b >= 0xD0 && b <= 0xD7 -> skipEntropy (BS.drop 2 atFF)
+           [0xFF, _] -> walkMarkers atFF
+           _ -> Left (ContractError ("truncated JPEG entropy scan in public asset: " <> relTxt))
 
 -- | Verify PNG signature and chunk framing against an explicit allowlist of
 -- known non-compressed or raw-scannable chunk types, rejecting compressed

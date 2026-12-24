@@ -145,7 +145,7 @@ runValidateSiteDir policyPath siteDir = do
   case ePol of
     Left err -> pure (Left err)
     Right (_, pol) -> do
-      eArt <- loadPublicArtifacts siteDir
+      eArt <- loadPublicArtifacts (rtMaxLiveFileBytes (polRuntime pol)) siteDir
       case eArt of
         Left err -> pure (Left err)
         Right art ->
@@ -331,7 +331,7 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
   case ePol of
     Left err -> pure (Left err)
     Right (digest, pol) -> do
-      eInputs <- readSiteInputs templatePath cssPath
+      eInputs <- readSiteInputs (rtMaxLiveFileBytes (polRuntime pol)) templatePath cssPath
       case eInputs of
         Left err -> pure (Left err)
         Right (tmplTxt, cssBytes, siteAssets) -> do
@@ -506,8 +506,8 @@ collectionStatusLabel CollectionComplete        = "complete"
 collectionStatusLabel CollectionIncomplete      = "incomplete"
 collectionStatusLabel CollectionBudgetExhausted = "budget_exhausted"
 
-readSiteInputs :: FilePath -> FilePath -> IO (Either String (Text, BS.ByteString, Map.Map FilePath BS.ByteString))
-readSiteInputs tmplPath cssPath = do
+readSiteInputs :: Int -> FilePath -> FilePath -> IO (Either String (Text, BS.ByteString, Map.Map FilePath BS.ByteString))
+readSiteInputs maxBytes tmplPath cssPath = do
   eTmpl <- try (BS.readFile tmplPath) :: IO (Either IOException BS.ByteString)
   case eTmpl of
     Left ex -> pure (Left ("cannot read template file " <> tmplPath <> ": " <> show ex))
@@ -519,7 +519,7 @@ readSiteInputs tmplPath cssPath = do
           case eCss of
             Left ex  -> pure (Left ("cannot read stylesheet " <> cssPath <> ": " <> show ex))
             Right bs -> do
-              eAssets <- loadOptionalAssetsDir (takeDirectory cssPath </> "assets")
+              eAssets <- loadOptionalAssetsDir maxBytes (takeDirectory cssPath </> "assets")
               case eAssets of
                 Left err     -> pure (Left err)
                 Right assets -> pure (Right (tmplTxt, bs, assets))
@@ -723,12 +723,12 @@ runVerifyLiveAndCommit policyPath stagedDir mProposedPath mCommitPath env = do
       case ePol of
         Left err -> pure (Left err)
         Right (_, pol) -> do
-          eArt <- loadPublicArtifacts stagedDir
+          let maxB = rtMaxLiveFileBytes (polRuntime pol)
+          eArt <- loadPublicArtifacts maxB stagedDir
           case eArt of
             Left err -> pure (Left err)
             Right art -> do
               let base = siteCanonicalUrl (polSite pol)
-                  maxB = rtMaxLiveFileBytes (polRuntime pol)
                   assetExpected =
                     [ (relPath, base <> T.pack relPath, bytes)
                     | (relPath, bytes) <- Map.toAscList (pasAssets art)
@@ -793,7 +793,7 @@ runValidateProposedState policyPath stagedDir proposedPath = do
   case ePol of
     Left err -> pure (Left err)
     Right (_, pol) -> do
-      eArt <- loadPublicArtifacts stagedDir
+      eArt <- loadPublicArtifacts (rtMaxLiveFileBytes (polRuntime pol)) stagedDir
       case eArt of
         Left err -> pure (Left err)
         Right art -> fmap void (readBoundProposedState pol art proposedPath)
