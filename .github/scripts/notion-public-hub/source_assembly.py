@@ -26,10 +26,11 @@ def doc_digest(doc,expected,source,now,*,article=False,mime=None):
               and isinstance(doc.raw,bytes) and isinstance(doc.mime,str),
               "public document not independently verified")
     allowed_mime={"text/html"} if article else (mime or {"application/xml","text/xml","application/rss+xml"})
-    h.require(doc.mime.split(";",1)[0].strip().lower() in allowed_mime,"unexpected public document type")
-    # XML/HTML interpretations use the UTF-8 evidence contract; do not
-    # silently disregard a conflicting charset from the acquisition.
-    if article or mime is None:
+    media_type=doc.mime.split(";",1)[0].strip().lower()
+    h.require(media_type in allowed_mime,"unexpected public document type")
+    # XML/HTML interpretations use the UTF-8 evidence contract, regardless
+    # of the caller's allowed MIME set. Opaque release bytes stay unchanged.
+    if media_type in {"text/html","text/xml","application/xml"} or media_type.endswith("+xml"):
         ev.utf8_media_type(doc.mime, allowed_mime)
     if article:
         h.require(ev.canonical(source,doc.requested_url)==expected

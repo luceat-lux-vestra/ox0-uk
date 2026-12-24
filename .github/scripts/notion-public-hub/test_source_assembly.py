@@ -91,6 +91,18 @@ class SourceAdapterTests(unittest.TestCase):
                 a.build_quartz("EK",replace(sm,mime="application/xml"+suffix),heads,NOW)
             with self.assertRaises(h.Blocked):
                 a.build_quartz("EK",sm,{u:replace(x,mime="text/html"+suffix) for u,x in heads.items()},NOW)
+    def test_explicit_mime_allowlist_preserves_encoding_contract(self):
+        url="https://ek.ox0.uk/sitemap.xml"
+        for media_type in ("text/html","text/xml","application/xml","application/rss+xml"):
+            valid=doc(url,"Café",media_type+"; charset=UTF-8")
+            with self.subTest(media_type=media_type):
+                self.assertEqual(a.doc_digest(valid,url,"EK",NOW,mime={media_type}),sha256(valid.raw).hexdigest())
+                with self.assertRaises(ev.Blocked):
+                    a.doc_digest(replace(valid,mime=media_type+"; charset=US-ASCII"),url,"EK",NOW,mime={media_type})
+        # Reviewed release policies retain exact byte-digest-only semantics.
+        for media_type in ("text/plain","text/markdown","application/octet-stream"):
+            opaque=doc(url,"Café",media_type+"; charset=ISO-8859-1")
+            self.assertEqual(a.doc_digest(opaque,url,"EK",NOW,mime={media_type}),sha256(opaque.raw).hexdigest())
     def test_live_shape_root_slug_partial_locale_feed_full_19(self):
         i,p,heads,feeds,guids=raw_blog()
         b=a.build_blog(i,p,heads,NOW,feeds=feeds,verified_guids=guids)
