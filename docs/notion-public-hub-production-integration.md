@@ -31,8 +31,13 @@ assume a Publications data source already exists.
 In `.github/scripts/notion-public-hub/`:
 
 - `source_assembly.py`, `public_evidence.py`, `publication_index.py`,
-  `hub_projection.py`, `seed_plan.py`: public-only validated source projection
-  and independent deterministic plan matching.
+  `hub_projection.py`: public-only validated source projection and plan
+  matching. The actual reviewed portfolio owner identity is defined by
+  `hub_projection.py`.
+- `seed_plan.py`: isolated synthetic project-plan rehearsal using the
+  deliberately inert `example-owner` namespace, plus shared pure helpers.
+  Its fixture project-plan APIs are not the production portfolio admission
+  path and must not be wired into a real Notion workflow.
 - `notion_response.py`: official pinned response normalization; property
   values by known ID/type, complete cursor paging, canonical URL and
   timestamp semantics, strict owner-target ancestry. Never follows API

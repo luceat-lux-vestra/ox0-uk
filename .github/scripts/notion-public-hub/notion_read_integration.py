@@ -280,6 +280,7 @@ class _ScopedReader:
         h.require(self.count<MAX_REQUESTS and 0<=self._clock()-self._start<=MAX_SECONDS,
                   "bounded read budget exhausted")
         self._check_lineage()
+        self.require_deadline()
         self.count+=1
         try:
             obj=self._read(method,path,body)

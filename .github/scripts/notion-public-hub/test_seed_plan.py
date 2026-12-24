@@ -32,6 +32,14 @@ class SeedProtocol(unittest.TestCase):
             replace(self.source, repo_records=self.records+(self.records[-1],))):
             with self.subTest(changed=changed), self.assertRaises(Blocked):
                 selected_public_manifest(self.ids,changed,{13},self.now)
+    def test_fixture_planner_is_not_portfolio_owner_admission(self):
+        changed=replace(self.records[0],url="https://github.com/other-example-owner/repo-1")
+        with self.assertRaises(Blocked):
+            selected_public_manifest(self.ids,replace(self.source,repo_records=(changed,*self.records[1:])),{13},self.now)
+        manifest=dict(self.manifest)
+        manifest[1]=dict(manifest[1],Repository=changed.url)
+        with self.assertRaises(Blocked):
+            plan_seed(self.target,manifest,digest(manifest))
     def test_fork_approval_required(self):
         with self.assertRaises(Blocked):
             selected_public_manifest(self.ids,self.source,set(),self.now)

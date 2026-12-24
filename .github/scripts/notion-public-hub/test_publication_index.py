@@ -26,6 +26,24 @@ class IndexProtocol(TestCase):
         p=plan_publication_seed(True,True,True,(),manifest,digest(manifest))
         self.assertEqual(len(p["create"]),44)
         self.assertFalse(p["publish"])
+    def test_publication_chronology_uses_instants_and_preserves_strings(self):
+        b=self.inventories[0];v=b.records[0]
+        published="2026-12-23T09:30:00+09:00"
+        revised="2026-12-23T00:30:00Z"
+        for later in (revised,"2026-12-23T00:30:00.000001Z"):
+            fields=replace(v,published=published,revised=later).fields()
+            self.assertEqual((fields["Published"],fields["Revised"]),(published,later))
+        self.assertEqual(replace(v,published="",revised=revised).fields()["Published"],"")
+        invalid=replace(v,published=published,revised="2026-12-23T09:29:59+09:00")
+        with self.assertRaisesRegex(Blocked,"timestamps conflict"):
+            invalid.fields()
+        with self.assertRaisesRegex(Blocked,"timestamps conflict"):
+            publication_manifest([replace(b,records=(invalid,*b.records[1:])),*self.inventories[1:]],self.registry)
+        manifest,_=publication_manifest(self.inventories,self.registry)
+        key=next(iter(manifest))
+        manifest[key]=dict(manifest[key],Published=published,Revised=invalid.revised)
+        with self.assertRaisesRegex(Blocked,"timestamps conflict"):
+            plan_publication_seed(True,True,True,(),manifest,digest(manifest))
     def test_partial_feed_or_incomplete_source_cannot_claim_full(self):
         ek=self.inventories[1]
         for invalid in (replace(ek,records=ek.records[:10]),replace(ek,complete=False)):

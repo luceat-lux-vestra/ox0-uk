@@ -159,15 +159,20 @@ class ProtectedReaderIntegrationTests(TestCase):
         samples=iter((0,0,MAX_SECONDS+1))
         reader=_ScopedReader(accepted,self.empty,lambda:next(samples),lambda:None)
         with self.assertRaisesRegex(h.Blocked,"read deadline"):reader.root(self.boundary.landing_id)
+        self.assertEqual(calls,[])
+        self.assertEqual(reader.count,0)
+        samples=iter((0,0,MAX_SECONDS,MAX_SECONDS+1))
+        reader=_ScopedReader(accepted,self.empty,lambda:next(samples),lambda:None)
+        with self.assertRaisesRegex(h.Blocked,"read deadline"):reader.root(self.boundary.landing_id)
         self.assertEqual(len(calls),1)
 
     def test_complete_observation_respects_final_monotonic_budget(self):
         for final_time,accepted in ((MAX_SECONDS,True),(MAX_SECONDS+1,False)):
             with self.subTest(final_time=final_time):
                 c=self.client()
-                # One initial timestamp, two checks for each of eight reads,
-                # then a final check after preparing the result.
-                ticks=iter([0]*17+[final_time])
+                # One initial timestamp, three checks for each of eight
+                # reads, then a final check after preparing the result.
+                ticks=iter([0]*25+[final_time])
                 def run():
                     return inspect_scoped(c,self.empty,self.make_run(self.empty),
                                           enabled=True,now=lambda:NOW,

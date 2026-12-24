@@ -40,6 +40,13 @@ def verified_date(v):
     except (TypeError,ValueError,AttributeError,OverflowError):raise Blocked("invalid public date") from None
     return v
 
+def verified_dates(published,revised):
+    published=verified_date(published)
+    revised=verified_date(revised)
+    require(not (published and revised and parse_public_iso(revised)<parse_public_iso(published)),
+            "publication timestamps conflict")
+    return published,revised
+
 @dataclass(frozen=True)
 class Published:
     source:str
@@ -59,8 +66,9 @@ class Published:
         require(all(isinstance(x,str) and x.strip() for x in (self.title,self.language)),
                 "missing title/language")
         require(all(isinstance(t,str) for t in self.topics),"invalid public topics")
+        published,revised=verified_dates(self.published,self.revised)
         return {"Title":self.title,"Source":self.source,"Kind":self.kind,
-                "Published":verified_date(self.published),"Revised":verified_date(self.revised),
+                "Published":published,"Revised":revised,
                 "Language":self.language,"Canonical URL":canonical(self.source,self.canonical_url),
                 "Topics":sorted(set(self.topics))}
 
@@ -128,4 +136,6 @@ def plan_publication_seed(target_verified,complete_inventory,unpublished,existin
     require(len(manifest)<=MAX_INDEX and digest(manifest)==reviewed_digest,
             "stale reviewed publication manifest")
     require(all(set(v)==PUBLIC_FIELDS for v in manifest.values()),"unexpected publication fields")
+    for v in manifest.values():
+        verified_dates(v["Published"],v["Revised"])
     return {"create":tuple(manifest.items()),"publish":False}

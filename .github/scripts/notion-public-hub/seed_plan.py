@@ -1,7 +1,10 @@
 """Offline protocol rehearsal only. No network, credentials, mutations or publication.
 
-Inputs are synthetic/imported, separately verified snapshots. This does not
-prove the real Notion API integration, public visibility or sharing setup.
+Project-plan rehearsals use synthetic snapshots under example-owner only.
+They are not the production portfolio admission path: hub_projection.py
+owns the reviewed portfolio identity and its public source validation.
+Shared pure helpers do not confer source or target authority. This module
+does not prove real Notion API integration, visibility or sharing setup.
 """
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -13,8 +16,8 @@ FIELDS = {"Name": "title", "Repository": "url", "Language": "rich_text", "Kind":
 KINDS = ("Original", "Maintained fork")
 MAX_ROWS = 25
 MAX_AGE = timedelta(minutes=5)
-# In live design, source and target snapshots must be independently read
-# through the ordinary authorized clients; this rehearsal has no clients.
+# Deliberately inert synthetic namespace, not a second portfolio owner
+# configuration. Do not replace it with the reviewed live portfolio owner.
 OWNER = "example-owner"
 
 
@@ -58,7 +61,7 @@ class PublicRepo:
 
 @dataclass(frozen=True)
 class VerifiedSnapshot:
-    """Only a reviewer-certified complete anonymous repo read can create this in production."""
+    """Fixture snapshot of a separately verified complete anonymous repo read."""
     captured_at: datetime
     complete: bool
     anonymous: bool
