@@ -176,7 +176,8 @@ def validate_schedule(cadence, now):
         # a calendar success cannot precede its own scheduled slot.
         if s.run_key.startswith('calendar:'):
             slot_date = datetime.fromisoformat(s.run_key.removeprefix('calendar:')).date()
-            require(slot_date <= s.completed_at.date(), 'calendar success precedes run slot')
+            slot_at = datetime.combine(slot_date, cadence.utc_time, tzinfo=timezone.utc)
+            require(slot_at <= s.completed_at, 'calendar success precedes run slot')
         keys.add(s.run_key)
         receipt_ids.add(s.receipt_digest)
         previous = s.completed_at

@@ -92,6 +92,29 @@ class SourceAdapterTests(unittest.TestCase):
         with self.assertRaises(h.Blocked):a.build_blog(i,p,broken,NOW,feeds=feeds)
         broken=dict(heads);u=next(iter(broken));broken[u]=head(u,"conflicting title","ko")
         with self.assertRaises(h.Blocked):a.build_blog(i,p,broken,NOW,feeds=feeds)
+    def test_parsed_head_closure_in_both_assembly_paths(self):
+        i,p,blog_heads,feeds,guids=raw_blog()
+        sm,quartz_heads,_=raw_quartz("EK")
+        adapters=(
+            ("Blog",blog_heads,lambda heads:a.build_blog(i,p,heads,NOW,feeds=feeds,verified_guids=guids)),
+            ("EK",quartz_heads,lambda heads:a.build_quartz("EK",sm,heads,NOW)),
+        )
+        for source,heads,assemble in adapters:
+            baseline=assemble(heads)
+            url=next(iter(heads));original=heads[url]
+            for closure in (b"</head >",b"</head\n>"):
+                with self.subTest(source=source,closure=closure):
+                    changed={**heads,url:replace(original,raw=original.raw.replace(b"</head>",closure))}
+                    result=assemble(changed)
+                    self.assertEqual(result.records,baseline.records)
+                    self.assertNotEqual(result.evidence_digest,baseline.evidence_digest)
+            for undelimited in (original.raw.removesuffix(b"</head>"),
+                                original.raw+b" "*(ev.MAX_HEAD_BYTES-len(original.raw)+1)):
+                with self.subTest(source=source,raw_size=len(undelimited)), self.assertRaises(h.Blocked):
+                    assemble({**heads,url:replace(original,raw=undelimited)})
+            bounded=replace(original,raw=original.raw+b" "*(ev.MAX_HEAD_BYTES-len(original.raw)))
+            self.assertEqual(assemble({**heads,url:bounded}).records,baseline.records)
+
     def test_blog_sitemap_index_new_unknown_shard_blocks(self):
         i,p,heads,feeds,g=raw_blog()
         i=doc(i.requested_url,sitemap(["https://blog.ox0.uk/sitemap-posts.xml",

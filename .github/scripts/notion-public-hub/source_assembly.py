@@ -30,8 +30,9 @@ def doc_digest(doc,expected,source,now,*,article=False,mime=None):
     if article:
         h.require(ev.canonical(source,doc.requested_url)==expected
                   and ev.canonical(source,doc.final_url)==expected,"public article redirect/identity mismatch")
-        h.require(len(doc.raw)<=ev.MAX_HEAD_BYTES and b"</head>" in doc.raw.lower(),
-                  "incomplete public page head")
+        # The article parser called by article_heads verifies a parsed
+        # closing head tag; byte matching would reject valid HTML whitespace.
+        h.require(len(doc.raw)<=ev.MAX_HEAD_BYTES,"public page head over bound")
     else:
         h.require(doc.requested_url==doc.final_url==expected and urlsplit(expected).scheme=="https",
                   "public source endpoint redirect/identity mismatch")

@@ -7,7 +7,7 @@ from fake_seed_protocol import FakePage, Receipt, row_intent, digest
 from notion_response import NormalizedPage
 from scheduled_reconcile import (
     SeedOwnership, CurrentTarget, CadenceState, ManualRequest, RunSuccess,
-    plan_reconciliation, success_receipt_digest, target_observation_digest,
+    plan_reconciliation, success_receipt_digest, target_observation_digest, validate_schedule,
 )
 from test_fake_seed_protocol import make_plan, row, sign, uid, text
 
@@ -290,6 +290,23 @@ class ReconcileTests(unittest.TestCase):
             self.assert_status(self.plan(cadence=self.with_successes(s)),'NOT_DUE')
         old=success('calendar:2026-12-16',NOW-timedelta(days=16),self.prior['plan_digest'])
         self.assert_status(self.plan(cadence=self.with_successes(old)),'NOOP')
+
+    def test_calendar_receipt_requires_exact_scheduled_time(self):
+        slot_at=datetime.combine(NOW.date(),DUE_TIME)
+        for finished_at,expected in ((slot_at-timedelta(microseconds=1),"HOLD"),
+                                     (slot_at,"NOT_DUE"),
+                                     (slot_at+timedelta(microseconds=1),"NOT_DUE")):
+            with self.subTest(finished_at=finished_at):
+                receipt=success("calendar:2027-01-01",finished_at,self.prior["plan_digest"])
+                result=self.plan(cadence=self.with_successes(receipt))
+                self.assert_status(result,expected)
+                if expected=="HOLD":
+                    with self.assertRaisesRegex(ValueError,"calendar success precedes run slot"):
+                        validate_schedule(self.with_successes(receipt),NOW)
+        # An approved manual success is not a calendar receipt and can
+        # satisfy the same UTC day even before the configured slot.
+        manual=success("manual:"+uid(501),slot_at-timedelta(minutes=1),self.prior["plan_digest"])
+        self.assert_status(self.plan(cadence=self.with_successes(manual)),"NOT_DUE")
 
     def test_completed_manual_identity_cannot_replay_after_later_success(self):
         first=success('manual:'+uid(501),NOW-timedelta(hours=2),self.prior['plan_digest'])
