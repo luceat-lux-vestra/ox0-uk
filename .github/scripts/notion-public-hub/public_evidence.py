@@ -308,7 +308,11 @@ def parse_blog_feeds(ko_raw, en_raw, authoritative_urls, *, verified_guids=None,
 
 
 class QuartzHead(HTMLParser):
-    """Read only document head fields; body ignored and never projected."""
+    """Read only head fields; body fields never projected.
+
+    Check explicit encoding declarations in the supplied bounded markup,
+    even after head closure. This is not a browser encoding-sniffing parser.
+    """
     # This evidence reader accepts an explicit, unambiguous head subset.
     # Conditional/template content is not interpreted as document metadata.
     # HTMLParser is not an HTML5 tokenizer: certify only explicit metadata
@@ -487,6 +491,16 @@ class QuartzHead(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if self.head_closed:
+            # Encoding declarations can describe the document, not merely
+            # the head. Keep the same strict validation for recognized
+            # charset/Content-Type meta tags outside it, but never read
+            # body metadata into the title, canonical URL or dates.
+            if tag == "meta" and any(
+                key == "charset" or (key == "http-equiv" and value is not None
+                    and value.strip(" \t\n\r\f").lower() == "content-type")
+                for key,value in attrs
+            ):
+                self._check_encoding_declaration(*self.attrs(tag, attrs))
             return
         if tag == "body":
             # Even if a later explicit </head> would otherwise complete
@@ -538,6 +552,7 @@ class QuartzHead(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         if self.head_closed:
+            self.handle_starttag(tag, attrs)
             return
         require(self.in_head and tag in self.VOID_HEAD, "unexpected self-closing HTML head markup")
         self.handle_starttag(tag, attrs)

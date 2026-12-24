@@ -353,6 +353,24 @@ class QuartzTests(unittest.TestCase):
                 raw=head(url=url,title="Café").replace("<head>","<head>"+declaration)
                 with self.subTest(declaration=declaration),self.assertRaises(Blocked):
                     parse(raw.encode("utf-8"))
+    def test_encoding_declarations_after_head_do_not_change_projection(self):
+        for url,parse in ((EK,lambda raw:parse_quartz_head("EK",EK,raw)),
+                          (BLOG_KO,lambda raw:parse_blog_head(BLOG_KO,raw))):
+            for declaration in ("", '<meta charset="UTF-8">', '<meta charset=utf-8 />',
+                                '<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />'):
+                body=declaration+'<meta property="og:title" content="Different">'
+                raw=head(url=url,title="Café",body=body).encode("utf-8")
+                self.assertEqual(parse(raw).title,"Café")
+            for declaration in ('<meta charset="ISO-8859-1">','<meta charset="windows-1252" />',
+                                '<meta http-equiv="Content-Type" content="text/html; charset=US-ASCII" />'):
+                # A normal separately declared charset must agree with the
+                # supported UTF-8 input, regardless of head/body placement.
+                for position in ("after-head","body"):
+                    raw=head(url=url,title="Café",body=declaration if position=="body" else "")
+                    if position=="after-head":
+                        raw=raw.replace("</head>","</head>"+declaration)
+                    with self.subTest(declaration=declaration,position=position),self.assertRaises(Blocked):
+                        parse(raw.encode("utf-8"))
     def test_all_admitted_head_start_tags_require_same_attribute_syntax(self):
         for url,parse in ((EK,lambda raw:parse_quartz_head("EK",EK,raw)),
                           (BLOG_KO,lambda raw:parse_blog_head(BLOG_KO,raw))):
