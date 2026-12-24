@@ -16,15 +16,22 @@ while leaving data ownership in each source system:
 
 ### Security & Privacy Boundaries
 
-- Strictly **4 static public files**: `index.html`, `styles.css`, `robots.txt`,
-  `sitemap.xml`.
+- Strictly **4 core static public files** (`index.html`, `styles.css`, `robots.txt`,
+  `sitemap.xml`) plus **verified static raster assets** under `assets/`
+  (`.jpg`, `.jpeg`, `.png`, `.webp`, `.avif`), each bounded in size, signature-verified,
+  referenced 1-to-1 by `<img src="assets/...">`, hashed into the SHA-256 manifest,
+  staged into Pages, and byte-verified live.
 - **Zero runtime JavaScript**: `<script>`, `<iframe>`, `<object>`, `<embed>`,
   and inline `on*` handlers are rejected fail-closed.
 - **Zero private or internal exposure**: Private repositories are dropped in
   memory during discovery and never logged, persisted, or rendered. Internal
-  homeserver/operations hosts
-  (`forbidden_hosts`) are rejected across raw text, percent-encoding, HTML
-  entities, and tag-split text.
+  homeserver/operations hosts (`forbidden_hosts`) are rejected across the four
+  curated text files (`index.html`, `styles.css`, `robots.txt`, `sitemap.xml`)
+  — including raw text, percent-encoding, HTML entities, CSS escapes, and
+  tag-split text. Committed static binary assets under `assets/` are validated
+  by allowlisted raster extension, byte cap, format header signature, 1-to-1
+  HTML reference matching, and exact SHA-256/live byte integrity rather than
+  binary metadata parsing.
 - **IndieWeb & Structured Data without `<script>`**: Author identity uses pure
   HTML Microformats2 (`h-card`), `rel="me"`, and Schema.org Microdata
   (`itemscope`/`itemtype="https://schema.org/Person"`).
@@ -131,8 +138,9 @@ Transitive dependencies can use bundled native code.
 - `Ox0.Site.Render` & `Ox0.Site.Contract` & `Ox0.Site.Staging`: Single-pass
   slot substitution (`{{OVERVIEW_METRICS}}`, `{{FOCUS_ITEMS}}`,
   `{{FEATURED_ITEMS}}`, `{{PUBLICATION_ITEMS}}`, `{{IMPACT_ITEMS}}`), dedicated
-  policy-only SafeShell rendering (`renderSafeShell`), strict 4-file contract
-  validation, and SHA-256 staging manifest.
+  policy-only SafeShell rendering (`renderSafeShell`), strict 4-core-file +
+  verified static raster asset contract validation (format signature, byte cap,
+  and 1-to-1 HTML reference matching), and full-bundle SHA-256 staging manifest.
 
 ### Layer 3 — Ephemeral State & Bootstrap Semantics
 
@@ -143,13 +151,15 @@ Transitive dependencies can use bundled native code.
   the previous observation. A different pairing starts at one.
 - **Two-Phase Focus Hysteresis State (`--state` / `--proposed-state`)**: Stored
   in GitHub Actions cache (`actions/cache/restore` + `actions/cache/save`).
-  For a pending deployment, fresh runs write candidate state and its four-file
-  manifest to `--proposed-state` without mutating the last committed `--state`.
-  Pages verifies the packaged bytes against the validated stage and proposal
-  before publishing. After publication, `verify-live` checks all four files
-  and rereads the index to detect a revision change during those reads before
-  promoting state. This is not an atomic CDN snapshot. Exact fresh no-op runs
-  and retention checks also reread the index after the companion files.
+  For a pending deployment, fresh runs write candidate state and its complete
+  staged bundle manifest (the four required core files plus any verified
+  `assets/*` entries) to `--proposed-state` without mutating the last committed
+  `--state`. Pages verifies the packaged bytes against the validated stage and
+  proposal before publishing. After publication, `verify-live` checks all four
+  core files plus every staged static asset and rereads the index to detect a
+  revision change during those reads before promoting state. This is not an
+  atomic CDN snapshot. Exact fresh no-op runs and retention checks also reread
+  the index after the companion files and referenced assets.
   A changed or unreachable closing index prevents an exact match and leaves
   committed Focus state intact.
   Failed uploads, deployments, or live read-backs leave committed state intact.

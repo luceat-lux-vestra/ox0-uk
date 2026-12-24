@@ -42,7 +42,7 @@ No Renovate configuration or bespoke auto-update bots are permitted.
     `workflow_dispatch`.
   - Runs `prove-and-test` → `curate-and-stage` (with required `EP_READ_TOKEN`
     and fail-closed retention gate) → `deploy` (`github-pages` environment) →
-    `verify-live` (exact 4-file byte read-back against `https://ox0.uk/`). Before publishing, the deployment job checks that the repository's Pages custom domain matches the canonical host in policy. Configure the custom domain in GitHub Pages settings, not in a fifth staged file.
+    `verify-live` (exact byte read-back across the four core files plus every staged static asset against `https://ox0.uk/`). Before publishing, the deployment job checks that the repository's Pages custom domain matches the canonical host in policy. Configure the custom domain in GitHub Pages settings, not in a root `CNAME` file.
   - Reuses cached GHCup toolchain, Cabal store/Hackage index, and
     `curation/dist-newstyle` artifacts keyed by Stackage LTS and `curation/`
     hashes for the ordinary build. Runs separate fresh baseline and negative
@@ -70,8 +70,9 @@ Verification covers six independent dimensions:
      valid internal fragment targets, and required canonical/navigation links.
    - *Design & manual review*: clean editorial light theme, WCAG AA contrast,
      and semantic `h-card` / `rel="me"` / Schema.org Microdata.
-6. **Publication & Regression**: Strict 4-file staging manifest, retention
-   safety on upstream outage, Cold Bootstrap support, and live byte read-back.
+6. **Publication & Regression**: Strict 4-core-file + verified `assets/` staging
+   manifest, retention safety on upstream outage, Cold Bootstrap support, and
+   exact live byte read-back across core files and referenced static assets.
 
 ## 4. Scoped Settings Verification (`EG #59`) & Portfolio Boundary (`EG #7`)
 

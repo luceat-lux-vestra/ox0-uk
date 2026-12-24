@@ -1,8 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Strict 4-file static public site contract validator.
+-- | Strict static public site contract validator.
 --
 -- Enforces fail-closed invariants by construction across @index.html@,
--- @styles.css@, @robots.txt@, and @sitemap.xml@:
+-- @styles.css@, @robots.txt@, @sitemap.xml@, and verified static raster images
+-- under @assets/@:
 --   * One leading HTML5 doctype and no other declarations or directives.
 --   * Zero JavaScript, zero inline event handlers, zero @<style>@ / @style=@.
 --   * Zero rawtext/RCDATA parser-differential elements (@<noembed>@, @<noframes>@,
@@ -12,14 +13,21 @@
 --     @\@media (... prefers-reduced-motion ...)@ query outside comments/strings.
 --   * Only local @url(#ident)@ fragment references in non-URL SVG/HTML attributes.
 --   * Zero @srcset@ / @imagesrcset@ multi-URL attributes; every URL attribute
---     validated via @network-uri@ ('parseStrictHttpsUri') or local allowlist.
---   * Zero internal operations host leakage (including HTML5 named/numeric entities
---     via @tagsoup@, CSS backslash escapes, percent-encoding via @http-types@, and
---     split-tag obfuscation).
+--     validated via @network-uri@ ('parseStrictHttpsUri') or strict local allowlist
+--     (including verified @assets/<name>.(jpg|jpeg|png|webp|avif)@ on @<img src>@).
+--   * Exact 1-to-1 match between local assets referenced in @index.html@ and
+--     bounded raster-verified bytes bundled in 'pasAssets'.
+--   * Zero internal operations host leakage across the four curated text files
+--     (including HTML5 named/numeric entities via @tagsoup@, CSS backslash
+--     escapes, percent-encoding via @http-types@, and split-tag obfuscation).
 --   * Strict XML Sitemap validation via @xml-conduit@ ('parseSitemapUrls').
 module Ox0.Site.Contract
   ( PublicArtifactSet (..)
   , ContractError (..)
+  , maxPublicAssets
+  , isValidAssetFileName
+  , isValidLocalAssetPath
+  , extractReferencedLocalAssets
   , containsForbiddenHost
   , validatePublicSite
   ) where
@@ -28,6 +36,7 @@ import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Char (chr, digitToInt, isAlphaNum, isAscii, isAsciiLower, isAsciiUpper, isDigit, isHexDigit)
+import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -40,15 +49,60 @@ import Ox0.Policy (Policy (..), PublicationsConfig (..), RuntimeLimits (..), Sit
 import Text.HTML.TagSoup (Tag (..), parseTags)
 import Text.HTML.TagSoup.Entity (lookupNamedEntity)
 
+maxPublicAssets :: Int
+maxPublicAssets = 16
+
 data PublicArtifactSet = PublicArtifactSet
   { pasIndexHtml  :: !ByteString
   , pasStylesCss  :: !ByteString
   , pasRobotsTxt  :: !ByteString
   , pasSitemapXml :: !ByteString
+  , pasAssets     :: !(Map.Map FilePath ByteString)
   } deriving (Eq, Show)
 
 newtype ContractError = ContractError { unContractError :: Text }
   deriving (Eq, Show)
+
+-- | Validate an allowlisted static raster filename inside @assets/@.
+isValidAssetFileName :: FilePath -> Bool
+isValidAssetFileName name =
+  let txt = T.pack name
+      low = T.toLower txt
+      allowedExt = any (`T.isSuffixOf` low) [".jpg", ".jpeg", ".png", ".webp", ".avif"]
+      noLeadingDot = case name of
+        (c:_) -> c /= '.'
+        []    -> False
+  in not (null name)
+       && null (drop 128 name)
+       && noLeadingDot
+       && all (\c -> isAscii c && (isAlphaNum c || c == '-' || c == '_' || c == '.')) name
+       && not (".." `T.isInfixOf` txt)
+       && allowedExt
+
+-- | Validate a canonical relative asset reference (@assets/<safe-name>.<ext>@).
+isValidLocalAssetPath :: Text -> Bool
+isValidLocalAssetPath raw =
+  case T.stripPrefix "assets/" raw of
+    Just fileName -> isValidAssetFileName (T.unpack fileName)
+    Nothing       -> False
+
+-- | Extract the sorted unique set of valid local @assets/*@ references from
+-- @index.html@ @<img src="...">@ tags for live snapshot verification.
+extractReferencedLocalAssets :: ByteString -> Either ContractError [FilePath]
+extractReferencedLocalAssets rawHtml = do
+  htmlTxt <- decodeUtf8Strict "index.html" rawHtml
+  let found = foldl' step Set.empty (parseTags htmlTxt)
+  when (Set.size found > maxPublicAssets) $
+    Left (ContractError "index.html references too many local assets")
+  pure (map T.unpack (Set.toAscList found))
+  where
+    step acc (TagOpen rawName rawAttrs)
+      | T.toLower rawName == "img" =
+          let attrs = [(T.toLower k, v) | (k, v) <- rawAttrs]
+          in case lookup "src" attrs of
+               Just srcVal | isValidLocalAssetPath srcVal -> Set.insert srcVal acc
+               _                                          -> acc
+    step acc _ = acc
 
 validatePublicSite :: Policy -> PublicArtifactSet -> Either ContractError ()
 validatePublicSite pol art = do
@@ -58,6 +112,9 @@ validatePublicSite pol art = do
   requireBoundedBytes maxB "styles.css"  (pasStylesCss art)
   requireBoundedBytes maxB "robots.txt"  (pasRobotsTxt art)
   requireBoundedBytes maxB "sitemap.xml" (pasSitemapXml art)
+  when (Map.size (pasAssets art) > maxPublicAssets) $
+    Left (ContractError "public bundle exceeds maximum static asset count")
+  mapM_ (uncurry (validateBundledAsset maxB)) (Map.toAscList (pasAssets art))
 
   htmlTxt   <- decodeUtf8Strict "index.html"  (pasIndexHtml art)
   cssTxt    <- decodeUtf8Strict "styles.css"  (pasStylesCss art)
@@ -70,9 +127,67 @@ validatePublicSite pol art = do
   forbidOpsHosts sp "sitemap.xml" smapTxt
 
   validateCssStrict cssTxt
-  validateHtml sp htmlTxt
+  referencedAssets <- validateHtml sp htmlTxt
+  let bundledAssets = Set.map T.pack (Map.keysSet (pasAssets art))
+      missingAssets = Set.difference referencedAssets bundledAssets
+      orphanAssets  = Set.difference bundledAssets referencedAssets
+  unless (Set.null missingAssets) $
+    Left (ContractError ("missing referenced public asset(s): " <> T.intercalate ", " (Set.toAscList missingAssets)))
+  unless (Set.null orphanAssets) $
+    Left (ContractError ("unreferenced public asset(s): " <> T.intercalate ", " (Set.toAscList orphanAssets)))
   validateSitemap pol (pasSitemapXml art)
   validateRobots sp robotsTxt
+
+validateBundledAsset :: Int -> FilePath -> ByteString -> Either ContractError ()
+validateBundledAsset maxB relPath bs = do
+  let relTxt = T.pack relPath
+  unless (isValidLocalAssetPath relTxt) $
+    Left (ContractError ("invalid public asset path: " <> relTxt))
+  requireBoundedBytes maxB relTxt bs
+  validateRasterAssetBytes relTxt bs
+
+validateRasterAssetBytes :: Text -> ByteString -> Either ContractError ()
+validateRasterAssetBytes relTxt bs =
+  let low = T.toLower relTxt
+      ok
+        | ".jpg" `T.isSuffixOf` low || ".jpeg" `T.isSuffixOf` low =
+            BS.pack [0xFF, 0xD8, 0xFF] `BS.isPrefixOf` bs
+        | ".png" `T.isSuffixOf` low =
+            BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] `BS.isPrefixOf` bs
+        | ".webp" `T.isSuffixOf` low =
+            BS.length bs >= 12 && BS.take 4 bs == "RIFF" && BS.take 4 (BS.drop 8 bs) == "WEBP"
+        | ".avif" `T.isSuffixOf` low =
+            isValidAvifFtyp bs
+        | otherwise = False
+  in unless ok $
+       Left (ContractError ("public asset failed raster signature check: " <> relTxt))
+
+-- | Verify a bounded ISO BMFF @ftyp@ box declaring an AVIF-specific brand
+-- (@avif@ or @avis@) as major brand or compatible brand (AOM AVIF v1.1.0).
+isValidAvifFtyp :: ByteString -> Bool
+isValidAvifFtyp bs =
+  case BS.unpack (BS.take 4 bs) of
+    [b0, b1, b2, b3]
+      | BS.length bs >= 16
+      , BS.take 4 (BS.drop 4 bs) == "ftyp" ->
+          let boxSize :: Integer
+              boxSize =
+                ((toInteger b0 * 256 + toInteger b1) * 256 + toInteger b2) * 256 + toInteger b3
+              major = BS.take 4 (BS.drop 8 bs)
+              compatLen = fromInteger (boxSize - 16) :: Int
+              compatBytes = BS.take compatLen (BS.drop 16 bs)
+              isAvifBrand b = b == "avif" || b == "avis"
+              hasAvifCompat rest
+                | BS.length rest < 4 = False
+                | otherwise =
+                    let (brand, next) = BS.splitAt 4 rest
+                    in isAvifBrand brand || hasAvifCompat next
+          in boxSize >= 16
+               && boxSize <= toInteger (BS.length bs)
+               && boxSize <= 4096
+               && (boxSize - 16) `mod` 4 == 0
+               && (isAvifBrand major || hasAvifCompat compatBytes)
+    _ -> False
 
 requireBoundedBytes :: Int -> Text -> ByteString -> Either ContractError ()
 requireBoundedBytes maxB name bs = do
@@ -220,7 +335,7 @@ stripCssImpl keepStrings = T.concat . reverse . go []
                   let (plain, next) = T.break (\ch -> ch == q || ch == '\\') r
                   in loop (plain : T.singleton c : acc) next
 
-validateHtml :: SitePolicy -> Text -> Either ContractError ()
+validateHtml :: SitePolicy -> Text -> Either ContractError (Set.Set Text)
 validateHtml sp htmlTxt = do
   -- Validate the literal declaration before TagSoup projects it into an
   -- ordinary tag record, discarding the original declaration syntax.
@@ -258,6 +373,7 @@ validateHtml sp htmlTxt = do
         ]
   unless (null brokenFragments) $
     Left (ContractError ("broken fragment link(s): " <> T.intercalate ", " brokenFragments))
+  pure (stLocalAssets st)
   where
     -- TagSoup loses declaration syntax. Skip only complete comments and
     -- quoted attribute values in start tags. The raw host check covers both.
@@ -328,6 +444,13 @@ validateHtml sp htmlTxt = do
             Left (ContractError ("empty or duplicate id: " <> ident))
           pure (Set.insert ident (stIds st))
 
+      assets' <- case (tag, lookup "src" attrs) of
+        ("img", Just srcVal) | isValidLocalAssetPath srcVal -> do
+          when (srcVal `Set.member` stLocalAssets st) $
+            Left (ContractError ("duplicate local asset reference: " <> srcVal))
+          pure (Set.insert srcVal (stLocalAssets st))
+        _ -> pure (stLocalAssets st)
+
       let relTokens = relTokensOf attrs
           links' = case (tag, lookup "href" attrs) of
             ("a", Just href)    -> Set.insert href (stLinks st)
@@ -347,6 +470,7 @@ validateHtml sp htmlTxt = do
       pure st
         { stIds         = ids'
         , stLinks       = links'
+        , stLocalAssets = assets'
         , stCanonicals  = canon'
         , stStylesheets = css'
         , stHasLang     = lang'
@@ -415,6 +539,8 @@ validateUrlAttr tag attrs k rawVal
   , k == "href"
   , fmap (T.words . T.toLower) (lookup "rel" attrs) == Just ["stylesheet"] =
       Right ()
+  | tag == "img" && k == "src" && isValidLocalAssetPath rawVal =
+      Right ()
   | Just frag <- T.stripPrefix "#" rawVal
   , not (T.null frag)
   , T.all (\c -> isAscii c && (isAlphaNum c || c == '-' || c == '_')) frag
@@ -429,6 +555,7 @@ validateUrlAttr tag attrs k rawVal
 data HtmlState = HtmlState
   { stIds         :: !(Set.Set Text)
   , stLinks       :: !(Set.Set Text)
+  , stLocalAssets :: !(Set.Set Text)
   , stCanonicals  :: ![Text]
   , stStylesheets :: ![Text]
   , stHasLang     :: !Bool
@@ -439,7 +566,7 @@ data HtmlState = HtmlState
   }
 
 initState :: HtmlState
-initState = HtmlState Set.empty Set.empty [] [] False 0 0 False []
+initState = HtmlState Set.empty Set.empty Set.empty [] [] False 0 0 False []
 
 validateSitemap :: Policy -> ByteString -> Either ContractError ()
 validateSitemap pol raw =

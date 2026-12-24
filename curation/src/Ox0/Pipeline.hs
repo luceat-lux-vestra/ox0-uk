@@ -46,10 +46,16 @@ import Ox0.Proof.Retention
   , decidePublication
   , decideRetention
   )
-import Ox0.Site.Contract (ContractError (..), PublicArtifactSet (..), validatePublicSite)
+import Ox0.Site.Contract
+  ( ContractError (..)
+  , PublicArtifactSet (..)
+  , extractReferencedLocalAssets
+  , validatePublicSite
+  )
 import Ox0.Site.Render (renderPublicSite, renderSafeShell)
 import Ox0.Site.Staging
   ( computeManifest
+  , loadOptionalAssetsDir
   , loadPublicArtifacts
   , publicFileNames
   , stagePublicArtifacts
@@ -139,7 +145,7 @@ runValidateSiteDir policyPath siteDir = do
   case ePol of
     Left err -> pure (Left err)
     Right (_, pol) -> do
-      eArt <- loadPublicArtifacts siteDir
+      eArt <- loadPublicArtifacts (rtMaxLiveFileBytes (polRuntime pol)) siteDir
       case eArt of
         Left err -> pure (Left err)
         Right art ->
@@ -208,7 +214,11 @@ validateCuratePaths policy template css stage committed proposed = do
   isolated <- validateAllStatePaths stage committed proposed
   case isolated of
     Left err -> pure (Left err)
-    Right () -> validateStateInputPaths [policy, template, css] [committed, proposed]
+    Right () -> do
+      assetsIso <- validateAllStatePaths (takeDirectory css </> "assets") committed proposed
+      case assetsIso of
+        Left err -> pure (Left err)
+        Right () -> validateStateInputPaths [policy, template, css] [committed, proposed]
 
 validateStateInputPaths :: [FilePath] -> [Maybe FilePath] -> IO (Either String ())
 validateStateInputPaths inputs outputs = do
@@ -321,10 +331,10 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
   case ePol of
     Left err -> pure (Left err)
     Right (digest, pol) -> do
-      eInputs <- readTemplateAndCss templatePath cssPath
+      eInputs <- readSiteInputs (rtMaxLiveFileBytes (polRuntime pol)) templatePath cssPath
       case eInputs of
         Left err -> pure (Left err)
-        Right (tmplTxt, cssBytes) -> do
+        Right (tmplTxt, cssBytes, siteAssets) -> do
           startedAt <- reGetTime env
           mPrevState <- loadPersistedState pol mStatePath
           -- Reserve time for live revalidation and staging within the end-to-end deadline.
@@ -358,14 +368,14 @@ runCurateAndStageIsolated policyPath templatePath cssPath stageDir mStatePath mP
 
               buildAndValidateNormal :: Either String PublicArtifactSet
               buildAndValidateNormal = do
-                normalArt <- renderPublicSite pol tmplTxt cssBytes siteData
+                normalArt <- renderPublicSite pol tmplTxt cssBytes siteAssets siteData
                 case validatePublicSite pol normalArt of
                   Left (ContractError msg) -> Left ("rendered site failed contract check: " <> T.unpack msg)
                   Right ()                 -> Right normalArt
 
               buildAndValidateSafeShell :: Either String PublicArtifactSet
               buildAndValidateSafeShell = do
-                shellArt <- renderSafeShell pol tmplTxt cssBytes
+                shellArt <- renderSafeShell pol tmplTxt cssBytes siteAssets
                 case validatePublicSite pol shellArt of
                   Left (ContractError msg) -> Left ("safe shell failed contract check: " <> T.unpack msg)
                   Right ()                 -> Right shellArt
@@ -496,8 +506,8 @@ collectionStatusLabel CollectionComplete        = "complete"
 collectionStatusLabel CollectionIncomplete      = "incomplete"
 collectionStatusLabel CollectionBudgetExhausted = "budget_exhausted"
 
-readTemplateAndCss :: FilePath -> FilePath -> IO (Either String (Text, BS.ByteString))
-readTemplateAndCss tmplPath cssPath = do
+readSiteInputs :: Int -> FilePath -> FilePath -> IO (Either String (Text, BS.ByteString, Map.Map FilePath BS.ByteString))
+readSiteInputs maxBytes tmplPath cssPath = do
   eTmpl <- try (BS.readFile tmplPath) :: IO (Either IOException BS.ByteString)
   case eTmpl of
     Left ex -> pure (Left ("cannot read template file " <> tmplPath <> ": " <> show ex))
@@ -508,7 +518,11 @@ readTemplateAndCss tmplPath cssPath = do
           eCss <- try (BS.readFile cssPath) :: IO (Either IOException BS.ByteString)
           case eCss of
             Left ex  -> pure (Left ("cannot read stylesheet " <> cssPath <> ": " <> show ex))
-            Right bs -> pure (Right (tmplTxt, bs))
+            Right bs -> do
+              eAssets <- loadOptionalAssetsDir maxBytes (takeDirectory cssPath </> "assets")
+              case eAssets of
+                Left err     -> pure (Left err)
+                Right assets -> pure (Right (tmplTxt, bs, assets))
 
 loadPersistedState :: Policy -> Maybe FilePath -> IO (Maybe PersistedFocusState)
 loadPersistedState _ Nothing = pure Nothing
@@ -573,29 +587,40 @@ fetchLiveSite phase pol env deadline = do
       isAbsent (Left _)  = False
       ok200 (Right r) | hresStatus r == 200 = Just r
       ok200 _                               = Nothing
-      mLive = do
+      mCore = do
         i <- ok200 rIdx
         c <- ok200 rCss
         r <- ok200 rRob
         s <- ok200 rSmp
-        let art = PublicArtifactSet (hresBody i) (hresBody c) (hresBody r) (hresBody s)
+        let coreArt = PublicArtifactSet (hresBody i) (hresBody c) (hresBody r) (hresBody s) Map.empty
             hdrMap = [(T.toLower (TE.decodeLatin1 k), v) | (k, v) <- hresHeaders i]
             mLastMod = lookup "last-modified" hdrMap >>= parseHttpDate
-        pure (art, mLastMod)
-  case mLive of
-    Just (art, mLastMod) ->
-      case validatePublicSite pol art of
-        Right () -> case phase of
-          InitialRead -> pure (LiveHealthy art mLastMod)
-          Revalidate -> do
-            -- A changed or missing closing index cannot attest a stable
-            -- bundle. Keep the same deadline and avoid deploying on drift.
-            closing <- getOne base
-            pure $ case ok200 closing of
-              Just response | hresBody response == pasIndexHtml art -> LiveHealthy art mLastMod
-              Just _ -> LiveUnreachable
-              Nothing -> LiveUnreachable
-        Left _   -> pure LiveUnhealthy
+        pure (coreArt, mLastMod)
+  case mCore of
+    Just (coreArt, mLastMod) ->
+      case extractReferencedLocalAssets (pasIndexHtml coreArt) of
+        Left _ -> pure LiveUnhealthy
+        Right assetPaths -> do
+          assetResponses <- mapM (\relPath -> getOne (base <> T.pack relPath)) assetPaths
+          case mapM ok200 assetResponses of
+            Just okAssets ->
+              let assetsMap = Map.fromList (zip assetPaths (map hresBody okAssets))
+                  art = coreArt { pasAssets = assetsMap }
+              in case validatePublicSite pol art of
+                   Right () -> case phase of
+                     InitialRead -> pure (LiveHealthy art mLastMod)
+                     Revalidate -> do
+                       -- A changed or missing closing index cannot attest a stable
+                       -- bundle. Keep the same deadline and avoid deploying on drift.
+                       closing <- getOne base
+                       pure $ case ok200 closing of
+                         Just response | hresBody response == pasIndexHtml art -> LiveHealthy art mLastMod
+                         Just _ -> LiveUnreachable
+                         Nothing -> LiveUnreachable
+                   Left _ -> pure LiveUnhealthy
+            Nothing
+              | any isTransient assetResponses -> pure LiveUnreachable
+              | otherwise -> pure LiveUnhealthy
     Nothing
       | all isAbsent responses -> pure LiveAbsent
       -- An isolated index 404 may be stale CDN evidence for a still-present
@@ -698,18 +723,22 @@ runVerifyLiveAndCommit policyPath stagedDir mProposedPath mCommitPath env = do
       case ePol of
         Left err -> pure (Left err)
         Right (_, pol) -> do
-          eArt <- loadPublicArtifacts stagedDir
+          let maxB = rtMaxLiveFileBytes (polRuntime pol)
+          eArt <- loadPublicArtifacts maxB stagedDir
           case eArt of
             Left err -> pure (Left err)
             Right art -> do
               let base = siteCanonicalUrl (polSite pol)
-                  maxB = rtMaxLiveFileBytes (polRuntime pol)
+                  assetExpected =
+                    [ (relPath, base <> T.pack relPath, bytes)
+                    | (relPath, bytes) <- Map.toAscList (pasAssets art)
+                    ]
                   expected =
                     [ ("index.html",  base,                  pasIndexHtml art)
                     , ("styles.css",  base <> "styles.css",  pasStylesCss art)
                     , ("robots.txt",  base <> "robots.txt",  pasRobotsTxt art)
                     , ("sitemap.xml", base <> "sitemap.xml", pasSitemapXml art)
-                    ]
+                    ] <> assetExpected
               if any (\(_, _, bytes) -> BS.length bytes > maxB) expected
                 then pure (Left "staged reference exceeds the live verification byte limit")
                 else do
@@ -739,7 +768,7 @@ runVerifyLiveAndCommit policyPath stagedDir mProposedPath mCommitPath env = do
         Right resp | hresStatus resp /= 200 ->
           pure (Left ("live HTTP " <> show (hresStatus resp) <> " for " <> name))
         Right resp | hresBody resp /= wantBytes ->
-          pure (Left ("live byte mismatch for " <> name <> " (" <> show (length publicFileNames) <> "-file contract)"))
+          pure (Left ("live byte mismatch for " <> name <> " (" <> show (length publicFileNames) <> "-core-file + assets contract)"))
         Right _ -> checkAll maxB rest
 
 promoteProposedState
@@ -764,7 +793,7 @@ runValidateProposedState policyPath stagedDir proposedPath = do
   case ePol of
     Left err -> pure (Left err)
     Right (_, pol) -> do
-      eArt <- loadPublicArtifacts stagedDir
+      eArt <- loadPublicArtifacts (rtMaxLiveFileBytes (polRuntime pol)) stagedDir
       case eArt of
         Left err -> pure (Left err)
         Right art -> fmap void (readBoundProposedState pol art proposedPath)
