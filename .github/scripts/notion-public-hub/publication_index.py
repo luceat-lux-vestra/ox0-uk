@@ -3,7 +3,7 @@ Input snapshots are synthetic, independently verified public source reports.
 Visible values are metadata only; ledger retains stable identity privately.
 """
 from dataclasses import dataclass
-from datetime import datetime
+from public_date_contract import parse_public_iso
 from uuid import UUID
 from seed_plan import Blocked, require, digest
 from hub_projection import (Blocked as ProjectionBlocked, KNOWN_HOSTS,
@@ -34,11 +34,10 @@ def canonical(source,url):
         raise Blocked("noncanonical public URL") from None
 
 def verified_date(v):
-    if not v:return ""
+    if v in ("",None):return ""
     try:
-        require(isinstance(v,str) and datetime.fromisoformat(v.replace("Z","+00:00")).tzinfo is not None,
-                "invalid public date")
-    except (TypeError,ValueError,AttributeError):raise Blocked("invalid public date") from None
+        parse_public_iso(v)
+    except (TypeError,ValueError,AttributeError,OverflowError):raise Blocked("invalid public date") from None
     return v
 
 @dataclass(frozen=True)

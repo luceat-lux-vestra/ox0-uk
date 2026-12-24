@@ -12,6 +12,7 @@ import json
 import re
 from urllib.parse import urlsplit, unquote
 from public_url_contract import MAX_PUBLIC_URL, encode_public_url
+from public_date_contract import parse_public_iso
 import unicodedata
 from uuid import UUID
 
@@ -38,7 +39,6 @@ SHA=re.compile(r"[a-f0-9]{64}")
 REPO=re.compile(r"[A-Za-z0-9_.-]+")
 TOKEN=re.compile(r"[A-Za-z0-9._~%+!:-]{1,128}")
 OPAQUE_GUID=re.compile(r"(?:[a-f0-9]{24}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})")
-ISO_DATE=re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})")
 
 class Blocked(ValueError):
     """Messages are fixed categories; do not interpolate private input."""
@@ -84,10 +84,7 @@ def exact_public_date(v):
         return None
     try:
         v=public_text(v,max_len=64)
-        require(ISO_DATE.fullmatch(v) is not None,"invalid date format")
-        dt=datetime.fromisoformat(v.replace("Z","+00:00"))
-        require(dt.utcoffset() is not None,"unverified date timezone")
-        return dt.astimezone(timezone.utc).isoformat(timespec="auto").replace("+00:00","Z")
+        return parse_public_iso(v).isoformat(timespec="auto").replace("+00:00","Z")
     except (ValueError,TypeError,OverflowError):
         raise Blocked("invalid public date") from None
 

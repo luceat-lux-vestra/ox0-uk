@@ -5,8 +5,8 @@ complete anonymous HTTPS source reads. This module never fetches URLs,
 traverses redirects, reads repositories or handles credentials.
 """
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
+from datetime import datetime
+from public_date_contract import parse_public_iso, parse_public_rss
 from html import unescape
 from html.entities import html5
 from html.parser import HTMLParser
@@ -28,7 +28,6 @@ MAX_GUID = 256
 SITEMAP_NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
 LANG = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z")
 OPAQUE_GUID = re.compile(r"(?:[0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\Z")
-ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z")
 
 
 @dataclass(frozen=True)
@@ -192,20 +191,15 @@ def classify_sitemap(source, urls, *, r2a_routes=None):
 
 
 def iso_utc(value):
-    require(isinstance(value, str) and bool(ISO_DATE.fullmatch(value)),
-            "invalid public ISO date")
     try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    except (ValueError, OverflowError):
+        return parse_public_iso(value).isoformat().replace("+00:00", "Z")
+    except (ValueError, TypeError, AttributeError, OverflowError):
         raise Blocked("invalid public ISO date") from None
 
 
 def rss_utc(value):
     try:
-        dt = parsedate_to_datetime(value)
-        require(dt.tzinfo is not None, "RSS date lacks timezone")
-        return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        return parse_public_rss(value).isoformat().replace("+00:00", "Z")
     except (ValueError, TypeError, AttributeError, OverflowError):
         raise Blocked("invalid public RSS date") from None
 
