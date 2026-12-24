@@ -242,13 +242,25 @@ def _visibility(value):
 
 
 def _property_segment(value):
-    # Notion short property IDs may already contain URL escapes. Preserve
-    # valid escapes; fail closed on malformed or ambiguous path separators.
+    # Notion returns opaque, URL-encoded property identifiers. A documented
+    # identifier contains canonical escaped backslashes inside the ID; preserve
+    # those escapes as one reviewed URI segment, never raw path separators.
+    # https://developers.notion.com/reference/property-object
     h.require(isinstance(value,str) and h.TOKEN.fullmatch(value) and
               not re.search(r"%(?![0-9A-Fa-f]{2})",value), "invalid property path identity")
-    decoded=unquote(value,errors="strict")
-    h.require(decoded not in {".",".."} and not any(x in decoded for x in ("/","\\","?","#","%"))
+    try:
+        decoded=unquote(value,errors="strict")
+    except UnicodeError:
+        raise h.Blocked("invalid property path identity") from None
+    h.require(decoded not in {".",".."} and not any(x in decoded for x in ("/","?","#","%"))
               and all(ord(x)>=32 and ord(x)!=127 for x in decoded), "ambiguous property path identity")
+    if "\\" in decoded:
+        # Only the canonical, already-encoded opaque form is supported.
+        # No leading/trailing separator or dot segment, even after decoding.
+        h.require(value==quote(decoded,safe="") and not decoded.startswith("\\")
+                  and not decoded.endswith("\\")
+                  and not any(part in {".",".."} for part in decoded.split("\\")),
+                  "ambiguous property path identity")
     return quote(value,safe="%")
 
 

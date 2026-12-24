@@ -276,9 +276,18 @@ class OfficialFixtureAdapter:
         self.now=now;self.targets=deepcopy(plan["targets"]);self.revision=plan["expected_revision"]
         self.head_verified=self.source_verified=self.identities_verified=self.complete_archive_all=True
         b=transport.boundary
-        checked_targets,_,boundary_revision=hp.target_properties(b,now)
+        checked_targets,_,boundary_revision=hp.target_properties(b,now,must_empty=False)
         hp.require(checked_targets==self.targets and hp.digest(boundary_revision)==authority.boundary_digest,
                    "approved synthetic boundary evidence differs")
+        # The original empty-draft witness remains valid for a restart. A
+        # refreshed nonempty boundary must describe exactly the known
+        # receipt-backed inventory; the independent snapshot below the
+        # protocol preflight still verifies current membership and content.
+        boundary_ids={(t.name,pid) for t in b.targets for pid in hp.verified_pages(
+            t.pages,t.source_id,hp.MAX_PROJECTS if t.name=="Projects" else hp.MAX_PUBLICATIONS,must_empty=False)}
+        if boundary_ids:
+            receipt_ids={(r.intent.catalog,r.page_id) for r in ledger.receipts.values()}
+            hp.require(boundary_ids==receipt_ids,"refreshed boundary inventory differs from receipts")
         # Validate every proposed public URL against the independently reviewed
         # authority before any create, including a never-before-observed release.
         sources={t.name:t.source for t in b.targets}

@@ -7,6 +7,8 @@ traverses redirects, reads repositories or handles credentials.
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from html import unescape
+from html.entities import html5
 from html.parser import HTMLParser
 import re
 import unicodedata
@@ -312,11 +314,93 @@ class QuartzHead(HTMLParser):
         self.meta = {}
         self.canonical = None
 
+    # This restricted lexer is for evidence-bearing start attributes only;
+    # it validates the callback's raw token and attribute boundaries without
+    # trying to recover malformed HTML or implement an HTML5 tree builder.
+    HTML_SPACE = frozenset(" \t\n\r\f")
+    ATTR_NAME = re.compile(r"[A-Za-z_:][A-Za-z0-9_.:-]*")
+    UNQUOTED_VALUE = re.compile(r"""[^ \t\n\r\f"'`=<>\x00]+""")
+    CHAR_REF = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]*);")
+
+    def _spaces(self, raw, i):
+        while i < len(raw) and raw[i] in self.HTML_SPACE:
+            i += 1
+        return i
+
     @staticmethod
-    def attrs(attrs):
+    def _tag_end(raw, i):
+        return ((i == len(raw) - 1 and raw[i] == ">")
+                or (i == len(raw) - 2 and raw.startswith("/>", i)))
+
+    def attrs(self, tag, attrs):
         values = dict(attrs)
         require(len(values) == len(attrs), "duplicate HTML metadata attribute")
-        return values
+        raw = self.get_starttag_text()
+        match = re.match(r"<([A-Za-z][A-Za-z0-9:-]*)", raw)
+        require(match is not None and match[1].lower() == tag,
+                "unsupported HTML metadata tag syntax")
+        i = match.end()
+        literals = {}
+        while True:
+            after_space = self._spaces(raw, i)
+            if self._tag_end(raw, after_space):
+                break
+            require(after_space > i, "missing HTML metadata attribute separator")
+            name = self.ATTR_NAME.match(raw, after_space)
+            require(name is not None, "unsupported HTML metadata attribute name")
+            key = name[0].lower()
+            require(key not in literals, "duplicate HTML metadata attribute")
+            i = name.end()
+            j = self._spaces(raw, i)
+            literal = None
+            if j < len(raw) and raw[j] == "=":
+                j = self._spaces(raw, j + 1)
+                require(j < len(raw), "missing HTML metadata attribute value")
+                if raw[j] in {"'", '"'}:
+                    end = raw.find(raw[j], j + 1)
+                    require(end != -1, "unterminated HTML metadata attribute")
+                    literal = raw[j + 1:end]
+                    i = end + 1
+                else:
+                    match = self.UNQUOTED_VALUE.match(raw, j)
+                    require(match is not None, "unsupported HTML metadata attribute value")
+                    literal = match[0]
+                    i = match.end()
+            literals[key] = literal
+        require(set(literals) == set(values), "ambiguous HTML metadata attribute boundary")
+        return values, literals
+
+    def _checked_attr(self, values, literals, key):
+        raw = literals.get(key)
+        if raw is None:
+            require(values.get(key) is None, "ambiguous HTML metadata attribute")
+            return None
+        # HTMLParser's generic unescape is not the HTML5 attribute state.
+        # Admit only complete, known semicolon-terminated references, never
+        # ambiguous escapes or unescaped ampersands in evidence values.
+        i = 0
+        while True:
+            start = raw.find("&", i)
+            if start == -1:
+                break
+            match = self.CHAR_REF.match(raw, start)
+            require(match is not None, "unsupported HTML metadata character reference")
+            reference = match[0]
+            if reference.startswith("&#"):
+                digits = reference[2:-1]
+                number = int(digits[1:], 16) if digits[0] in "xX" else int(digits)
+                require(0x20 <= number <= 0x10FFFF and not 0x7F <= number <= 0x9F
+                        and not 0xD800 <= number <= 0xDFFF
+                        and not 0xFDD0 <= number <= 0xFDEF
+                        and (number & 0xFFFF) not in {0xFFFE,0xFFFF},
+                        "unsupported HTML metadata numeric reference")
+            else:
+                require(reference[1:] in html5, "unknown HTML metadata character reference")
+            i = match.end()
+        decoded = unescape(raw)
+        require(decoded == values.get(key) and "\x00" not in raw and "\r" not in raw,
+                "ambiguous HTML metadata attribute value")
+        return decoded
 
     def _offset(self):
         line, column = self.getpos()
@@ -370,8 +454,8 @@ class QuartzHead(HTMLParser):
         if tag == "html":
             require(not self.html_seen and not self.head_seen, "ambiguous HTML root")
             self.html_seen = True
-            values = self.attrs(attrs)
-            self.language = values.get("lang")
+            values, literals = self.attrs(tag, attrs)
+            self.language = self._checked_attr(values, literals, "lang")
         elif tag == "head":
             require(self.html_seen and not self.head_seen, "ambiguous HTML head")
             self.head_seen = self.in_head = True
@@ -387,20 +471,25 @@ class QuartzHead(HTMLParser):
                 require(not self.title_seen, "duplicate HTML title")
                 self.title_seen = self.in_title = True
             elif tag == "link":
-                values = self.attrs(attrs)
-                if "canonical" in (values.get("rel") or "").casefold().split():
-                    require(self.canonical is None and bool(values.get("href")),
+                values, literals = self.attrs(tag, attrs)
+                rel = self._checked_attr(values, literals, "rel") or ""
+                tokens = re.split(r"[ \t\n\r\f]+", rel)
+                if any(re.fullmatch("canonical", token, flags=re.IGNORECASE | re.ASCII)
+                       for token in tokens):
+                    href = self._checked_attr(values, literals, "href")
+                    require(self.canonical is None and bool(href),
                             "duplicate/missing HTML canonical")
-                    self.canonical = values["href"]
+                    self.canonical = href
             elif tag == "meta":
-                values = self.attrs(attrs)
-                keys = [values[k] for k in ("property", "name")
-                        if values.get(k) in {"og:title", "og:url", "article:published_time", "article:modified_time"}]
+                values, literals = self.attrs(tag, attrs)
+                keys = [v for v in (self._checked_attr(values, literals, k) for k in ("property", "name"))
+                        if v in {"og:title", "og:url", "article:published_time", "article:modified_time"}]
                 if keys:
+                    content = self._checked_attr(values, literals, "content")
                     require(len(keys) == 1 and keys[0] not in self.meta
-                            and values.get("content") is not None,
+                            and content is not None,
                             "duplicate/missing HTML metadata")
-                    self.meta[keys[0]] = values["content"]
+                    self.meta[keys[0]] = content
         else:
             raise Blocked("unexpected markup before HTML head")
 

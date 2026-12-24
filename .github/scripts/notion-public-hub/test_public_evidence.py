@@ -307,6 +307,32 @@ class QuartzTests(unittest.TestCase):
             with self.assertRaises(Blocked):
                 parse(raw.replace("Consensus","Consensus<!-- note -->",1))
 
+    def test_metadata_attributes_require_unambiguous_references(self):
+        for url,parse in (("https://ek.ox0.uk/concepts/a&topic",lambda u,v:parse_quartz_head("EK",u,v)),
+                          ("https://blog.ox0.uk/a&topic",parse_blog_head)):
+            raw=head(url=url,title="A&amp;B")
+            for entity in ("&amp;","&#38;","&#x26;"):
+                html=raw.replace(url,url.replace("&",entity)).replace('rel="canonical"',"rel=canonical")
+                record=parse(url,html)
+                self.assertEqual(record.canonical_url,url)
+                self.assertEqual(record.title,"A&B")
+            # Raw ampersands or unknown references are unsupported in
+            # evidence values even if a lenient parser returns a string.
+            with self.assertRaises(Blocked):parse(url,raw)
+            with self.assertRaises(Blocked):
+                parse(url,raw.replace(url,url.replace("&","&unknown;")))
+            good=raw.replace(url,url.replace("&","&amp;"))
+            with self.assertRaises(Blocked):
+                parse(url,good.replace('property="og:url"','property="og:url&unknown;"'))
+            with self.assertRaises(Blocked):
+                parse(url,good.replace('rel="canonical" href=', 'rel="canonical"href='))
+            self.assertEqual(parse(url,good.replace('rel="canonical"','rel="alternate \t CANONICAL"')).canonical_url,url)
+            with self.assertRaises(Blocked):
+                parse(url,good.replace('rel="canonical"','rel="alternate&nbsp;canonical"'))
+            for invalid_reference in ("&#xFDD0;","&#65535;","&#x1FFFF;"):
+                with self.subTest(reference=invalid_reference),self.assertRaises(Blocked):
+                    parse(url,good.replace('content="A&amp;B"',f'content="A{invalid_reference}B"'))
+
     def test_timezone_and_fraction_order(self):
         record = parse_quartz_head("EK", EK, head(published="2026-12-23T23:00:00+09:00",
                                                    revised="2026-12-23T14:00:00.1Z"))

@@ -374,6 +374,15 @@ class ProtectedReaderIntegrationTests(TestCase):
             with self.assertRaises(h.Blocked):_property_segment(prop)
         self.assertEqual(_property_segment("A%5BB%5D"),"A%5BB%5D")
         self.assertEqual(_property_segment("p:4"),"p%3A4")
+    def test_documented_opaque_property_id_preserved_in_reviewed_scope(self):
+        documented="f%5C%5C%3Ap"
+        self.assertEqual(_property_segment(documented),documented)
+        targets=deepcopy(self.plan["targets"])
+        targets["Projects"]["properties"]["Language"]=documented
+        scope=reviewed_scope(targets,self.roots,self.option_digest)
+        self.assertEqual(scope.targets["Projects"]["properties"]["Language"],documented)
+        self.assertNotIn("\\",_property_segment(documented))
+
     def test_transport_error_sanitized_and_no_retry(self):
         calls=[]
         def bad(*args):

@@ -138,6 +138,35 @@ class OfficialIntegration(TestCase):
         with DurableLedger.open(self.path) as ledger:
             result=self.run_fake(t2,ledger,execute=True)
             self.assertEqual((result["confirmed"],result["create_calls"]),(57,56))
+    def test_refreshed_boundary_inventory_must_match_known_receipts(self):
+        t=FixtureTransport(self.plan,self.boundary)
+        with DurableLedger.create(self.path) as ledger:
+            with self.assertRaises(hp.Blocked):
+                self.run_fake(t,ledger,execute=True,event_fault=Fault("after_receipt","interrupt",1))
+            self.assertEqual(len(ledger.receipts),1);self.assertIsNone(ledger.pending)
+        # Model a refreshed, independently normalized query inventory.
+        refreshed=[]
+        for target in self.boundary.targets:
+            rows=[{"object":"page","id":p["id"],"in_trash":p["in_trash"],"public_url":p["public_url"],
+                   "parent":{"type":"data_source_id","data_source_id":target.source_id}}
+                  for p in t.pages if p["parent"]["data_source_id"]==target.source_id]
+            response={"object":"list","has_more":False,"next_cursor":None,"results":rows}
+            refreshed.append(replace(target,pages=(hp.QueryPage(None,"all",response),)))
+        boundary=replace(self.boundary,targets=tuple(refreshed))
+        with DurableLedger.open(self.path) as ledger:
+            before=self.path.read_bytes()
+            foreign=deepcopy(boundary)
+            populated=next(x for x in foreign.targets if x.pages[0].response["results"])
+            samples=populated.pages[0].response["results"]
+            samples.append(dict(samples[0],id=uid(9001)))
+            denied=FixtureTransport(self.plan,foreign,pages=t.pages)
+            with self.assertRaises(hp.Blocked):self.run_fake(denied,ledger,execute=True)
+            self.assertEqual(denied.create_calls,0);self.assertEqual(self.path.read_bytes(),before)
+            self.assertIsNone(ledger.pending);self.assertEqual(len(ledger.receipts),1)
+            current=FixtureTransport(self.plan,boundary,pages=t.pages)
+            result=self.run_fake(current,ledger,execute=True)
+            self.assertEqual((result["confirmed"],result["create_calls"]),(57,56))
+
     def test_actual_read_shape_option_change_and_boundary_content_drift_block(self):
         for idx,kind in enumerate(("color","paragraph"),start=1):
             t=FixtureTransport(self.plan,self.boundary)
