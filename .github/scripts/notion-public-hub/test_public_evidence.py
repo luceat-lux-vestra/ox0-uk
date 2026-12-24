@@ -285,6 +285,28 @@ class QuartzTests(unittest.TestCase):
             with self.assertRaises(Blocked):
                 parse(unsupported)
 
+    def test_ordinary_comments_and_doctype_preserve_metadata(self):
+        for parse,raw in ((lambda v:parse_quartz_head("EK",EK,v),head()),
+                          (lambda v:parse_blog_head(BLOG_KO,v),head(url=BLOG_KO,lang="ko"))):
+            ordinary=raw.replace("<!doctype html>","<!DOCTYPE HTML >\n<!-- outer note -->\r\n")
+            ordinary=ordinary.replace("<head>","<head>\n<!-- normal note\nsecond line -->")
+            ordinary=ordinary.replace("</head>","<!-- ordinary -- divider --></head>")
+            self.assertEqual(parse(ordinary),parse(raw))
+
+    def test_unsupported_comment_and_declaration_forms_fail_closed(self):
+        for parse,raw in ((lambda v:parse_quartz_head("EK",EK,v),head()),
+                          (lambda v:parse_blog_head(BLOG_KO,v),head(url=BLOG_KO,lang="ko"))):
+            for markup in ("<!--> sample -->","<!-- sample -- >",
+                           "<!-- sample --!> note -->","<![CDATA[sample]]>",
+                           "<!sample>","<?sample?>","<!DOCTYPE html>",
+                           "<![sample]>"):
+                with self.subTest(markup=markup),self.assertRaises(Blocked):
+                    parse(raw.replace("<head>","<head>"+markup))
+            with self.assertRaises(Blocked):
+                parse(raw.replace("</head>","</ head>"))
+            with self.assertRaises(Blocked):
+                parse(raw.replace("Consensus","Consensus<!-- note -->",1))
+
     def test_timezone_and_fraction_order(self):
         record = parse_quartz_head("EK", EK, head(published="2026-12-23T23:00:00+09:00",
                                                    revised="2026-12-23T14:00:00.1Z"))

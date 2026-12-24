@@ -261,6 +261,7 @@ class OfficialFixtureAdapter:
         hp.require(type(transport) is FixtureTransport and type(ledger) is DurableLedger
                    and type(authority) is LocalSeedAuthority and authority.local_simulation_only is True
                    and authority.owner_scope_attested is True and authority.plan_digest==plan["plan_digest"]
+                   and transport.plan_digest==plan["plan_digest"]
                    and authority.expected_revision==plan["expected_revision"]
                    and hp.is_sha(authority.boundary_digest),"exact local synthetic authority required")
         hp.require(ledger.private and ledger.durable and ledger.exclusive,"open local ledger required")
@@ -329,8 +330,9 @@ class OfficialFixtureAdapter:
         return None   # no URL/title adoption; caller detects unknown ID
 
     def snapshot(self):
-        hp.require(self.transport.revision==self.revision and self.transport.targets==self.targets,
-                   "synthetic source/target revision drift")
+        hp.require(self.transport.plan_digest==self.plan["plan_digest"]
+                   and self.transport.revision==self.revision and self.transport.targets==self.targets,
+                   "synthetic plan/source/target revision drift")
         b=self.transport.boundary
         landing=self.transport.request("GET",f"/pages/{b.landing_id}")
         children=_read_all(lambda params:self.transport.request("GET",f"/blocks/{b.landing_id}/children",params=params),

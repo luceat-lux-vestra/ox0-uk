@@ -8,8 +8,9 @@ from uuid import uuid5,NAMESPACE_URL
 import hub_projection as hp
 from durable_ledger import DurableLedger
 from fake_seed_protocol import Fault,FakeSeedAdapter,FakeLedger,_simulate_checked
-from official_fixture_adapter import FixtureTransport,LocalSeedAuthority,simulate_official_seed,read_normalized_page,_read_all
+from official_fixture_adapter import FixtureTransport,LocalSeedAuthority,OfficialFixtureAdapter,simulate_official_seed,read_normalized_page,_read_all
 from test_hub_projection import NOW,uid,source_fixture,boundary_fixture
+from test_fake_seed_protocol import sign,text
 import test_source_assembly as source_fixtures
 
 RELEASE_HOSTS={"Books":("books.example.test",),"Research":("papers.example.test",)}
@@ -72,6 +73,40 @@ class OfficialIntegration(TestCase):
             repeat=self.run_fake(t2,ledger,execute=True)
             self.assertEqual(repeat["create_calls"],0)
             self.assertEqual(repeat["confirmed"],57)
+    def test_transport_plan_binding_checked_before_intent(self):
+        previous=deepcopy(self.plan)
+        row=previous["rows"][0]
+        prop_id=previous["targets"][row["catalog"]]["properties"]["Language"]
+        row["properties"][prop_id]={"rich_text":text("Synthetic old language")}
+        sign(previous,row_index=0)
+        self.assertNotEqual(previous["plan_digest"],self.plan["plan_digest"])
+        self.assertEqual(previous["expected_revision"],self.plan["expected_revision"])
+        self.assertEqual(previous["targets"],self.plan["targets"])
+        stale=FixtureTransport(previous,self.boundary)
+        with DurableLedger.create(self.path) as ledger:
+            before=self.path.read_bytes()
+            with self.assertRaises(hp.Blocked):
+                self.run_fake(stale,ledger,execute=True)
+            self.assertEqual(stale.read_calls,0)
+            self.assertEqual(stale.create_calls,0)
+            self.assertEqual(self.path.read_bytes(),before)
+            self.assertIsNone(ledger.pending)
+            self.assertEqual(ledger.receipts,{})
+            self.assertIsNone(ledger.binding)
+            # Recheck mutable synthetic transport identity at snapshot,
+            # not only once in the adapter constructor.
+            valid=FixtureTransport(self.plan,self.boundary)
+            adapter=OfficialFixtureAdapter(self.plan,valid,ledger,self.authority,now=NOW)
+            valid.plan_digest=previous["plan_digest"]
+            with self.assertRaisesRegex(hp.Blocked,"synthetic plan/source/target revision drift"):
+                _simulate_checked(self.plan,adapter,ledger,execute=True)
+            self.assertEqual(valid.read_calls,0)
+            self.assertEqual(valid.create_calls,0)
+            self.assertEqual(self.path.read_bytes(),before)
+            self.assertIsNone(ledger.pending)
+            self.assertEqual(ledger.receipts,{})
+            self.assertIsNone(ledger.binding)
+
     def test_uncertain_503_commit_stops_and_never_replays(self):
         t=FixtureTransport(self.plan,self.boundary,fault="503_committed")
         with DurableLedger.create(self.path) as ledger:

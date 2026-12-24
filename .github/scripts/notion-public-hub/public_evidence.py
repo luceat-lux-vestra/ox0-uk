@@ -287,11 +287,20 @@ class QuartzHead(HTMLParser):
     """Read only document head fields; body ignored and never projected."""
     # This evidence reader accepts an explicit, unambiguous head subset.
     # Conditional/template content is not interpreted as document metadata.
+    # HTMLParser is not an HTML5 tokenizer: certify only explicit metadata
+    # markup, ordinary comments and the simple HTML5 doctype, not recovery
+    # syntax or opaque declarations. Both Blog and Quartz use this subset.
     VOID_HEAD = frozenset({"base", "link", "meta"})
     RAW_HEAD = frozenset({"script", "style"})
 
-    def __init__(self):
+    def __init__(self, document):
         super().__init__(convert_charrefs=True)
+        # getpos() points to the callback's opening character, with line
+        # numbering based on LF. Keep the bounded input to verify exact
+        # token delimiters rather than accepting lenient parser callbacks.
+        self.document = document
+        self.line_starts = [0] + [m.end() for m in re.finditer("\n", document)]
+        self.doctype_seen = False
         self.html_seen = False
         self.in_head = self.head_seen = self.head_closed = False
         self.in_title = False
@@ -308,6 +317,47 @@ class QuartzHead(HTMLParser):
         values = dict(attrs)
         require(len(values) == len(attrs), "duplicate HTML metadata attribute")
         return values
+
+    def _offset(self):
+        line, column = self.getpos()
+        return self.line_starts[line - 1] + column
+
+    def _ordinary_markup_context(self):
+        require(not self.in_title and self.raw_head is None,
+                "unsupported markup in HTML text element")
+
+    def handle_comment(self, data):
+        if self.head_closed:
+            return
+        self._ordinary_markup_context()
+        offset = self._offset()
+        # Only the ordinary, explicitly delimited HTML comment grammar is
+        # accepted. Reject parser recovery/bogus comments or ambiguous
+        # comment content; HTML5 and HTMLParser recover differently.
+        require(self.document.startswith("<!--" + data + "-->", offset)
+                and not data.startswith((">", "->"))
+                and not any(marker in data for marker in ("<!--", "-->", "--!>"))
+                and not data.endswith("<!-") and "\x00" not in data,
+                "unsupported HTML comment syntax")
+
+    def handle_decl(self, decl):
+        if self.head_closed:
+            return
+        self._ordinary_markup_context()
+        require(not self.html_seen and not self.head_seen and not self.doctype_seen
+                and re.fullmatch(r"doctype[ \t\n\r\f]+html[ \t\n\r\f]*",
+                                 decl, flags=re.IGNORECASE | re.ASCII) is not None
+                and self.document.startswith("<!" + decl + ">", self._offset()),
+                "unsupported HTML declaration")
+        self.doctype_seen = True
+
+    def unknown_decl(self, data):
+        if not self.head_closed:
+            raise Blocked("unsupported HTML marked declaration")
+
+    def handle_pi(self, data):
+        if not self.head_closed:
+            raise Blocked("unsupported HTML processing instruction")
 
     def handle_starttag(self, tag, attrs):
         if self.head_closed:
@@ -363,6 +413,9 @@ class QuartzHead(HTMLParser):
     def handle_endtag(self, tag):
         if self.head_closed:
             return
+        require(re.compile(r"</" + re.escape(tag) + r"[ \t\n\r\f]*>",
+                           flags=re.IGNORECASE | re.ASCII).match(self.document, self._offset()) is not None,
+                "unsupported HTML end tag syntax")
         if self.raw_head is not None:
             require(tag == self.raw_head, "ambiguous raw HTML head content")
             self.raw_head = None
@@ -399,11 +452,12 @@ class QuartzHead(HTMLParser):
 def _parse_article_head(source, expected_url, raw, *, require_dates):
     """Verify exact canonical URL and declared public document head metadata."""
     expected = canonical(source, expected_url)
-    doc = QuartzHead()
     try:
-        doc.feed(bounded_text(raw, MAX_HEAD_BYTES))
+        document = bounded_text(raw, MAX_HEAD_BYTES)
+        doc = QuartzHead(document)
+        doc.feed(document)
         doc.close()
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, AssertionError):
         raise Blocked("invalid Quartz head") from None
     require(doc.head_closed and doc.title_seen and doc.canonical is not None,
             "incomplete Quartz head")
