@@ -65,6 +65,14 @@ class SitemapTests(unittest.TestCase):
         for prefix in ("", '<?xml version="1.0" encoding="UTF-8"?>'):
             rss=(prefix+feed(BLOG_KO,title="Café")).encode("utf-8")
             self.assertEqual(parse_blog_rss(rss,"ko",[BLOG_KO])[0].title,"Café")
+    def test_xml_rejects_nul_and_unsupported_byte_order(self):
+        raw=sitemap(EK)
+        for encoding in ("utf-16-le","utf-16-be"):
+            with self.subTest(encoding=encoding),self.assertRaises(Blocked):
+                parse_sitemap("EK",raw.encode(encoding))
+        with self.assertRaises(Blocked):
+            parse_sitemap("EK",raw.replace("</loc>","\x00</loc>"))
+        self.assertEqual(parse_sitemap("EK",raw.encode("utf-8-sig")),(EK,))
     def test_dtd_and_entity_declarations_block(self):
         for raw in ('<!DOCTYPE urlset [<!ENTITY x "bad">]>' + sitemap(EK),
                     '<!ENTITY x "bad">' + sitemap(EK), sitemap(EK).encode("utf-16")):

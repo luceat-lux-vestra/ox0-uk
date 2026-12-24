@@ -122,6 +122,9 @@ def canonical(source, url, *, root=False):
 
 def parse_xml(raw):
     text = bounded_text(raw)
+    # XML 1.0 excludes NUL. Reject it before declaration validation or
+    # parser input, even when strict UTF-8 decoding itself accepts it.
+    require("\x00" not in text, "invalid public XML character")
     # UTF-8 only; DTD/entity declarations forbidden before ElementTree.
     require(not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.I),
             "unsafe XML declaration")
@@ -137,7 +140,7 @@ def parse_xml(raw):
         if encoding:
             require(encoding[2].lower() == "utf-8", "non-UTF-8 public XML declaration")
     try:
-        return ET.fromstring(text.encode("utf-8"))
+        return ET.fromstring(text.encode("utf-8"), parser=ET.XMLParser(encoding="utf-8"))
     except (ET.ParseError, ValueError):
         raise Blocked("invalid public XML") from None
 
