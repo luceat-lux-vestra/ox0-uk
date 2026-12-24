@@ -10,7 +10,8 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import re
-from urllib.parse import urlsplit, unquote, quote
+from urllib.parse import urlsplit, unquote
+from public_url_contract import MAX_PUBLIC_URL, encode_public_url
 import unicodedata
 from uuid import UUID
 
@@ -93,7 +94,7 @@ def exact_public_date(v):
 
 def canonical_public_url(url,hosts):
     try:
-        require(isinstance(url,str) and 0<len(url)<=2000,"invalid public URL")
+        require(isinstance(url,str) and 0<len(url)<=MAX_PUBLIC_URL,"invalid public URL")
         p=urlsplit(url)
         require(p.scheme=="https" and p.hostname in hosts and p.netloc==p.hostname
                 and not p.query and not p.fragment and "?" not in url and "#" not in url
@@ -109,10 +110,7 @@ def canonical_public_url(url,hosts):
                 and not any(unicodedata.category(c).startswith("C") for c in decoded)
                 and decoded.count("/")==p.path.count("/"),"ambiguous public path")
         # Normalise literal Unicode and escaped UTF-8 to the same URI.
-        path=quote(decoded,safe="/-._~!$&'()*+,;=:@").rstrip("/")
-        result=f"https://{p.hostname}{path}"
-        require(len(result)<=2000,"encoded public URL exceeds bound")
-        return result
+        return encode_public_url(p.hostname,decoded)
     except (ValueError,TypeError,AttributeError,UnicodeError):
         raise Blocked("invalid public URL") from None
 

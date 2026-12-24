@@ -145,6 +145,38 @@ class CurrentNormalizedIntegration(unittest.TestCase):
         with self.assertRaisesRegex(hp.Blocked,"duplicate canonical registry URL"):
             assemble_current(a,b,{**reg,("EK",iri):stable,("EK",uri):stable},NOW)
 
+    def test_inventory_acquisition_witness_before_freshness(self):
+        plan,b,_=fixture.official_fixture()
+        option_anchor=approved_options_digest(plan,b)
+        sources=source_fixtures.assembled_sources()
+        registry={(s.source,r["canonical_url"]):str(uuid5(NAMESPACE_URL,r["canonical_url"]))
+                  for s in sources for r in s.records if r["native_id"] is None}
+        def snapshot(captured_at):
+            boundary=replace(b,captured_at=captured_at)
+            return read_current_fixture(plan,FixtureTransport(plan,boundary),captured_at,
+                        expected_option_digest=option_anchor,sharing_state="DRAFT",
+                        approved_sharing_state="DRAFT",owner_sharing_verified=True,
+                        approved_root_block_ids=b.approved_root_block_ids)
+
+        fresh1=snapshot(NOW-hp.timedelta(minutes=1))
+        fresh2=snapshot(NOW)
+        self.assertEqual(fresh1.metadata_digest,fresh2.metadata_digest)
+        self.assertNotEqual(fresh1.acquisition_digest,fresh2.acquisition_digest)
+        a=CurrentProjectionRead(uid(81),source_fixture(),sources,fresh1)
+        z=CurrentProjectionRead(uid(82),source_fixture(),sources,fresh2)
+        proposal=assemble_current(a,z,registry,NOW)
+        self.assertEqual(proposal.inventory_captured_at,NOW)
+        self.assertEqual(proposal.captured_at,fresh1.captured_at)
+        self.assertEqual(current_target_from(proposal,fresh2).captured_at,fresh1.captured_at)
+
+        stale=snapshot(NOW-hp.timedelta(minutes=6))
+        with self.assertRaises(hp.Blocked):
+            assemble_current(replace(a,inventory=stale),z,registry,NOW)
+        with self.assertRaisesRegex(hp.Blocked,"unverified or changed current normalized inventory"):
+            assemble_current(replace(a,inventory=replace(stale,captured_at=NOW)),z,registry,NOW)
+        with self.assertRaises(hp.Blocked):
+            current_target_from(proposal,replace(fresh2,acquisition_digest=stale.acquisition_digest))
+
     def test_current_inventory_drift_and_proof_binding(self):
         plan,b,auth=fixture.official_fixture()
         option_anchor=approved_options_digest(plan,b)

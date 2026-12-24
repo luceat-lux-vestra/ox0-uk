@@ -78,6 +78,36 @@ class SitemapTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(Blocked):
                 canonical("EK", url)
 
+    def test_shared_canonical_path_contract_and_bounds(self):
+        import hub_projection as hp
+        from public_url_contract import MAX_PUBLIC_URL
+        host="ek.ox0.uk"
+        prefix=f"https://{host}/concepts/"
+        self.assertEqual(canonical("EK",f"https://{host}/",root=True),f"https://{host}/")
+        for suffix in ("ordinary~name-1", "문서%20name", "name!$&'()*+,;=:@/"):
+            with self.subTest(suffix=suffix):
+                source=canonical("EK",prefix+suffix)
+                self.assertEqual(canonical("EK",source),source)
+                self.assertEqual(hp.canonical_public_url(prefix+suffix,{host}),source)
+                self.assertEqual(hp.canonical_public_url(source,{host}),source)
+        for invalid in ("name[1]", "name{1}"):
+            with self.subTest(invalid=invalid), self.assertRaises(Blocked):
+                canonical("EK",prefix+invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(hp.Blocked):
+                hp.canonical_public_url(prefix+invalid,{host})
+        n, remainder=divmod(MAX_PUBLIC_URL-len(prefix),9)
+        literal=prefix+"한"*n+"a"*remainder
+        uri=canonical("EK",literal)
+        self.assertEqual(len(uri),MAX_PUBLIC_URL)
+        self.assertEqual(canonical("EK",uri),uri)
+        self.assertEqual(hp.canonical_public_url(literal,{host}),uri)
+        self.assertEqual(hp.canonical_public_url(uri,{host}),uri)
+        for invalid in (literal+"a",uri+"a"):
+            with self.assertRaises(Blocked):
+                canonical("EK",invalid)
+            with self.assertRaises(hp.Blocked):
+                hp.canonical_public_url(invalid,{host})
+
     def test_unicode_equivalent_paths_cannot_duplicate_rows(self):
         iri = "https://ek.ox0.uk/concepts/한글"
         uri = "https://ek.ox0.uk/concepts/%ED%95%9C%EA%B8%80"

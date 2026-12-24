@@ -3,7 +3,7 @@ No actual API/acquisition client, write/update/delete/publish, scheduler or
 persistent run claim. Factories are for deterministic synthetic fixtures.
 """
 from copy import deepcopy
-from dataclasses import asdict,dataclass
+from dataclasses import asdict,dataclass,replace
 from datetime import datetime,timedelta
 import hub_projection as hp
 from official_fixture_adapter import FixtureTransport,_read_all,read_normalized_page,checked_page_id
@@ -28,6 +28,7 @@ class CurrentInventory:
     sole_writer:bool
     option_metadata_unchanged_verified:bool
     extra_hosts:tuple=()
+    acquisition_digest:str=""
 
 
 def inventory_digest(inv):
@@ -49,6 +50,18 @@ def inventory_digest(inv):
                       "public_safe":inv.public_safe_attested,"sole_writer":inv.sole_writer,
                       "option_continuity":inv.option_metadata_unchanged_verified,
                       "pages":[asdict(p) for p in sorted(inv.pages,key=lambda p:p.page_id)]})
+
+
+def inventory_acquisition_digest(inv):
+    """Bind the acquisition time to content without changing content matching.
+
+    This is a consistency witness for the synthetic observation, not an
+    authentication signature or substitute for independent acquisition.
+    """
+    hp.require(type(inv) is CurrentInventory and hp.is_sha(inv.metadata_digest)
+               and isinstance(inv.captured_at,datetime) and inv.captured_at.utcoffset()==timedelta(0),
+               "invalid current acquisition witness input")
+    return hp.digest({"inventory":inv.metadata_digest,"captured_at":inv.captured_at.isoformat()})
 
 
 def approved_options_digest(plan,boundary):
@@ -159,7 +172,8 @@ def read_current_fixture(prior_plan,transport,now,*,expected_option_digest,
                          "",boundary_digest,tuple(sorted(pages,key=lambda p:p.page_id)),
                          sharing_state,approved_sharing_state,True,b.public_safe_attested,
                          b.sole_writer_attested,True,tuple(sorted(hosts.items())))
-    return inv.__class__(**{**vars(inv),"metadata_digest":inventory_digest(inv)})
+    inv=replace(inv,metadata_digest=inventory_digest(inv))
+    return replace(inv,acquisition_digest=inventory_acquisition_digest(inv))
 
 
 @dataclass(frozen=True)
@@ -174,7 +188,8 @@ def _prepare_current(read,registry,now,*,extra_hosts=None):
     inv=read.inventory
     hp.require(type(inv) is CurrentInventory and inv.owner_sharing_verified is True
                and inv.option_metadata_unchanged_verified is True and hp.is_sha(inv.metadata_digest)
-               and inventory_digest(inv)==inv.metadata_digest,
+               and inventory_digest(inv)==inv.metadata_digest
+               and inventory_acquisition_digest(inv)==inv.acquisition_digest,
                "unverified or changed current normalized inventory")
     hp.fresh(inv.captured_at,now)
     projects,prev,counts=hp.project_rows(read.projects,now)
@@ -224,7 +239,8 @@ def assemble_current(first,second,registry,now,*,extra_hosts=None):
                      *(s.captured_at for s in read.publications)))
         proof_digest=hp.digest({"plan":b["plan_digest"],"inventory":inv.metadata_digest,
                                 "options":inv.option_digest,"captured":earliest.isoformat(),
-                                "inventory_captured":inv.captured_at.isoformat()})
+                                "inventory_captured":inv.captured_at.isoformat(),
+                                "inventory_acquisition":inv.acquisition_digest})
         return ReviewedCurrentProposal(b,br,inv.metadata_digest,inv.option_digest,earliest,inv.captured_at,proof_digest)
     except hp.Blocked:raise
     except (TypeError,ValueError,AttributeError,KeyError):
@@ -242,6 +258,7 @@ def current_target_from(proposal,inventory,*,manual_page_ids=frozenset(),manual_
     validate_plan(plan)
     hp.require(plan["targets"]==inventory.targets and proposal.inventory_digest==inventory.metadata_digest
                and inventory_digest(inventory)==inventory.metadata_digest
+               and inventory_acquisition_digest(inventory)==inventory.acquisition_digest
                and proposal.option_digest==inventory.option_digest and
                isinstance(inventory.captured_at,datetime) and inventory.captured_at.utcoffset()==timedelta(0)
                and isinstance(proposal.captured_at,datetime) and proposal.captured_at.utcoffset()==timedelta(0)
@@ -249,7 +266,8 @@ def current_target_from(proposal,inventory,*,manual_page_ids=frozenset(),manual_
                and proposal.captured_at<=inventory.captured_at and
                proposal.proof_digest==hp.digest({"plan":plan["plan_digest"],"inventory":inventory.metadata_digest,
                     "options":inventory.option_digest,"captured":proposal.captured_at.isoformat(),
-                    "inventory_captured":inventory.captured_at.isoformat()}),
+                    "inventory_captured":inventory.captured_at.isoformat(),
+                    "inventory_acquisition":inventory.acquisition_digest}),
                "current target does not match reviewed acquisition proof")
     t=CurrentTarget(captured_at=proposal.captured_at,revision=plan["expected_revision"],
                          targets=deepcopy(inventory.targets),pages=deepcopy(inventory.pages),

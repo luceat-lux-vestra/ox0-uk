@@ -10,7 +10,8 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 import re
 import unicodedata
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
+from public_url_contract import MAX_PUBLIC_URL, encode_public_url
 from xml.etree import ElementTree as ET
 
 from seed_plan import Blocked, require
@@ -20,7 +21,7 @@ MAX_BYTES = 2_000_000
 MAX_HEAD_BYTES = 512_000
 MAX_PER_SOURCE = 250
 MAX_TITLE = 400
-MAX_URL = 2048
+MAX_URL = MAX_PUBLIC_URL
 MAX_GUID = 256
 SITEMAP_NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
 LANG = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z")
@@ -97,9 +98,11 @@ def canonical(source, url, *, root=False):
             and not any(unicodedata.category(c).startswith("C") for c in decoded)
             and not any(s in {".", ".."} for s in decoded.split("/")),
             "ambiguous public source URL")
-    path = quote(decoded, safe="/-._~!$&'()*+,;=:@").rstrip("/") or "/"
-    require(root or path != "/", "non-publication root URL")
-    return f"https://{HOSTS[source]}{path}"
+    require(root or decoded != "/", "non-publication root URL")
+    try:
+        return encode_public_url(HOSTS[source], decoded)
+    except (ValueError, UnicodeError):
+        raise Blocked("invalid canonical public source URL") from None
 
 
 def parse_xml(raw):
