@@ -2779,6 +2779,14 @@ main = do
   assert "validatePublicSite rejects non-raster magic bytes disguised as .jpg"
     (isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" "<svg></svg>" (pasAssets art) })))
 
+  let jpegWithExifHost = BS.pack [0xFF, 0xD8, 0xFF, 0xFE] <> TE.encodeUtf8 "EXIF comment stats.ox0.uk"
+      jpegWithXmpEntityHost = BS.pack [0xFF, 0xD8, 0xFF, 0xE1] <> TE.encodeUtf8 "<x:xmpmeta>stats&#46;ox0.uk</x:xmpmeta>"
+      jpegWithUtf16Host = BS.pack [0xFF, 0xD8, 0xFF, 0xE1] <> BS.concatMap (\b -> BS.pack [b, 0x00]) (TE.encodeUtf8 "stats.ox0.uk")
+  assert "validatePublicSite rejects forbidden operations host in raster asset metadata (EXIF, XMP entity, UTF-16)"
+    (isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithExifHost (pasAssets art) }))
+      && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithXmpEntityHost (pasAssets art) }))
+      && isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" jpegWithUtf16Host (pasAssets art) })))
+
   assert "validatePublicSite rejects non-allowlisted asset extension (.svg) in <img src>"
     (isLeft (validatePublicSite pol (art
       { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<img src=\"assets/bad.svg\" alt=\"\" />"

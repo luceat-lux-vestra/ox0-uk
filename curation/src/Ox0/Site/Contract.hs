@@ -114,7 +114,7 @@ validatePublicSite pol art = do
   requireBoundedBytes maxB "sitemap.xml" (pasSitemapXml art)
   when (Map.size (pasAssets art) > maxPublicAssets) $
     Left (ContractError "public bundle exceeds maximum static asset count")
-  mapM_ (uncurry (validateBundledAsset maxB)) (Map.toAscList (pasAssets art))
+  mapM_ (uncurry (validateBundledAsset sp maxB)) (Map.toAscList (pasAssets art))
 
   htmlTxt   <- decodeUtf8Strict "index.html"  (pasIndexHtml art)
   cssTxt    <- decodeUtf8Strict "styles.css"  (pasStylesCss art)
@@ -138,13 +138,27 @@ validatePublicSite pol art = do
   validateSitemap pol (pasSitemapXml art)
   validateRobots sp robotsTxt
 
-validateBundledAsset :: Int -> FilePath -> ByteString -> Either ContractError ()
-validateBundledAsset maxB relPath bs = do
+validateBundledAsset :: SitePolicy -> Int -> FilePath -> ByteString -> Either ContractError ()
+validateBundledAsset sp maxB relPath bs = do
   let relTxt = T.pack relPath
   unless (isValidLocalAssetPath relTxt) $
     Left (ContractError ("invalid public asset path: " <> relTxt))
   requireBoundedBytes maxB relTxt bs
   validateRasterAssetBytes relTxt bs
+  forbidOpsHostsInAsset sp relTxt bs
+
+-- | Scan printable ASCII/UTF-8/UTF-16 metadata runs embedded in raster image
+-- bytes (EXIF, XMP, IPTC, COM, PNG tEXt/iTXt) against 'siteForbiddenHosts'.
+forbidOpsHostsInAsset :: SitePolicy -> Text -> ByteString -> Either ContractError ()
+forbidOpsHostsInAsset sp relTxt bs =
+  let noNul = BS.filter (/= 0) bs
+      isTextByte b = b == 0x09 || b == 0x0a || b == 0x0d || (b >= 0x20 && b <= 0x7e)
+      runs =
+        [ TE.decodeLatin1 chunk
+        | chunk <- BS.splitWith (not . isTextByte) noNul
+        , BS.length chunk >= 4
+        ]
+  in forbidOpsHosts sp ("asset metadata " <> relTxt) (T.intercalate " " runs)
 
 validateRasterAssetBytes :: Text -> ByteString -> Either ContractError ()
 validateRasterAssetBytes relTxt bs =
