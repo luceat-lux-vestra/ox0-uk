@@ -25,9 +25,13 @@ while leaving data ownership in each source system:
   and inline `on*` handlers are rejected fail-closed.
 - **Zero private or internal exposure**: Private repositories are dropped in
   memory during discovery and never logged, persisted, or rendered. Internal
-  homeserver/operations hosts
-  (`forbidden_hosts`) are rejected across raw text, percent-encoding, HTML
-  entities, and tag-split text.
+  homeserver/operations hosts (`forbidden_hosts`) are rejected across the four
+  curated text files (`index.html`, `styles.css`, `robots.txt`, `sitemap.xml`)
+  — including raw text, percent-encoding, HTML entities, CSS escapes, and
+  tag-split text. Committed static binary assets under `assets/` are validated
+  by allowlisted raster extension, byte cap, format header signature, 1-to-1
+  HTML reference matching, and exact SHA-256/live byte integrity rather than
+  binary metadata parsing.
 - **IndieWeb & Structured Data without `<script>`**: Author identity uses pure
   HTML Microformats2 (`h-card`), `rel="me"`, and Schema.org Microdata
   (`itemscope`/`itemtype="https://schema.org/Person"`).
@@ -135,8 +139,8 @@ Transitive dependencies can use bundled native code.
   slot substitution (`{{OVERVIEW_METRICS}}`, `{{FOCUS_ITEMS}}`,
   `{{FEATURED_ITEMS}}`, `{{PUBLICATION_ITEMS}}`, `{{IMPACT_ITEMS}}`), dedicated
   policy-only SafeShell rendering (`renderSafeShell`), strict 4-core-file +
-  verified static raster asset contract validation (including metadata
-  forbidden-host checks), and full-bundle SHA-256 staging manifest.
+  verified static raster asset contract validation (format signature, byte cap,
+  and 1-to-1 HTML reference matching), and full-bundle SHA-256 staging manifest.
 
 ### Layer 3 — Ephemeral State & Bootstrap Semantics
 

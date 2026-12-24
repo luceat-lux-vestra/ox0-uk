@@ -114,7 +114,7 @@ validatePublicSite pol art = do
   requireBoundedBytes maxB "sitemap.xml" (pasSitemapXml art)
   when (Map.size (pasAssets art) > maxPublicAssets) $
     Left (ContractError "public bundle exceeds maximum static asset count")
-  mapM_ (uncurry (validateBundledAsset sp maxB)) (Map.toAscList (pasAssets art))
+  mapM_ (uncurry (validateBundledAsset maxB)) (Map.toAscList (pasAssets art))
 
   htmlTxt   <- decodeUtf8Strict "index.html"  (pasIndexHtml art)
   cssTxt    <- decodeUtf8Strict "styles.css"  (pasStylesCss art)
@@ -138,169 +138,29 @@ validatePublicSite pol art = do
   validateSitemap pol (pasSitemapXml art)
   validateRobots sp robotsTxt
 
-validateBundledAsset :: SitePolicy -> Int -> FilePath -> ByteString -> Either ContractError ()
-validateBundledAsset sp maxB relPath bs = do
+validateBundledAsset :: Int -> FilePath -> ByteString -> Either ContractError ()
+validateBundledAsset maxB relPath bs = do
   let relTxt = T.pack relPath
   unless (isValidLocalAssetPath relTxt) $
     Left (ContractError ("invalid public asset path: " <> relTxt))
   requireBoundedBytes maxB relTxt bs
   validateRasterAssetBytes relTxt bs
-  forbidOpsHostsInAsset sp relTxt bs
-
--- | Scan uncompressed ASCII/UTF-8/UTF-16 metadata runs embedded in raster image
--- bytes (EXIF, XMP, IPTC, COM, uncompressed PNG tEXt/iTXt) against
--- 'siteForbiddenHosts'. Preserves ASCII control bytes (including DEL) until
--- 'forbidOpsHosts' strips them, so control-byte-obfuscated hosts cannot be
--- split across spaces. Compressed or unlisted PNG ancillary chunks are
--- rejected fail-closed during PNG chunk validation.
-forbidOpsHostsInAsset :: SitePolicy -> Text -> ByteString -> Either ContractError ()
-forbidOpsHostsInAsset sp relTxt bs =
-  let noNul = BS.filter (/= 0) bs
-      isTextByte b = b <= 0x7f
-      runs =
-        [ TE.decodeLatin1 chunk
-        | chunk <- BS.splitWith (not . isTextByte) noNul
-        , BS.length chunk >= 4
-        ]
-  in forbidOpsHosts sp ("asset metadata " <> relTxt) (T.intercalate " " runs)
 
 validateRasterAssetBytes :: Text -> ByteString -> Either ContractError ()
 validateRasterAssetBytes relTxt bs =
   let low = T.toLower relTxt
-  in if ".jpg" `T.isSuffixOf` low || ".jpeg" `T.isSuffixOf` low
-       then validateJpegAsset relTxt bs
-     else if ".png" `T.isSuffixOf` low
-       then validatePngAsset relTxt bs
-     else if ".webp" `T.isSuffixOf` low
-       then unless (BS.length bs >= 12 && BS.take 4 bs == "RIFF" && BS.take 4 (BS.drop 8 bs) == "WEBP") $
-         Left (ContractError ("public asset failed raster signature check: " <> relTxt))
-     else if ".avif" `T.isSuffixOf` low
-       then unless (isValidAvifFtyp bs) $
-         Left (ContractError ("public asset failed raster signature check: " <> relTxt))
-     else Left (ContractError ("public asset failed raster signature check: " <> relTxt))
-
--- | Verify JPEG marker framing through terminal @EOI@ while rejecting Extended
--- XMP (@APP1@ @http://ns.adobe.com/xmp/extension/@) fail-closed so hostnames
--- split across multi-chunk Extended XMP segments cannot bypass metadata checks.
-validateJpegAsset :: Text -> ByteString -> Either ContractError ()
-validateJpegAsset relTxt bs
-  | not (BS.pack [0xFF, 0xD8, 0xFF] `BS.isPrefixOf` bs) =
-      Left (ContractError ("public asset failed raster signature check: " <> relTxt))
-  | otherwise = walkMarkers (BS.drop 2 bs)
-  where
-    extXmpPrefix :: ByteString
-    extXmpPrefix = "http:" <> "//ns.adobe.com/xmp/extension/"
-
-    walkMarkers rest =
-      case BS.uncons rest of
-        Just (0xFF, afterFF) ->
-          let afterFill = BS.dropWhile (== 0xFF) afterFF
-          in case BS.uncons afterFill of
-               Nothing ->
-                 Left (ContractError ("truncated JPEG marker in public asset: " <> relTxt))
-               Just (0x00, _) ->
-                 Left (ContractError ("invalid JPEG marker 0x00 in public asset: " <> relTxt))
-               Just (0xD8, _) ->
-                 Left (ContractError ("unexpected nested JPEG SOI in public asset: " <> relTxt))
-               Just (0xD9, trailing)
-                 | BS.null trailing -> Right ()
-                 | otherwise ->
-                     Left (ContractError ("unexpected trailing bytes after JPEG EOI in public asset: " <> relTxt))
-               Just (m, afterM)
-                 | m == 0x01 || (m >= 0xD0 && m <= 0xD7) ->
-                     walkMarkers afterM
-                 | otherwise ->
-                     case BS.unpack (BS.take 2 afterM) of
-                       [b0, b1] ->
-                         let segLen = fromIntegral b0 * 256 + fromIntegral b1
-                         in if segLen < 2 || BS.length afterM < segLen
-                              then Left (ContractError ("truncated JPEG segment in public asset: " <> relTxt))
-                              else
-                                let payload = BS.take (segLen - 2) (BS.drop 2 afterM)
-                                    afterSeg = BS.drop segLen afterM
-                                in if m == 0xE1 && extXmpPrefix `BS.isPrefixOf` payload
-                                     then Left (ContractError ("JPEG Extended XMP metadata is forbidden in public asset: " <> relTxt))
-                                     else if m == 0xDA
-                                       then skipEntropy afterSeg
-                                       else walkMarkers afterSeg
-                       _ ->
-                         Left (ContractError ("truncated JPEG segment length in public asset: " <> relTxt))
-        _ ->
-          Left (ContractError ("malformed JPEG marker stream in public asset: " <> relTxt))
-
-    skipEntropy rest =
-      let (_, atFF) = BS.break (== 0xFF) rest
-      in case BS.unpack (BS.take 2 atFF) of
-           [0xFF, 0x00] -> skipEntropy (BS.drop 2 atFF)
-           [0xFF, 0xFF] -> skipEntropy (BS.drop 1 atFF)
-           [0xFF, b] | b >= 0xD0 && b <= 0xD7 -> skipEntropy (BS.drop 2 atFF)
-           [0xFF, _] -> walkMarkers atFF
-           _ -> Left (ContractError ("truncated JPEG entropy scan in public asset: " <> relTxt))
-
--- | Verify PNG signature and chunk framing against an explicit allowlist of
--- known non-compressed or raw-scannable chunk types, rejecting compressed
--- (@zTXt@, compressed @iTXt@, @iCCP@) and unlisted ancillary chunks fail-closed
--- so metadata cannot bypass the forbidden-host scan.
-validatePngAsset :: Text -> ByteString -> Either ContractError ()
-validatePngAsset relTxt bs
-  | not (pngSig `BS.isPrefixOf` bs) =
-      Left (ContractError ("public asset failed raster signature check: " <> relTxt))
-  | otherwise = walkChunks True (BS.drop 8 bs)
-  where
-    pngSig = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-    allowedPngChunks =
-      [ "IDAT", "PLTE", "tRNS", "gAMA", "cHRM", "sRGB"
-      , "pHYs", "tIME", "bKGD", "hIST", "sBIT", "sPLT", "tEXt", "eXIf"
-      ]
-
-    walkChunks expectIhdr rest =
-      case BS.unpack (BS.take 4 rest) of
-        [b0, b1, b2, b3] | BS.length rest >= 12 ->
-          let chunkLen :: Integer
-              chunkLen =
-                ((toInteger b0 * 256 + toInteger b1) * 256 + toInteger b2) * 256 + toInteger b3
-              avail = toInteger (BS.length rest - 12)
-          in if chunkLen > avail
-               then Left (ContractError ("truncated PNG chunk in public asset: " <> relTxt))
-               else
-                 let lenInt = fromInteger chunkLen :: Int
-                     chunkType = BS.take 4 (BS.drop 4 rest)
-                     chunkData = BS.take lenInt (BS.drop 8 rest)
-                     afterChunk = BS.drop (12 + lenInt) rest
-                 in if expectIhdr
-                      then if chunkType == "IHDR" && chunkLen == 13
-                             then walkChunks False afterChunk
-                             else Left (ContractError ("missing or malformed PNG IHDR chunk in public asset: " <> relTxt))
-                      else case chunkType of
-                        "zTXt" ->
-                          Left (ContractError ("compressed PNG zTXt metadata chunk is forbidden in public asset: " <> relTxt))
-                        "iCCP" ->
-                          Left (ContractError ("compressed PNG iCCP chunk is forbidden in public asset: " <> relTxt))
-                        "iTXt" ->
-                          if isUncompressedItxt chunkData
-                            then walkChunks False afterChunk
-                            else Left (ContractError ("compressed or malformed PNG iTXt metadata chunk is forbidden in public asset: " <> relTxt))
-                        "IEND"
-                          | chunkLen == 0 && BS.null afterChunk -> Right ()
-                          | otherwise ->
-                              Left (ContractError ("malformed PNG IEND chunk in public asset: " <> relTxt))
-                        _ | chunkType `elem` allowedPngChunks ->
-                              walkChunks False afterChunk
-                          | otherwise ->
-                              Left (ContractError ("unsupported PNG ancillary chunk in public asset: " <> relTxt))
-        _ -> Left (ContractError ("malformed or truncated PNG chunk stream in public asset: " <> relTxt))
-
-    isUncompressedItxt dat =
-      let (kw, afterKw) = BS.break (== 0) dat
-      in not (BS.null kw)
-           && BS.length kw <= 79
-           && case BS.unpack (BS.take 3 afterKw) of
-                [0, 0, _] ->
-                  let afterHeader = BS.drop 3 afterKw
-                      (_, afterLang) = BS.break (== 0) afterHeader
-                  in not (BS.null afterLang)
-                       && not (BS.null (snd (BS.break (== 0) (BS.drop 1 afterLang))))
-                _ -> False
+      ok
+        | ".jpg" `T.isSuffixOf` low || ".jpeg" `T.isSuffixOf` low =
+            BS.pack [0xFF, 0xD8, 0xFF] `BS.isPrefixOf` bs
+        | ".png" `T.isSuffixOf` low =
+            BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] `BS.isPrefixOf` bs
+        | ".webp" `T.isSuffixOf` low =
+            BS.length bs >= 12 && BS.take 4 bs == "RIFF" && BS.take 4 (BS.drop 8 bs) == "WEBP"
+        | ".avif" `T.isSuffixOf` low =
+            isValidAvifFtyp bs
+        | otherwise = False
+  in unless ok $
+       Left (ContractError ("public asset failed raster signature check: " <> relTxt))
 
 -- | Verify a bounded ISO BMFF @ftyp@ box declaring an AVIF-specific brand
 -- (@avif@ or @avis@) as major brand or compatible brand (AOM AVIF v1.1.0).

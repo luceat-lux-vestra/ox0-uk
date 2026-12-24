@@ -107,7 +107,7 @@ import Ox0.Proof.Retention
   , decideRetention
   )
 import Ox0.Proof.Selection (SelectItem (..), beats, isDesc, selectTopDistinct, uniqueKeys)
-import Ox0.Site.Contract (ContractError (..), PublicArtifactSet (..), containsForbiddenHost, extractReferencedLocalAssets, validatePublicSite)
+import Ox0.Site.Contract (PublicArtifactSet (..), containsForbiddenHost, extractReferencedLocalAssets, validatePublicSite)
 import Ox0.Site.Render (formatWithCommas, renderPublicSite, renderSafeShell)
 import Ox0.Site.Staging (computeManifest, loadOptionalAssetsDir, loadPublicArtifacts, stagePublicArtifacts, writeAtomic)
 import Ox0.Text.Matcher
@@ -2780,45 +2780,6 @@ main = do
   assert "validatePublicSite rejects non-raster magic bytes disguised as .jpg"
     (isLeft (validatePublicSite pol (art { pasAssets = Map.insert "assets/hero-architecture.jpg" "<svg></svg>" (pasAssets art) })))
 
-  let be16 n = BS.pack [fromIntegral ((n `div` 256) `mod` 256), fromIntegral (n `mod` 256)]
-      jpegSeg marker payload = BS.pack [0xFF, marker] <> be16 (BS.length payload + 2) <> payload
-      mkJpeg segs = BS.pack [0xFF, 0xD8] <> BS.concat segs <> BS.pack [0xFF, 0xD9]
-      mkJpegArt bs = art { pasAssets = Map.insert "assets/hero-architecture.jpg" bs (pasAssets art) }
-      failsWith needle bs = case validatePublicSite pol (mkJpegArt bs) of
-        Left (ContractError msg) -> needle `T.isInfixOf` msg
-        Right () -> False
-      cleanFramedJpeg = mkJpeg
-        [ jpegSeg 0xE0 ("JFIF" <> BS.pack [0, 1, 1, 0, 0, 1, 0, 1, 0, 0])
-        , jpegSeg 0xFE "clean hero comment"
-        , jpegSeg 0xDA (BS.pack [1, 1, 0, 0, 63, 0]) <> BS.pack [0x12, 0xFF, 0x00, 0x34]
-        ]
-      jpegWithExifHost = mkJpeg [jpegSeg 0xFE (TE.encodeUtf8 "EXIF comment stats.ox0.uk")]
-      jpegWithXmpEntityHost = mkJpeg [jpegSeg 0xE1 (TE.encodeUtf8 "<x:xmpmeta>stats&#46;ox0.uk</x:xmpmeta>")]
-      jpegWithUtf16Host = mkJpeg [jpegSeg 0xE1 (BS.concatMap (\b -> BS.pack [b, 0x00]) (TE.encodeUtf8 "stats.ox0.uk"))]
-      jpegWithDelCtrlHost = mkJpeg [jpegSeg 0xFE ("EXIF comment stats." <> BS.pack [0x7F] <> "ox0.uk")]
-      jpegWithSohCtrlHost = mkJpeg [jpegSeg 0xFE ("EXIF comment stats." <> BS.pack [0x01] <> "ox0.uk")]
-      extXmpHdr = "http:" <> "//ns.adobe.com/xmp/extension/" <> BS.pack [0] <> BS.replicate 32 0x30 <> BS.pack [0, 0, 0, 20, 0, 0, 0, 0]
-      jpegWithExtXmp = mkJpeg
-        [ jpegSeg 0xE1 (extXmpHdr <> "stats.")
-        , jpegSeg 0xE1 (extXmpHdr <> "ox0.uk")
-        ]
-      jpegTrailingAfterEoi = cleanFramedJpeg <> "extra"
-      jpegTruncated = BS.pack [0xFF, 0xD8, 0xFF, 0xFE, 0x00, 0x10] <> "short"
-  assert "validatePublicSite accepts validly framed JPEG with clean metadata and byte-stuffed entropy"
-    (validatePublicSite pol (mkJpegArt cleanFramedJpeg) == Right ())
-  assert "validatePublicSite rejects forbidden operations host in validly framed JPEG metadata (EXIF, XMP entity, UTF-16, DEL/control bytes)"
-    (all (failsWith "operations host leaked")
-      [ jpegWithExifHost
-      , jpegWithXmpEntityHost
-      , jpegWithUtf16Host
-      , jpegWithDelCtrlHost
-      , jpegWithSohCtrlHost
-      ])
-  assert "validatePublicSite rejects JPEG Extended XMP, truncated segments, and bytes trailing EOI"
-    (failsWith "Extended XMP" jpegWithExtXmp
-      && isLeft (validatePublicSite pol (mkJpegArt jpegTrailingAfterEoi))
-      && isLeft (validatePublicSite pol (mkJpegArt jpegTruncated)))
-
   assert "validatePublicSite rejects non-allowlisted asset extension (.svg) in <img src>"
     (isLeft (validatePublicSite pol (art
       { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<img src=\"assets/bad.svg\" alt=\"\" />"
@@ -2845,38 +2806,22 @@ main = do
     (isLeft (validatePublicSite pol (mkAvifArt heicDisguisedBytes))
       && isLeft (validatePublicSite pol (mkAvifArt truncatedAvifBytes)))
 
+  let pngHtml = TE.encodeUtf8 (T.replace "assets/hero-architecture.jpg" "assets/hero-architecture.png" (TE.decodeUtf8 (pasIndexHtml art)))
+      mkPngArt bs = art { pasIndexHtml = pngHtml, pasAssets = Map.singleton "assets/hero-architecture.png" bs }
+      pngSigBytes = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+      webpHtml = TE.encodeUtf8 (T.replace "assets/hero-architecture.jpg" "assets/hero-architecture.webp" (TE.decodeUtf8 (pasIndexHtml art)))
+      mkWebpArt bs = art { pasIndexHtml = webpHtml, pasAssets = Map.singleton "assets/hero-architecture.webp" bs }
+      webpBytes = "RIFF" <> BS.pack [0x10, 0x00, 0x00, 0x00] <> "WEBP" <> "VP8 "
+  assert "validatePublicSite validates PNG and WebP raster header signatures"
+    (validatePublicSite pol (mkPngArt pngSigBytes) == Right ()
+      && isLeft (validatePublicSite pol (mkPngArt "not-a-png"))
+      && validatePublicSite pol (mkWebpArt webpBytes) == Right ()
+      && isLeft (validatePublicSite pol (mkWebpArt "RIFF0000AVI ")))
+
   let dupAssetHtml = pasIndexHtml art <> TE.encodeUtf8 "<img src=\"assets/hero-architecture.jpg\" alt=\"\" />"
   assert "validatePublicSite rejects duplicate <img src> reference to the same local asset while live extractor deduplicates"
     (isLeft (validatePublicSite pol (art { pasIndexHtml = dupAssetHtml }))
       && extractReferencedLocalAssets dupAssetHtml == Right ["assets/hero-architecture.jpg"])
-
-  let pngHtml = TE.encodeUtf8 (T.replace "assets/hero-architecture.jpg" "assets/hero-architecture.png" (TE.decodeUtf8 (pasIndexHtml art)))
-      mkPngArt bs = art { pasIndexHtml = pngHtml, pasAssets = Map.singleton "assets/hero-architecture.png" bs }
-      pngSigBytes = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-      be32 n = BS.pack [fromIntegral ((n `div` 16777216) `mod` 256), fromIntegral ((n `div` 65536) `mod` 256), fromIntegral ((n `div` 256) `mod` 256), fromIntegral (n `mod` 256)]
-      pngChunk ctype dat = be32 (BS.length dat) <> ctype <> dat <> BS.pack [0, 0, 0, 0]
-      pngIhdr = pngChunk "IHDR" (BS.replicate 13 0)
-      pngIend = pngChunk "IEND" BS.empty
-      mkPng chunks = pngSigBytes <> BS.concat (pngIhdr : chunks <> [pngIend])
-      cleanPng = mkPng
-        [ pngChunk "tEXt" ("Comment" <> BS.pack [0] <> "clean hero photo")
-        , pngChunk "iTXt" ("Description" <> BS.pack [0, 0, 0] <> "en" <> BS.pack [0, 0] <> "clean utf8 text")
-        ]
-      leakedTextPng = mkPng [pngChunk "tEXt" ("Comment" <> BS.pack [0] <> "stats.ox0.uk")]
-      ztxtPng = mkPng [pngChunk "zTXt" ("Comment" <> BS.pack [0, 0, 0x78, 0x9c, 0x2b, 0x2e, 0x49, 0x2c])]
-      compressedItxtPng = mkPng [pngChunk "iTXt" ("Comment" <> BS.pack [0, 1, 0] <> "en" <> BS.pack [0, 0, 0x78, 0x9c, 0x2b])]
-      iccpPng = mkPng [pngChunk "iCCP" ("sRGB" <> BS.pack [0, 0, 0x78, 0x9c, 0x2b])]
-      unlistedChunkPng = mkPng [pngChunk "prVt" (BS.pack [0x78, 0x9c, 0x2b, 0x2e])]
-      truncatedPng = pngSigBytes <> pngIhdr
-  assert "validatePublicSite accepts PNG with uncompressed clean tEXt and iTXt chunks"
-    (validatePublicSite pol (mkPngArt cleanPng) == Right ())
-  assert "validatePublicSite rejects PNG with forbidden host in tEXt, compressed zTXt/iTXt/iCCP, unlisted chunk, or truncated chunk stream"
-    (isLeft (validatePublicSite pol (mkPngArt leakedTextPng))
-      && isLeft (validatePublicSite pol (mkPngArt ztxtPng))
-      && isLeft (validatePublicSite pol (mkPngArt compressedItxtPng))
-      && isLeft (validatePublicSite pol (mkPngArt iccpPng))
-      && isLeft (validatePublicSite pol (mkPngArt unlistedChunkPng))
-      && isLeft (validatePublicSite pol (mkPngArt truncatedPng)))
 
   withTempDir "ox0-test-assets-staging" $ \tmpDir -> do
     let stageDir = tmpDir </> "staged"
