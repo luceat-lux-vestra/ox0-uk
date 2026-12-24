@@ -290,7 +290,7 @@ class QuartzHead(HTMLParser):
     RAW_HEAD = frozenset({"script", "style"})
 
     def __init__(self, document):
-        super().__init__(convert_charrefs=True)
+        super().__init__(convert_charrefs=False)
         # getpos() points to the callback's opening character, with line
         # numbering based on LF. Keep the bounded input to verify exact
         # token delimiters rather than accepting lenient parser callbacks.
@@ -364,6 +364,24 @@ class QuartzHead(HTMLParser):
         require(set(literals) == set(values), "ambiguous HTML metadata attribute boundary")
         return values, literals
 
+    def _decode_reference(self, reference):
+        # A single shared restricted reference grammar for attributes and
+        # title text. Reject unsupported or lossy numeric references before
+        # invoking the standard decoder.
+        require(self.CHAR_REF.fullmatch(reference) is not None,
+                "unsupported HTML metadata character reference")
+        if reference.startswith("&#"):
+            digits = reference[2:-1]
+            number = int(digits[1:], 16) if digits[0] in "xX" else int(digits)
+            require(0x20 <= number <= 0x10FFFF and not 0x7F <= number <= 0x9F
+                    and not 0xD800 <= number <= 0xDFFF
+                    and not 0xFDD0 <= number <= 0xFDEF
+                    and (number & 0xFFFF) not in {0xFFFE,0xFFFF},
+                    "unsupported HTML metadata numeric reference")
+        else:
+            require(reference[1:] in html5, "unknown HTML metadata character reference")
+        return unescape(reference)
+
     def _checked_attr(self, values, literals, key):
         raw = literals.get(key)
         if raw is None:
@@ -379,17 +397,7 @@ class QuartzHead(HTMLParser):
                 break
             match = self.CHAR_REF.match(raw, start)
             require(match is not None, "unsupported HTML metadata character reference")
-            reference = match[0]
-            if reference.startswith("&#"):
-                digits = reference[2:-1]
-                number = int(digits[1:], 16) if digits[0] in "xX" else int(digits)
-                require(0x20 <= number <= 0x10FFFF and not 0x7F <= number <= 0x9F
-                        and not 0xD800 <= number <= 0xDFFF
-                        and not 0xFDD0 <= number <= 0xFDEF
-                        and (number & 0xFFFF) not in {0xFFFE,0xFFFF},
-                        "unsupported HTML metadata numeric reference")
-            else:
-                require(reference[1:] in html5, "unknown HTML metadata character reference")
+            self._decode_reference(match[0])
             i = match.end()
         decoded = unescape(raw)
         require(decoded == values.get(key) and "\x00" not in raw and "\r" not in raw,
@@ -513,6 +521,23 @@ class QuartzHead(HTMLParser):
         else:
             raise Blocked("unexpected HTML head end tag")
 
+    def _handle_reference(self, reference):
+        if self.head_closed:
+            return
+        require(self.raw_head is None and self.document.startswith(reference, self._offset()),
+                "unsupported HTML text reference termination")
+        decoded = self._decode_reference(reference)
+        if self.in_title:
+            self.title.append(decoded)
+        else:
+            require(not decoded.strip(" \t\n\r\f"), "unexpected HTML head text")
+
+    def handle_entityref(self, name):
+        self._handle_reference("&" + name + ";")
+
+    def handle_charref(self, name):
+        self._handle_reference("&#" + name + ";")
+
     def handle_data(self, data):
         if self.head_closed:
             return
@@ -527,6 +552,10 @@ class QuartzHead(HTMLParser):
                 self.script_data_tail = adjacent[-3:]
             return
         if self.in_title:
+            # convert_charrefs is disabled, so validated reference callbacks
+            # above are the only accepted route for ampersands in title text.
+            require("&" not in data and "\x00" not in data and "\r" not in data,
+                    "ambiguous HTML title text")
             self.title.append(data)
         else:
             require(not data.strip(" \t\n\r\f"), "unexpected HTML head text")

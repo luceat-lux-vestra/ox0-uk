@@ -1,6 +1,5 @@
 """Shared pure public timestamp validation before timezone normalization."""
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
+from datetime import datetime, timedelta, timezone
 import re
 
 # Explicit ASCII timestamp grammar: full date, time, optional fractional
@@ -9,11 +8,22 @@ ISO_DATE = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,6})?(?:Z|(?P<sign>[+-])(?P<hours>[0-9]{2}):(?P<minutes>[0-9]{2}))\Z"
 )
-# RSS public evidence supports the ordinary RFC822 time/zone suffix, with
-# an optional terminal comment. Do not certify a recovered/ambiguous zone.
-RSS_ZONE = re.compile(
-    r"(?:^|[ \t])[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?[ \t]+"
-    r"(?P<zone>[+-][0-9]{4}|[A-Za-z]{1,3})(?:[ \t]+\([^()\r\n]*\))?[ \t]*\Z"
+# A bounded ordinary RFC822/RFC2822 subset, not the email parser's recovery
+# grammar. Validate one complete date/time/zone rather than a suffix that
+# might match a different token from the one actually consumed.
+_MONTHS = {name: i for i, name in enumerate(
+    ("jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"), 1)}
+_WEEKDAYS = {name: i for i, name in enumerate(
+    ("mon","tue","wed","thu","fri","sat","sun"))}
+_NAMED_ZONES = {"ut":0,"utc":0,"gmt":0,"z":0,"est":-300,"edt":-240,
+                "cst":-360,"cdt":-300,"mst":-420,"mdt":-360,"pst":-480,"pdt":-420}
+RSS_DATE = re.compile(
+    r"(?:(?P<weekday>[A-Za-z]{3})[ \t]*,[ \t]+)?"
+    r"(?P<day>[0-9]{1,2})[ \t]+(?P<month>[A-Za-z]{3})[ \t]+"
+    r"(?P<year>[0-9]{2}|[0-9]{4})[ \t]+"
+    r"(?P<hour>[0-9]{1,2}):(?P<minute>[0-9]{2})(?::(?P<second>[0-9]{2}))?[ \t]+"
+    r"(?P<zone>[+-][0-9]{4}|[A-Za-z]{1,3})(?:[ \t]+\([^()\r\n]*\))?[ \t]*\Z",
+    flags=re.ASCII,
 )
 
 
@@ -41,14 +51,30 @@ def parse_public_iso(value):
 
 
 def parse_public_rss(value):
-    match = RSS_ZONE.search(value) if isinstance(value, str) and len(value) <= 128 else None
+    match = RSS_DATE.fullmatch(value) if isinstance(value, str) and len(value) <= 128 else None
     if match is None:
-        raise ValueError("invalid public RSS timezone")
-    zone = match["zone"]
-    expected = None
+        raise ValueError("invalid public RSS date")
+    zone = match["zone"].lower()
     if zone[0] in "+-":
-        expected = _offset_minutes(zone[1:3], zone[3:5]) * (1 if zone[0] == "+" else -1)
-    dt = parsedate_to_datetime(value)
-    if expected is not None and (dt.utcoffset() is None or dt.utcoffset().total_seconds() != expected * 60):
-        raise ValueError("public RSS timezone normalization mismatch")
+        if zone == "-0000":
+            raise ValueError("public RSS date lacks known timezone")
+        offset = _offset_minutes(zone[1:3], zone[3:5]) * (1 if zone[0] == "+" else -1)
+    else:
+        if zone not in _NAMED_ZONES:
+            raise ValueError("unsupported public RSS timezone")
+        offset = _NAMED_ZONES[zone]
+    month = _MONTHS.get(match["month"].lower())
+    if month is None:
+        raise ValueError("invalid public RSS month")
+    year = int(match["year"])
+    if len(match["year"]) == 2:
+        year += 2000 if year < 50 else 1900
+    # Construct only the matched time and offset; datetime rejects invalid
+    # calendar/time fields, with no ignored duplicate time or zone tokens.
+    dt = datetime(year, month, int(match["day"]), int(match["hour"]),
+                  int(match["minute"]), int(match["second"] or 0),
+                  tzinfo=timezone(timedelta(minutes=offset)))
+    weekday = match["weekday"]
+    if weekday is not None and _WEEKDAYS.get(weekday.lower()) != dt.weekday():
+        raise ValueError("public RSS weekday disagrees with date")
     return _utc(dt)

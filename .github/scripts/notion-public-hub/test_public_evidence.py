@@ -333,6 +333,21 @@ class QuartzTests(unittest.TestCase):
                 with self.subTest(reference=invalid_reference),self.assertRaises(Blocked):
                     parse(url,good.replace('content="A&amp;B"',f'content="A{invalid_reference}B"'))
 
+    def test_title_text_uses_exact_same_character_reference_contract(self):
+        for url,parse in ((EK,lambda raw:parse_quartz_head("EK",EK,raw)),
+                          (BLOG_KO,lambda raw:parse_blog_head(BLOG_KO,raw))):
+            def title_only(title):
+                raw=head(url=url,title=title)
+                return raw.replace(f'<meta property="og:title" content="{title}">',"")
+            for literal in ("A&amp;B","A&#38;B","A&#x26;B"):
+                with self.subTest(literal=literal):
+                    self.assertEqual(parse(title_only(literal)).title,"A&B")
+                    self.assertEqual(parse(head(url=url,title=literal)).title,"A&B")
+            for invalid in ("A&#xFDD0;B","A&#65535;B","A&#x1FFFF;B",
+                            "A&unknown;B","A&amp","A&B","A&#x1F;B"):
+                with self.subTest(invalid=invalid),self.assertRaises(Blocked):
+                    parse(title_only(invalid))
+
     def test_timezone_and_fraction_order(self):
         record = parse_quartz_head("EK", EK, head(published="2026-12-23T23:00:00+09:00",
                                                    revised="2026-12-23T14:00:00.1Z"))

@@ -44,6 +44,26 @@ class PublicDateContractTests(unittest.TestCase):
         self.assertIsNone(hp.exact_public_date(None))
         self.assertIsNone(hp.exact_public_date(""))
 
+    def test_rss_date_requires_one_complete_time_and_zone(self):
+        for value, utc in (
+            ("23 Dec 2026 14:00 GMT", "2026-12-23T14:00:00Z"),
+            ("Wed, 23 Dec 26 14:00:00 +0900 (JST)", "2026-12-23T05:00:00Z"),
+            ("Wed, 23 Dec 2026 14:00:00 EST", "2026-12-23T19:00:00Z"),
+        ):
+            record, = evidence.parse_blog_rss(feed(BLOG_KO,date=value),"ko",[BLOG_KO])
+            self.assertEqual(record.published,utc)
+        for value in (
+            "Wed, 23 Dec 2026 14:00:00 +0900 15:00:00 GMT",
+            "Wed, 23 Dec 2026 14:00:00 GMT +0900",
+            "Wed, 23 Dec 2026 14:00:00",
+            "Thu, 23 Dec 2026 14:00:00 GMT",
+            "Wed, 23 Dec 2026 14:60:00 GMT",
+            "Wed, 23 Dec 2026 14:00:00 -0000",
+            "Wed, 23 Dec 2026 14:00:00 XYZ",
+        ):
+            with self.subTest(value=value),self.assertRaises(evidence.Blocked):
+                evidence.parse_blog_rss(feed(BLOG_KO,date=value),"ko",[BLOG_KO])
+
     def test_source_evidence_rejects_malformed_numeric_zones(self):
         for malformed in ("+00:60", "-23:60", "+24:00"):
             with self.subTest(malformed=malformed), self.assertRaises(evidence.Blocked):
