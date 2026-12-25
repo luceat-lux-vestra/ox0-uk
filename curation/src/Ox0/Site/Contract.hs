@@ -451,8 +451,8 @@ validateHtml sp htmlTxt = do
       gaStage' <- case tag of
         "script" -> validateGaScriptOpen sp (stInHead st) (stGaStage st) attrs
         "head"   -> do
-          when (stInHead st) $
-            Left (ContractError "nested <head> element")
+          when (stInHead st || stHeadSeen st || stBodyStarted st) $
+            Left (ContractError "late or nested <head> element")
           pure (stGaStage st)
         "body"   -> do
           -- An omitted </head> ends the head implicitly; the GA pair must
@@ -497,6 +497,10 @@ validateHtml sp htmlTxt = do
                       && not (stInHead st && stGaStage st == GaDone
                               && tag `notElem` ["meta", "title", "link", "script", "template"])
           templateDepth' = stTemplateDepth st + if tag == "template" then 1 else 0
+          headSeen' = stHeadSeen st || tag == "head"
+          bodyStarted' = stBodyStarted st || tag == "body"
+                           || (stInHead st && stGaStage st == GaDone
+                               && tag `notElem` ["meta", "title", "link", "script", "template"])
 
       pure st
         { stIds         = ids'
@@ -511,6 +515,8 @@ validateHtml sp htmlTxt = do
         , stInHead      = inHead'
         , stGaStage     = gaStage'
         , stTemplateDepth = templateDepth'
+        , stHeadSeen    = headSeen'
+        , stBodyStarted = bodyStarted'
         }
     stepTag (TagClose rawName) st = do
       let tag = T.toLower rawName
@@ -528,6 +534,14 @@ validateHtml sp htmlTxt = do
           unless (stGaStage st == GaDone) $
             Left (ContractError "Google Analytics gtag pair must be complete before </head>")
           pure st { stInHead = False }
+        _ | tag `elem` ["body", "html", "br"] -> do
+          -- These closing tags implicitly end the browser head (</br> is
+          -- parsed as <br>); before the GA pair completes they would move
+          -- the scripts into the body, and a later <head> cannot reopen it.
+          unless (stGaStage st == GaDone) $
+            Left (ContractError ("closing tag </" <> tag <> "> implicitly starts the body before GA pair complete"))
+          pure st { stInHead = False, stBodyStarted = True
+                  , stInTitle = tag /= "title" && stInTitle st }
         _ ->
           pure st { stInTitle = tag /= "title" && stInTitle st }
     stepTag (TagText txt) st = do
@@ -549,6 +563,9 @@ validateHtml sp htmlTxt = do
         , stInHead = stInHead st
                        && not (stGaStage st == GaDone && not (stInTitle st)
                                && not (T.all space txt))
+        , stBodyStarted = stBodyStarted st
+                            || (stInHead st && stGaStage st == GaDone
+                                && not (stInTitle st) && not (T.all space txt))
         }
     stepTag _ st
       | stInTitle st =
@@ -630,10 +647,12 @@ data HtmlState = HtmlState
   , stGaStage     :: !GaStage
   , stGaBody      :: ![Text]
   , stTemplateDepth :: !Int
+  , stHeadSeen    :: !Bool
+  , stBodyStarted :: !Bool
   }
 
 initState :: HtmlState
-initState = HtmlState Set.empty Set.empty Set.empty [] [] False 0 0 False [] False GaNone [] 0
+initState = HtmlState Set.empty Set.empty Set.empty [] [] False 0 0 False [] False GaNone [] 0 False False
 
 -- | Google Analytics gtag pair state machine. Exactly one external loader
 -- script followed by exactly one inline config script, both in @<head>@,

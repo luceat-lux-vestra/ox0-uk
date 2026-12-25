@@ -1284,6 +1284,11 @@ main = do
        Right () -> True; Left _ -> False)
   assert "validatePublicSite rejects GA pair after nonbreaking space in head"
     (gaRejects (T.replace gaPair ("\x00A0" <> gaPair) siteHtml))
+  assert "validatePublicSite rejects late head after implicit body start"
+    (all gaRejects
+      [ T.replace "<head>" "</body>\n<head>" siteHtml
+      , T.replace gaPair ("</br>\n  " <> gaPair) siteHtml
+      , T.replace gaPair ("</html>\n  " <> gaPair) siteHtml ])
   assert "validatePublicSite accepts non-GA template in body"
     (case validatePublicSite pol (gaVariant
             (T.replace "</body>" "<template><p>inert</p></template></body>" siteHtml)) of
