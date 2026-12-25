@@ -5,7 +5,8 @@
 -- @styles.css@, @robots.txt@, @sitemap.xml@, and verified static raster images
 -- under @assets/@:
 --   * One leading HTML5 doctype and no other declarations or directives.
---   * Zero JavaScript, zero inline event handlers, zero @<style>@ / @style=@.
+--   * Zero JavaScript except exactly one policy-pinned Google Analytics
+--     gtag pair in @<head>@; zero inline event handlers, zero @<style>@ / @style=@.
 --   * Zero rawtext/RCDATA parser-differential elements (@<noembed>@, @<noframes>@,
 --     @<noscript>@, @<xmp>@, @<textarea>@, @<plaintext>@, @<listing>@) and no
 --     nested markup inside @<title>@.
@@ -349,6 +350,8 @@ validateHtml sp htmlTxt = do
   st <- foldTags (parseTags body) initState
   when (stInTitle st) $
     Left (ContractError "unclosed <title> element")
+  unless (stGaStage st == GaDone) $
+    Left (ContractError "index.html must contain exactly one policy-pinned Google Analytics gtag pair in <head>")
   forbidOpsHosts sp "combined HTML text" (T.concat (reverse (stTextChunks st)))
   unless (stHasLang st) $
     Left (ContractError "missing <html lang=\"...\"> declaration")
@@ -424,16 +427,40 @@ validateHtml sp htmlTxt = do
         Left (ContractError ("nested markup is forbidden inside <title>: <" <> tag <> ">"))
       when (length attrs /= Set.size (Set.fromList (map fst attrs))) $
         Left (ContractError ("duplicate attribute on <" <> tag <> ">"))
+      when (stGaStage st `elem` [GaExternalOpen, GaInlineOpen] && tag /= "script") $
+        Left (ContractError ("nested markup is forbidden inside Google Analytics <script>: <" <> tag <> ">"))
+      -- Body-only elements implicitly end the head in a browser; reject
+      -- them while the head is open so the GA pair cannot drift into an
+      -- implicit body. Only head-content elements may appear in <head>.
+      when (stInHead st && stGaStage st /= GaDone
+            && tag `notElem` ["meta", "title", "link", "script", "template"]) $
+        Left (ContractError ("non-head element inside <head> before GA pair complete: <" <> tag <> ">"))
+      when (tag == "script" && stTemplateDepth st > 0) $
+        Left (ContractError "Google Analytics <script> must not be inside inert <template>")
       when (tag `elem`
-            [ "script", "noscript", "iframe", "object", "embed", "form", "style", "base"
+            [ "noscript", "iframe", "object", "embed", "form", "style", "base"
             , "xmp", "textarea", "noembed", "noframes", "plaintext", "listing"
             , "set", "animate", "animatetransform", "animatemotion", "animatecolor"
             ]) $
-        Left (ContractError ("forbidden tag in zero-JS static site: <" <> tag <> ">"))
+        Left (ContractError ("forbidden tag in zero-JS-except-GA static site: <" <> tag <> ">"))
       when (tag == "meta" && fmap (T.toLower . T.strip) (lookup "http-equiv" attrs) == Just "refresh") $
-        Left (ContractError "forbidden <meta http-equiv=\"refresh\"> in zero-JS static site")
+        Left (ContractError "forbidden <meta http-equiv=\"refresh\"> in zero-JS-except-GA static site")
       when (any (\(k, _) -> "on" `T.isPrefixOf` k || k == "style" || k == "srcset" || k == "imagesrcset" || k == "ping") attrs) $
         Left (ContractError ("forbidden inline handler, style, srcset, or ping attribute on <" <> tag <> ">"))
+
+      gaStage' <- case tag of
+        "script" -> validateGaScriptOpen sp (stInHead st) (stGaStage st) attrs
+        "head"   -> do
+          when (stInHead st || stHeadSeen st || stBodyStarted st) $
+            Left (ContractError "late or nested <head> element")
+          pure (stGaStage st)
+        "body"   -> do
+          -- An omitted </head> ends the head implicitly; the GA pair must
+          -- already be complete, so it cannot drift into the body.
+          unless (stGaStage st == GaDone) $
+            Left (ContractError "Google Analytics gtag pair must be complete before <body>")
+          pure (stGaStage st)
+        _        -> pure (stGaStage st)
 
       mapM_ (uncurry (validateAttr sp tag attrs)) attrs
 
@@ -466,6 +493,19 @@ validateHtml sp htmlTxt = do
           h1'    = stH1Count st + if tag == "h1" then 1 else 0
           main'  = stMainCount st + if tag == "main" then 1 else 0
           title' = stInTitle st || tag == "title"
+          inHead' = (stInHead st || tag == "head") && tag /= "body"
+                      && not (stInHead st && stGaStage st == GaDone
+                              && tag `notElem` ["meta", "title", "link", "script", "template"])
+          templateDepth' = stTemplateDepth st + if tag == "template" then 1 else 0
+          headSeen' = stHeadSeen st || tag == "head"
+          bodyStarted' = stBodyStarted st || tag == "body"
+                           || (stInHead st && stGaStage st == GaDone
+                               && tag `notElem` ["meta", "title", "link", "script", "template"])
+                           -- Body content before the first explicit <head>
+                           -- implicitly creates and closes a head; a later
+                           -- <head> is ignored by the browser.
+                           || (not (stHeadSeen st)
+                               && tag `notElem` ["html", "head", "meta", "title", "link", "script", "template"])
 
       pure st
         { stIds         = ids'
@@ -477,22 +517,70 @@ validateHtml sp htmlTxt = do
         , stH1Count     = h1'
         , stMainCount   = main'
         , stInTitle     = title'
+        , stInHead      = inHead'
+        , stGaStage     = gaStage'
+        , stTemplateDepth = templateDepth'
+        , stHeadSeen    = headSeen'
+        , stBodyStarted = bodyStarted'
         }
-    stepTag (TagClose rawName) st =
+    stepTag (TagClose rawName) st = do
       let tag = T.toLower rawName
-      in if stInTitle st && tag /= "title"
-           then Left (ContractError ("unexpected closing tag inside <title>: </" <> tag <> ">"))
-           else pure st { stInTitle = tag /= "title" && stInTitle st }
+      when (stInTitle st && tag /= "title") $
+        Left (ContractError ("unexpected closing tag inside <title>: </" <> tag <> ">"))
+      when (stGaStage st `elem` [GaExternalOpen, GaInlineOpen] && tag /= "script") $
+        Left (ContractError ("unexpected closing tag inside Google Analytics <script>: </" <> tag <> ">"))
+      case tag of
+        "script" -> do
+          stage' <- validateGaScriptClose sp (stGaStage st) (stGaBody st)
+          pure st { stGaStage = stage', stGaBody = [] }
+        "template" ->
+          pure st { stTemplateDepth = max 0 (stTemplateDepth st - 1) }
+        "head" -> do
+          unless (stGaStage st == GaDone) $
+            Left (ContractError "Google Analytics gtag pair must be complete before </head>")
+          pure st { stInHead = False }
+        _ | tag `elem` ["body", "html", "br"] -> do
+          -- These closing tags implicitly end the browser head (</br> is
+          -- parsed as <br>); before the GA pair completes they would move
+          -- the scripts into the body, and a later <head> cannot reopen it.
+          unless (stGaStage st == GaDone) $
+            Left (ContractError ("closing tag </" <> tag <> "> implicitly starts the body before GA pair complete"))
+          pure st { stInHead = False, stBodyStarted = True
+                  , stInTitle = tag /= "title" && stInTitle st }
+        _ ->
+          pure st { stInTitle = tag /= "title" && stInTitle st }
     stepTag (TagText txt) st = do
       -- A greater-than sign is ordinary title RCDATA, not a markup opener.
       when (stInTitle st && "<" `T.isInfixOf` txt) $
         Left (ContractError "less-than text is forbidden inside <title>")
+      when (stGaStage st == GaExternalOpen && not (T.all space txt)) $
+        Left (ContractError "external Google Analytics <script> must have an empty body")
+      when (stInHead st && not (stInTitle st)
+            && stGaStage st `notElem` [GaExternalOpen, GaInlineOpen, GaDone]
+            && not (T.all space txt)) $
+        Left (ContractError "non-whitespace text inside <head> implicitly starts the body")
       forbidOpsHosts sp "HTML text" txt
-      pure st { stTextChunks = txt : stTextChunks st }
-    stepTag _ st =
-      if stInTitle st
-        then Left (ContractError "comment or directive markup is forbidden inside <title>")
-        else pure st
+      pure st
+        { stTextChunks = txt : stTextChunks st
+        , stGaBody = if stGaStage st == GaInlineOpen
+                       then txt : stGaBody st
+                       else stGaBody st
+        , stInHead = stInHead st
+                       && not (stGaStage st == GaDone && not (stInTitle st)
+                               && not (T.all space txt))
+        , stBodyStarted = stBodyStarted st
+                            || (stInHead st && stGaStage st == GaDone
+                                && not (stInTitle st) && not (T.all space txt))
+                            || (not (stHeadSeen st) && not (stInTitle st)
+                                && stGaStage st `notElem` [GaExternalOpen, GaInlineOpen]
+                                && not (T.all space txt))
+        }
+    stepTag _ st
+      | stInTitle st =
+          Left (ContractError "comment or directive markup is forbidden inside <title>")
+      | stGaStage st `elem` [GaExternalOpen, GaInlineOpen] =
+          Left (ContractError "comment or directive markup is forbidden inside Google Analytics <script>")
+      | otherwise = pure st
 
 urlAttrs :: [Text]
 urlAttrs =
@@ -563,10 +651,68 @@ data HtmlState = HtmlState
   , stMainCount   :: !Int
   , stInTitle     :: !Bool
   , stTextChunks  :: ![Text]
+  , stInHead      :: !Bool
+  , stGaStage     :: !GaStage
+  , stGaBody      :: ![Text]
+  , stTemplateDepth :: !Int
+  , stHeadSeen    :: !Bool
+  , stBodyStarted :: !Bool
   }
 
 initState :: HtmlState
-initState = HtmlState Set.empty Set.empty Set.empty [] [] False 0 0 False []
+initState = HtmlState Set.empty Set.empty Set.empty [] [] False 0 0 False [] False GaNone [] 0 False False
+
+-- | Google Analytics gtag pair state machine. Exactly one external loader
+-- script followed by exactly one inline config script, both in @<head>@,
+-- pinned to the policy measurement ID; every other @<script>@ fails closed.
+data GaStage
+  = GaNone          -- ^ no GA script seen yet
+  | GaExternalOpen  -- ^ inside the external gtag.js loader
+  | GaExternalDone  -- ^ loader closed, inline config must be next script
+  | GaInlineOpen    -- ^ inside the inline config script
+  | GaDone          -- ^ pair complete; any further script is forbidden
+  deriving (Eq, Show)
+
+gaLoaderUrl :: SitePolicy -> Text
+gaLoaderUrl sp =
+  "https://www.googletagmanager.com/gtag/js?id=" <> siteGoogleAnalyticsId sp
+
+gaInlineBody :: SitePolicy -> Text
+gaInlineBody sp = T.unwords
+  [ "window.dataLayer = window.dataLayer || [];"
+  , "function gtag(){dataLayer.push(arguments);}"
+  , "gtag('js', new Date());"
+  , "gtag('config', '" <> siteGoogleAnalyticsId sp <> "');"
+  ]
+
+validateGaScriptOpen :: SitePolicy -> Bool -> GaStage -> [(Text, Text)] -> Either ContractError GaStage
+validateGaScriptOpen sp inHead stage attrs = do
+  unless inHead $
+    Left (ContractError "Google Analytics <script> is only allowed in <head>")
+  case stage of
+    GaNone -> do
+      let asyncOk = lookup "async" attrs `elem` [Just "", Just "async"]
+          srcOk   = lookup "src" attrs == Just (gaLoaderUrl sp)
+      unless (length attrs == 2 && asyncOk && srcOk) $
+        Left (ContractError "external Google Analytics <script> must carry exactly async and the policy-pinned gtag.js src")
+      pure GaExternalOpen
+    GaExternalDone -> do
+      unless (null attrs) $
+        Left (ContractError "inline Google Analytics <script> must carry no attributes")
+      pure GaInlineOpen
+    _ ->
+      Left (ContractError "unexpected <script> in zero-JS-except-GA static site")
+
+validateGaScriptClose :: SitePolicy -> GaStage -> [Text] -> Either ContractError GaStage
+validateGaScriptClose sp stage bodyChunks =
+  case stage of
+    GaExternalOpen -> Right GaExternalDone
+    GaInlineOpen ->
+      let body = T.unwords (T.words (T.concat (reverse bodyChunks)))
+      in if body == gaInlineBody sp
+           then Right GaDone
+           else Left (ContractError "inline Google Analytics <script> body must be exactly the canonical gtag config for the policy measurement ID")
+    _ -> Left (ContractError "unexpected </script> in zero-JS-except-GA static site")
 
 validateSitemap :: Policy -> ByteString -> Either ContractError ()
 validateSitemap pol raw =

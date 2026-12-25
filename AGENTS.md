@@ -15,7 +15,7 @@ not adopted the optional Layer 2 operational contract. Review triggers, quotas,
 and finding consolidation follow the repository-owned controls in Sections 2–3
 of the execution policy and this file. Domain contracts in
 `docs/architecture.md`, `docs/engineering/engineering-policy.md`, and
-`config/curation.json` own the `ox0.uk` 4-file Zero-JS public surface,
+`config/curation.json` own the `ox0.uk` 4-file Zero-JS-except-GA public surface,
 LiquidHaskell (PwTP) proof invariants, EP #2 dynamic project discovery, and
 fail-closed retention gates.
 

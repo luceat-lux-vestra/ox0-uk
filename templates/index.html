@@ -12,6 +12,14 @@
   <meta property="og:url" content="{{SITE_CANONICAL_URL}}">
   <meta name="theme-color" content="#F8F9FA">
   <link rel="stylesheet" href="./styles.css">
+  <!-- Google tag (gtag.js) -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id={{GA_MEASUREMENT_ID}}"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', '{{GA_MEASUREMENT_ID}}');
+  </script>
 </head>
 <body id="top">
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -144,7 +152,7 @@
             I am <a class="p-name u-url" href="{{SITE_CANONICAL_URL}}" itemprop="url"><span itemprop="name">luceat-lux-vestra</span></a>, a <span class="p-job-title" itemprop="jobTitle">Backend Engineer</span> primarily building reliable systems with Java, Kotlin, Spring, and SQL. Starting from game development before moving into backend engineering, I enjoy building integrations and developer tools around problems I actually encounter — extending into Rust, Swift, and AI agent workflows.
           </p>
           <p>
-            This site is published as four core static files plus verified static assets with zero runtime JavaScript. Portfolio candidates are discovered dynamically from Engineering Portfolio metadata and curated by a pure-Haskell pipeline whose selection, hysteresis, scoring, disjointness, and retention invariants are mechanically checked with LiquidHaskell before deployment.
+            This site is published as four core static files plus verified static assets with zero runtime JavaScript except Google Analytics (GA4), which measures visits and sets cookies (see the <a href="https://policies.google.com/privacy">Google Privacy Policy</a> and <a href="https://tools.google.com/dlpage/gaoptout">GA opt-out</a>). Portfolio candidates are discovered dynamically from Engineering Portfolio metadata and curated by a pure-Haskell pipeline whose selection, hysteresis, scoring, disjointness, and retention invariants are mechanically checked with LiquidHaskell before deployment.
           </p>
         </div>
         <dl class="spec-list" aria-label="Core stack and site contract">
@@ -158,7 +166,7 @@
           </div>
           <div class="spec-row">
             <dt>Publication Contract</dt>
-            <dd>4 core files + static assets · Zero JS · Canonical {{SITE_CANONICAL_URL}}</dd>
+            <dd>4 core files + static assets · Zero JS except GA analytics · Canonical {{SITE_CANONICAL_URL}}</dd>
           </div>
           <div class="spec-row">
             <dt>Curation Engine</dt>

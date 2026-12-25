@@ -29,6 +29,7 @@ import Control.Exception (IOException, try)
 import Control.Monad (unless, when)
 import Data.Aeson (FromJSON (..), withObject, (.:))
 import qualified Data.ByteString as BS
+import Data.Char (isAsciiUpper, isDigit)
 import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -45,24 +46,40 @@ data EventKind = EventMerged | EventProof | EventRelease
 
 
 data SitePolicy = SitePolicy
-  { siteCanonicalUrl   :: !Text
-  , siteForbiddenHosts :: ![Text]
-  , siteRequiredLinks  :: ![Text]
+  { siteCanonicalUrl      :: !Text
+  , siteGoogleAnalyticsId :: !Text
+  , siteForbiddenHosts    :: ![Text]
+  , siteRequiredLinks     :: ![Text]
   } deriving (Eq, Show)
+
+-- | Strict GA4 measurement ID: @G-@ followed by 6-20 uppercase alphanumerics.
+-- Anything else (legacy @UA-@ IDs, lowercase, embedded markup) is rejected at
+-- policy load so the ID can be substituted into HTML without escaping risk.
+validateGoogleAnalyticsId :: Text -> Either String Text
+validateGoogleAnalyticsId raw =
+  case T.stripPrefix "G-" raw of
+    Just suffix
+      | len >= 6 && len <= 20 && T.all (\c -> isAsciiUpper c || isDigit c) suffix ->
+          Right raw
+      -- T.take bounds the unpacked prefix; a longer suffix yields 21 and
+      -- is rejected. Avoids Text.length (STAN-0208).
+      where len = length (T.unpack (T.take 21 suffix))
+    _ -> Left "google_analytics_id must be a GA4 measurement ID (G- followed by 6-20 uppercase alphanumerics)"
 
 instance FromJSON SitePolicy where
   parseJSON = withObject "SitePolicy" $ \o -> do
-    checkClosedKeys ["canonical_url", "forbidden_hosts", "required_links"] o
+    checkClosedKeys ["canonical_url", "google_analytics_id", "forbidden_hosts", "required_links"] o
     canonRaw <- o .: "canonical_url"
     canon <- case validateCanonicalUrl canonRaw of
       Right u  -> pure u
       Left err -> fail err
+    gaId <- o .: "google_analytics_id" >>= either fail pure . validateGoogleAnalyticsId
     forbLower <- o .: "forbidden_hosts" >>= mapM (either fail pure . validateHostOnly)
     reqs  <- o .: "required_links" >>= mapM requireNonEmptyText
     when (null forbLower) $ fail "forbidden_hosts must not be empty"
     unless (all (\l -> not (any (`T.isInfixOf` T.toLower l) forbLower)) reqs) $
       fail "required_links cannot reference any forbidden host"
-    pure (SitePolicy canon forbLower reqs)
+    pure (SitePolicy canon gaId forbLower reqs)
 
 data CratesConfig = CratesConfig
   { crHost     :: !Text

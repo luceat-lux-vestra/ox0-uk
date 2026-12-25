@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Pure deterministic Zero-JS HTML renderer hydrating @templates/index.html@
+-- | Pure deterministic Zero-JS-except-GA HTML renderer hydrating @templates/index.html@
 -- using single-pass template slot substitution (inserted content is never
 -- re-scanned as template syntax).
 module Ox0.Site.Render
@@ -25,6 +25,7 @@ import Ox0.Site.Contract (PublicArtifactSet (..))
 requiredSlots :: [Text]
 requiredSlots =
   [ siteCanonicalSlot
+  , gaMeasurementSlot
   , "{{OVERVIEW_METRICS}}"
   , "{{FOCUS_ITEMS}}"
   , "{{FEATURED_ITEMS}}"
@@ -37,6 +38,14 @@ siteCanonicalSlot = "{{SITE_CANONICAL_URL}}"
 
 canonicalReplacement :: Policy -> (Text, Text)
 canonicalReplacement pol = (siteCanonicalSlot, escapeHtml (siteCanonicalUrl (polSite pol)))
+
+gaMeasurementSlot :: Text
+gaMeasurementSlot = "{{GA_MEASUREMENT_ID}}"
+
+-- | The policy-validated GA4 measurement ID (@G-@ + uppercase alphanumerics)
+-- needs no HTML escaping; the contract validator pins the rendered pair.
+gaReplacement :: Policy -> (Text, Text)
+gaReplacement pol = (gaMeasurementSlot, siteGoogleAnalyticsId (polSite pol))
 
 renderPublicSite
   :: Policy
@@ -53,6 +62,7 @@ renderPublicSite pol tmpl cssBytes assets dat = do
     requiredSlots
   let replacements =
         [ canonicalReplacement pol
+        , gaReplacement pol
         , ("{{OVERVIEW_METRICS}}",  renderOverviewMetrics (csdOverview dat))
         , ("{{FOCUS_ITEMS}}",       renderFocusCards (polOwner pol) (csdFocus dat))
         , ("{{FEATURED_ITEMS}}",    renderFeaturedCards (polOwner pol) (csdFeatured dat))
@@ -80,6 +90,7 @@ renderSafeShell pol tmpl cssBytes assets = do
   let owner = polOwner pol
       replacements =
         [ canonicalReplacement pol
+        , gaReplacement pol
         , ("{{OVERVIEW_METRICS}}",  renderSafeShellOverview pol)
         , ("{{FOCUS_ITEMS}}",       renderFocusCards owner [])
         , ("{{FEATURED_ITEMS}}",    renderFeaturedCards owner [])
