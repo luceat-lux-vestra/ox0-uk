@@ -1291,7 +1291,9 @@ main = do
       , T.replace gaPair ("</html>\n  " <> gaPair) siteHtml
       , T.replace "</head>" "</head>\n<head></head>" siteHtml
       , T.replace "<body id=\"top\">" "<div id=\"top\"></div><head></head>"
-          (T.replace "</head>\n" "" siteHtml) ])
+          (T.replace "</head>\n" "" siteHtml)
+      , T.replace "<head>" "<div></div><head>" siteHtml
+      , T.replace "<head>" "text<head>" siteHtml ])
   assert "validatePublicSite accepts non-GA template in body"
     (case validatePublicSite pol (gaVariant
             (T.replace "</body>" "<template><p>inert</p></template></body>" siteHtml)) of

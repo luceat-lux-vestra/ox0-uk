@@ -501,6 +501,11 @@ validateHtml sp htmlTxt = do
           bodyStarted' = stBodyStarted st || tag == "body"
                            || (stInHead st && stGaStage st == GaDone
                                && tag `notElem` ["meta", "title", "link", "script", "template"])
+                           -- Body content before the first explicit <head>
+                           -- implicitly creates and closes a head; a later
+                           -- <head> is ignored by the browser.
+                           || (not (stHeadSeen st)
+                               && tag `notElem` ["html", "head", "meta", "title", "link", "script", "template"])
 
       pure st
         { stIds         = ids'
@@ -566,6 +571,9 @@ validateHtml sp htmlTxt = do
         , stBodyStarted = stBodyStarted st
                             || (stInHead st && stGaStage st == GaDone
                                 && not (stInTitle st) && not (T.all space txt))
+                            || (not (stHeadSeen st) && not (stInTitle st)
+                                && stGaStage st `notElem` [GaExternalOpen, GaInlineOpen]
+                                && not (T.all space txt))
         }
     stepTag _ st
       | stInTitle st =
