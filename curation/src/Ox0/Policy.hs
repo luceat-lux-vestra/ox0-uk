@@ -61,7 +61,7 @@ validateGoogleAnalyticsId raw =
     Just suffix
       | len >= 6 && len <= 20 && T.all (\c -> isAsciiUpper c || isDigit c) suffix ->
           Right raw
-      where len = T.length suffix
+      where len = length (T.unpack suffix)  -- bounded by format check; avoids O(n) Text.length (STAN-0208)
     _ -> Left "google_analytics_id must be a GA4 measurement ID (G- followed by 6-20 uppercase alphanumerics)"
 
 instance FromJSON SitePolicy where
