@@ -432,10 +432,13 @@ validateHtml sp htmlTxt = do
       -- Body-only elements implicitly end the head in a browser; reject
       -- them while the head is open so the GA pair cannot drift into an
       -- implicit body. Only head-content elements may appear in <head>.
-      when (stInHead st && tag `notElem` ["meta", "title", "link", "script"]) $
-        Left (ContractError ("non-head element inside <head>: <" <> tag <> ">"))
+      when (stInHead st && stGaStage st /= GaDone
+            && tag `notElem` ["meta", "title", "link", "script", "template"]) $
+        Left (ContractError ("non-head element inside <head> before GA pair complete: <" <> tag <> ">"))
+      when (tag == "script" && stTemplateDepth st > 0) $
+        Left (ContractError "Google Analytics <script> must not be inside inert <template>")
       when (tag `elem`
-            [ "noscript", "iframe", "object", "embed", "form", "style", "base", "template"
+            [ "noscript", "iframe", "object", "embed", "form", "style", "base"
             , "xmp", "textarea", "noembed", "noframes", "plaintext", "listing"
             , "set", "animate", "animatetransform", "animatemotion", "animatecolor"
             ]) $
@@ -491,6 +494,9 @@ validateHtml sp htmlTxt = do
           main'  = stMainCount st + if tag == "main" then 1 else 0
           title' = stInTitle st || tag == "title"
           inHead' = (stInHead st || tag == "head") && tag /= "body"
+                      && not (stInHead st && stGaStage st == GaDone
+                              && tag `notElem` ["meta", "title", "link", "script", "template"])
+          templateDepth' = stTemplateDepth st + if tag == "template" then 1 else 0
 
       pure st
         { stIds         = ids'
@@ -504,6 +510,7 @@ validateHtml sp htmlTxt = do
         , stInTitle     = title'
         , stInHead      = inHead'
         , stGaStage     = gaStage'
+        , stTemplateDepth = templateDepth'
         }
     stepTag (TagClose rawName) st = do
       let tag = T.toLower rawName
@@ -515,6 +522,8 @@ validateHtml sp htmlTxt = do
         "script" -> do
           stage' <- validateGaScriptClose sp (stGaStage st) (stGaBody st)
           pure st { stGaStage = stage', stGaBody = [] }
+        "template" ->
+          pure st { stTemplateDepth = max 0 (stTemplateDepth st - 1) }
         "head" -> do
           unless (stGaStage st == GaDone) $
             Left (ContractError "Google Analytics gtag pair must be complete before </head>")
@@ -525,11 +534,11 @@ validateHtml sp htmlTxt = do
       -- A greater-than sign is ordinary title RCDATA, not a markup opener.
       when (stInTitle st && "<" `T.isInfixOf` txt) $
         Left (ContractError "less-than text is forbidden inside <title>")
-      when (stGaStage st == GaExternalOpen && not (T.null (T.strip txt))) $
+      when (stGaStage st == GaExternalOpen && not (T.all space txt)) $
         Left (ContractError "external Google Analytics <script> must have an empty body")
       when (stInHead st && not (stInTitle st)
-            && stGaStage st `notElem` [GaExternalOpen, GaInlineOpen]
-            && not (T.null (T.strip txt))) $
+            && stGaStage st `notElem` [GaExternalOpen, GaInlineOpen, GaDone]
+            && not (T.all space txt)) $
         Left (ContractError "non-whitespace text inside <head> implicitly starts the body")
       forbidOpsHosts sp "HTML text" txt
       pure st
@@ -537,6 +546,9 @@ validateHtml sp htmlTxt = do
         , stGaBody = if stGaStage st == GaInlineOpen
                        then txt : stGaBody st
                        else stGaBody st
+        , stInHead = stInHead st
+                       && not (stGaStage st == GaDone && not (stInTitle st)
+                               && not (T.all space txt))
         }
     stepTag _ st
       | stInTitle st =
@@ -617,10 +629,11 @@ data HtmlState = HtmlState
   , stInHead      :: !Bool
   , stGaStage     :: !GaStage
   , stGaBody      :: ![Text]
+  , stTemplateDepth :: !Int
   }
 
 initState :: HtmlState
-initState = HtmlState Set.empty Set.empty Set.empty [] [] False 0 0 False [] False GaNone []
+initState = HtmlState Set.empty Set.empty Set.empty [] [] False 0 0 False [] False GaNone [] 0
 
 -- | Google Analytics gtag pair state machine. Exactly one external loader
 -- script followed by exactly one inline config script, both in @<head>@,

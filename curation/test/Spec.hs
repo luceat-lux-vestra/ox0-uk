@@ -1275,8 +1275,19 @@ main = do
   assert "validatePublicSite rejects GA pair inside inert <template>"
     (gaRejects (T.replace gaPair ("<template>" <> gaPair <> "</template>") siteHtml))
   assert "validatePublicSite rejects GA pair after implicit body start"
-    (gaRejects (T.replace "<body id=\"top\">" "<div id=\"top\">"
-                  (T.replace "</head>\n" "" siteHtml)))
+    (gaRejects (T.replace "</head>\n" ""
+                  (T.replace gaPair ("<div id=\"implicit\"></div>\n  " <> gaPair) siteHtml)))
+  assert "validatePublicSite accepts complete GA pair before implicit body start"
+    (case validatePublicSite pol (gaVariant
+            (T.replace "<body id=\"top\">" "<div id=\"top\">"
+              (T.replace "</head>\n" "" siteHtml))) of
+       Right () -> True; Left _ -> False)
+  assert "validatePublicSite rejects GA pair after nonbreaking space in head"
+    (gaRejects (T.replace gaPair ("\x00A0" <> gaPair) siteHtml))
+  assert "validatePublicSite accepts non-GA template in body"
+    (case validatePublicSite pol (gaVariant
+            (T.replace "</body>" "<template><p>inert</p></template></body>" siteHtml)) of
+       Right () -> True; Left _ -> False)
 
   let formArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<form action=\"javascript:alert(1)\"></form>" }
   assert "validatePublicSite rejects <form> and javascript: action"
