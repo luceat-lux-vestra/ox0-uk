@@ -430,7 +430,7 @@ validateHtml sp htmlTxt = do
       when (stGaStage st `elem` [GaExternalOpen, GaInlineOpen] && tag /= "script") $
         Left (ContractError ("nested markup is forbidden inside Google Analytics <script>: <" <> tag <> ">"))
       when (tag `elem`
-            [ "noscript", "iframe", "object", "embed", "form", "style", "base"
+            [ "noscript", "iframe", "object", "embed", "form", "style", "base", "template"
             , "xmp", "textarea", "noembed", "noframes", "plaintext", "listing"
             , "set", "animate", "animatetransform", "animatemotion", "animatecolor"
             ]) $
@@ -445,6 +445,12 @@ validateHtml sp htmlTxt = do
         "head"   -> do
           when (stInHead st) $
             Left (ContractError "nested <head> element")
+          pure (stGaStage st)
+        "body"   -> do
+          -- An omitted </head> ends the head implicitly; the GA pair must
+          -- already be complete, so it cannot drift into the body.
+          unless (stGaStage st == GaDone) $
+            Left (ContractError "Google Analytics gtag pair must be complete before <body>")
           pure (stGaStage st)
         _        -> pure (stGaStage st)
 
@@ -479,7 +485,7 @@ validateHtml sp htmlTxt = do
           h1'    = stH1Count st + if tag == "h1" then 1 else 0
           main'  = stMainCount st + if tag == "main" then 1 else 0
           title' = stInTitle st || tag == "title"
-          inHead' = stInHead st || tag == "head"
+          inHead' = (stInHead st || tag == "head") && tag /= "body"
 
       pure st
         { stIds         = ids'
