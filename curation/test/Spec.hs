@@ -386,11 +386,13 @@ main = do
       httpP  = "http:" <> "/" <> "/"
       oxHost = "ox0" <> ".uk"
       blogHost = "blog." <> oxHost
-  let parseSite host link = parseEither Aeson.parseJSON (Aeson.object
+  let parseSiteWithGa gaId host link = parseEither Aeson.parseJSON (Aeson.object
         [ "canonical_url" Aeson..= (httpsP <> oxHost <> "/")
+        , "google_analytics_id" Aeson..= (gaId :: T.Text)
         , "forbidden_hosts" Aeson..= [host :: T.Text]
         , "required_links" Aeson..= [link :: T.Text]
         ]) :: Either String SitePolicy
+      parseSite = parseSiteWithGa "G-TEST1234"
       paddedHost = "  Blocked.Example  "
       blockedUrl = httpsP <> "blocked.example/path"
   assert "forbidden hosts are normalized before storage and required link checks"
@@ -399,6 +401,10 @@ main = do
                    && containsForbiddenHost sp blockedUrl
                    && isLeft (parseSite paddedHost blockedUrl)
        Left _ -> False)
+  assert "malformed google_analytics_id values are rejected"
+    (all (\gaId -> isLeft (parseSiteWithGa gaId "blocked.example" "./"))
+      [ "", "UA-123456", "g-test1234", "G-test1234", "G-123", "G-TEST 1234"
+      , "G-TEST1234\"><script>alert(1)</script>", "G-TEST1234'" ])
   assert "malformed forbidden hosts are rejected"
     (all (\host -> isLeft (parseSite host "./"))
       [" ", "bad..example", "bad.example:443", "bad.example/path", "bad example"])
@@ -1232,8 +1238,37 @@ main = do
     (case validatePublicSite pol splitTagArt of Left _ -> True; Right _ -> False)
 
   let scriptArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<script>alert(1)</script>" }
-  assert "validatePublicSite rejects <script> in Zero-JS public output"
+  assert "validatePublicSite rejects non-GA <script> in public output"
     (case validatePublicSite pol scriptArt of Left _ -> True; Right _ -> False)
+
+  let gaId = siteGoogleAnalyticsId (polSite pol)
+      gaExternal = "<script async src=\"https://www.googletagmanager.com/gtag/js?id=" <> gaId <> "\"></script>"
+      gaInline = "<script>\n    window.dataLayer = window.dataLayer || [];\n    function gtag(){dataLayer.push(arguments);}\n    gtag('js', new Date());\n    gtag('config', '" <> gaId <> "');\n  </script>"
+      gaPair = "<!-- Google tag (gtag.js) -->\n  " <> gaExternal <> "\n  " <> gaInline
+      siteHtml = TE.decodeUtf8 (pasIndexHtml art)
+      gaVariant html = art { pasIndexHtml = TE.encodeUtf8 html }
+      gaRejects html = isLeft (validatePublicSite pol (gaVariant html))
+  assert "validatePublicSite rejects duplicate GA pair"
+    (gaRejects (T.replace "</head>" (gaPair <> "\n</head>") siteHtml))
+  assert "validatePublicSite rejects external-only GA script"
+    (gaRejects (T.replace gaInline "" siteHtml))
+  assert "validatePublicSite rejects inline-only GA script"
+    (gaRejects (T.replace gaExternal "" siteHtml))
+  assert "validatePublicSite rejects swapped GA script order"
+    (gaRejects (T.replace gaPair (gaInline <> "\n  " <> gaExternal) siteHtml))
+  assert "validatePublicSite rejects GA script with wrong measurement ID"
+    (gaRejects (T.replace gaId "G-WRONG123" siteHtml))
+  assert "validatePublicSite rejects GA loader from wrong host"
+    (gaRejects (T.replace "www.googletagmanager.com" "www.google-analytics.com" siteHtml))
+  assert "validatePublicSite rejects GA loader with extra attribute"
+    (gaRejects (T.replace "<script async src=" "<script async defer src=" siteHtml))
+  assert "validatePublicSite rejects altered inline GA body"
+    (gaRejects (T.replace "gtag('config'" "gtag('event'" siteHtml))
+  assert "validatePublicSite rejects GA pair moved to body"
+    (gaRejects (T.replace "<body id=\"top\">" ("<body id=\"top\">\n  " <> gaPair)
+                  (T.replace (gaPair <> "\n") "" siteHtml)))
+  assert "validatePublicSite rejects missing GA pair"
+    (gaRejects (T.replace (gaPair <> "\n") "" siteHtml))
 
   let formArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<form action=\"javascript:alert(1)\"></form>" }
   assert "validatePublicSite rejects <form> and javascript: action"
@@ -1489,10 +1524,12 @@ main = do
           in all (`T.isInfixOf` page)
                [ "<link rel=\"canonical\" href=\"" <> alternateEscaped <> "\">"
                , "<meta property=\"og:url\" content=\"" <> alternateEscaped <> "\">"
-               , "<dd>4 core files + static assets · Zero JS · Canonical " <> alternateEscaped <> "</dd>"
+               , "<dd>4 core files + static assets · Zero JS except GA analytics · Canonical " <> alternateEscaped <> "</dd>"
                , "<a class=\"p-name u-url\" href=\"" <> alternateEscaped <> "\" itemprop=\"url\">"
                ]
              && not ("{{SITE_CANONICAL_URL}}" `T.isInfixOf` page)
+             && not ("{{GA_MEASUREMENT_ID}}" `T.isInfixOf` page)
+             && length (T.splitOn (siteGoogleAnalyticsId (polSite pol)) page) == 3
              && TE.encodeUtf8 (alternateCanonical <> "sitemap.xml") `BS.isInfixOf` pasRobotsTxt a
              && TE.encodeUtf8 ("<loc>" <> alternateEscaped <> "</loc>") `BS.isInfixOf` pasSitemapXml a
              && validatePublicSite alternatePol a == Right ()

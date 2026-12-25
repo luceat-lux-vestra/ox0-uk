@@ -2,6 +2,7 @@
   "owner": "luceat-lux-vestra",
   "site": {
     "canonical_url": "https://ox0.uk/",
+    "google_analytics_id": "G-SYHMTP9648",
     "forbidden_hosts": [
       "npm.ox0.uk",
       "stats.ox0.uk",

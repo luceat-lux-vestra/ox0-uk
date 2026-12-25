@@ -60,7 +60,7 @@ Verification covers six independent dimensions:
    LiquidHaskell rejects broken invariants) and `actionlint` negative control.
 3. **Content**: Dynamic EP #2 discovery, `crates.io` / JetBrains Marketplace
    adoption, bilingual blog filtering, and upstream impact verification.
-4. **Security**: Zero-JS / zero-`<script>` / zero-forbidden-ops-host checks
+4. **Security**: Zero-JS-except-GA / single pinned GA `<script>` pair, zero other `<script>` / zero-forbidden-ops-host checks
    (including percent-encoding, HTML entity, and split-tag obfuscation),
    no direct project FFI, zero-XXE XML parser, and `zizmor`/`actionlint`.
 5. **Visual & Accessibility**:

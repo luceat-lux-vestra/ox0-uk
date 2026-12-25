@@ -21,8 +21,12 @@ while leaving data ownership in each source system:
   (`.jpg`, `.jpeg`, `.png`, `.webp`, `.avif`), each bounded in size, signature-verified,
   referenced 1-to-1 by `<img src="assets/...">`, hashed into the SHA-256 manifest,
   staged into Pages, and byte-verified live.
-- **Zero runtime JavaScript**: `<script>`, `<iframe>`, `<object>`, `<embed>`,
-  and inline `on*` handlers are rejected fail-closed.
+- **Zero runtime JavaScript except GA**: exactly one validator-pinned Google
+  Analytics gtag pair in `<head>` for the policy measurement ID
+  (`site.google_analytics_id`); every other `<script>`, plus `<iframe>`,
+  `<object>`, `<embed>`, and inline `on*` handlers, is rejected fail-closed.
+  GA sets cookies and sends visit data to Google; the page discloses this with
+  links to the Google Privacy Policy and GA opt-out.
 - **Zero private or internal exposure**: Private repositories are dropped in
   memory during discovery and never logged, persisted, or rendered. Internal
   homeserver/operations hosts (`forbidden_hosts`) are rejected across the four
@@ -32,7 +36,7 @@ while leaving data ownership in each source system:
   by allowlisted raster extension, byte cap, format header signature, 1-to-1
   HTML reference matching, and exact SHA-256/live byte integrity rather than
   binary metadata parsing.
-- **IndieWeb & Structured Data without `<script>`**: Author identity uses pure
+- **IndieWeb & Structured Data without `<script>` beyond the GA pair**: Author identity uses pure
   HTML Microformats2 (`h-card`), `rel="me"`, and Schema.org Microdata
   (`itemscope`/`itemtype="https://schema.org/Person"`).
 

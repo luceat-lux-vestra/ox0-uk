@@ -1,6 +1,6 @@
 # ox0.uk — Personal Engineering Home
 
-`ox0.uk` is a zero-JavaScript static Personal Engineering Home (four required core files — `index.html`, `styles.css`, `robots.txt`, `sitemap.xml` — plus verified static raster assets under `assets/`) built and curated by a **Pure Haskell + LiquidHaskell (PwTP)** pipeline.
+`ox0.uk` is a zero-JavaScript-except-Google-Analytics static Personal Engineering Home (four required core files — `index.html`, `styles.css`, `robots.txt`, `sitemap.xml` — plus verified static raster assets under `assets/`) built and curated by a **Pure Haskell + LiquidHaskell (PwTP)** pipeline.
 
 ## Architecture Overview
 
@@ -19,12 +19,12 @@
    - FIPS 180-4 SHA-256 via the established crypton library, linear-time deterministic classifier, zero-DTD bounded XML/RSS/Atom/Sitemap parser, and bounded HTTPS-only transport
    - Single-pass static template renderer, 4-core-file + verified static asset contract validator, and full-bundle SHA-256 staging
 
-3. **Layer 3 — Zero-JS Static Public Site (`site/` + `templates/index.html`)**
+3. **Layer 3 — Zero-JS-except-GA Static Public Site (`site/` + `templates/index.html`)**
    - Strictly four required core root files (`index.html`, `styles.css`, `robots.txt`, `sitemap.xml`) plus verified static raster assets under `assets/`
    - GitHub Pages serves the bundle at the site root. Its canonical URL must be a root HTTPS URL on the configured custom domain; an alternate path supported by the portable renderer is not a Pages deployment target.
    - `site/index.html` is a checked-in preview snapshot for local contract tests, not the publication input. Pages renders current evidence from `templates/index.html` into a separate stage and verifies the staged package before publishing. Snapshot figures and cards are not live metrics.
-   - Zero `<script>`, zero `<iframe>`, zero inline event handlers, zero internal operations hosts
-   - IndieWeb `h-card`, `rel="me"`, and Schema.org Microdata without runtime JavaScript
+   - Exactly one policy-pinned GA `<script>` pair in `<head>`; zero other `<script>`, zero `<iframe>`, zero inline event handlers, zero internal operations hosts
+   - IndieWeb `h-card`, `rel="me"`, and Schema.org Microdata without runtime JavaScript beyond GA
 
 ## Local Commands (Stackage LTS GHC + Z3)
 
