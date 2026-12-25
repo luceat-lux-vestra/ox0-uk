@@ -429,6 +429,11 @@ validateHtml sp htmlTxt = do
         Left (ContractError ("duplicate attribute on <" <> tag <> ">"))
       when (stGaStage st `elem` [GaExternalOpen, GaInlineOpen] && tag /= "script") $
         Left (ContractError ("nested markup is forbidden inside Google Analytics <script>: <" <> tag <> ">"))
+      -- Body-only elements implicitly end the head in a browser; reject
+      -- them while the head is open so the GA pair cannot drift into an
+      -- implicit body. Only head-content elements may appear in <head>.
+      when (stInHead st && tag `notElem` ["meta", "title", "link", "script"]) $
+        Left (ContractError ("non-head element inside <head>: <" <> tag <> ">"))
       when (tag `elem`
             [ "noscript", "iframe", "object", "embed", "form", "style", "base", "template"
             , "xmp", "textarea", "noembed", "noframes", "plaintext", "listing"
@@ -522,6 +527,10 @@ validateHtml sp htmlTxt = do
         Left (ContractError "less-than text is forbidden inside <title>")
       when (stGaStage st == GaExternalOpen && not (T.null (T.strip txt))) $
         Left (ContractError "external Google Analytics <script> must have an empty body")
+      when (stInHead st && not (stInTitle st)
+            && stGaStage st `notElem` [GaExternalOpen, GaInlineOpen]
+            && not (T.null (T.strip txt))) $
+        Left (ContractError "non-whitespace text inside <head> implicitly starts the body")
       forbidOpsHosts sp "HTML text" txt
       pure st
         { stTextChunks = txt : stTextChunks st

@@ -1274,6 +1274,9 @@ main = do
                   (T.replace "</head>\n" "" (T.replace (gaPair <> "\n") "" siteHtml))))
   assert "validatePublicSite rejects GA pair inside inert <template>"
     (gaRejects (T.replace gaPair ("<template>" <> gaPair <> "</template>") siteHtml))
+  assert "validatePublicSite rejects GA pair after implicit body start"
+    (gaRejects (T.replace "<body id=\"top\">" "<div id=\"top\">"
+                  (T.replace "</head>\n" "" siteHtml)))
 
   let formArt = art { pasIndexHtml = pasIndexHtml art <> TE.encodeUtf8 "<form action=\"javascript:alert(1)\"></form>" }
   assert "validatePublicSite rejects <form> and javascript: action"
