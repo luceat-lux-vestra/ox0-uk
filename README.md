@@ -53,10 +53,11 @@ code, the site's HTML template and CSS implementation, and its build and CI
 scripts. When a file mixes implementation and content, the grant applies
 only to the implementation.
 
-This grant does not cover editorial writing, published or generated content,
-images, logos, or third-party material or data. Separate terms and notices
-continue to apply where present; this repository grants no additional rights
-to material outside the code license.
+Documentation and editorial/content material in this repository is
+available under the Creative Commons Attribution 4.0 International license
+(CC BY 4.0); see the root `LICENSE` and `LICENSE-NOTICE.md`. That grant does
+not cover source code, images, logos, or third-party material or data, which
+remain under their own terms.
 
 ## Documentation
 
