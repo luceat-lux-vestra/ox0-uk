@@ -60,11 +60,9 @@ to material outside the code license.
 
 ## Documentation
 
-- [Agent Bootstrap](AGENTS.md)
+- [Agent Bootstrap and shared policy reference](AGENTS.md)
 - [Public Engineering Surface & PwTP Architecture](docs/architecture.md)
 - [Engineering, Dependency, and Verification Policy](docs/engineering/engineering-policy.md)
-- [Portable Agent Execution Policy (EG-AI-001 v2)](docs/engineering/agent-execution-policy.md)
-- [Agent Recovery & Exact Evidence](docs/engineering/agent-recovery.md)
 
 ### Home page curation
 
