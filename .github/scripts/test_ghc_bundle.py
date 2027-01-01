@@ -312,9 +312,8 @@ class BundleTests(unittest.TestCase):
             return measure.subprocess.CompletedProcess(argv, 0, stdout=outputs.get(argv[-1], ""))
         with patch.object(measure, "MEASURED_PREFIX", self.src), patch.object(
             measure.subprocess, "run", side_effect=fake_run
-        ):
-            with self.assertRaises(g.Reject):
-                measure.compiler_proof(self.src, "9.12.5", scratch)
+        ), self.assertRaises(g.Reject):
+            measure.compiler_proof(self.src, "9.12.5", scratch)
         self.assertNotIn(["./probe"], commands)
 
     def test_smoke_rejects_nonempty_scratch_before_execution(self):
@@ -323,9 +322,8 @@ class BundleTests(unittest.TestCase):
         (scratch / "probe").write_bytes(b"preexisting")
         with patch.object(measure, "MEASURED_PREFIX", self.src), patch.object(
             measure.subprocess, "run"
-        ) as execute:
-            with self.assertRaises(g.Reject):
-                measure.compiler_proof(self.src, "9.12.5", scratch)
+        ) as execute, self.assertRaises(g.Reject):
+            measure.compiler_proof(self.src, "9.12.5", scratch)
         execute.assert_not_called()
 
     def test_measure_rejects_unqualified_version_before_identity(self):
@@ -333,9 +331,8 @@ class BundleTests(unittest.TestCase):
             measure, "require_native_context"
         ), patch.object(
             measure.bundle, "identity", side_effect=AssertionError("identity called")
-        ):
-            with self.assertRaises(g.Reject):
-                measure.measure("9.14.2")
+        ), self.assertRaises(g.Reject):
+            measure.measure("9.14.2")
 
     def test_measure_context_rejects_non_ci_before_work(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(g.Reject):
