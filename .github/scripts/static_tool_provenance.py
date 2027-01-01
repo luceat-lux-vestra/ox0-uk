@@ -14,7 +14,7 @@ WORKFLOW_FILE = "static-tools-cache-seed.yml"
 RUN_LIMIT = 4
 ARTIFACT_LIMIT = 2
 MAX_METADATA = 512 * 1024
-MAX_BUNDLE = 128 * 1024 * 1024
+MAX_RAW_ARCHIVE = 128 * 1024 * 1024
 SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
 KEY = re.compile(r"static-tools-v7-[A-Za-z0-9._-]{1,160}", re.ASCII)
@@ -138,7 +138,7 @@ def artifact_proof(row, run, repo_id, name):
         raise Unavailable("artifact not from qualified seed revision")
     size = row.get("size_in_bytes")
     digest = row.get("digest")
-    if not positive(row.get("id")) or not positive(size) or size > MAX_BUNDLE:
+    if not positive(row.get("id")) or not positive(size) or size > MAX_RAW_ARCHIVE:
         raise Unavailable("invalid artifact size or identity")
     if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
         raise Unavailable("missing immutable artifact digest")

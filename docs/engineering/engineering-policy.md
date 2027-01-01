@@ -54,11 +54,14 @@ No Renovate configuration or bespoke auto-update bots are permitted.
     analyzers; this keeps a recent source available without repeating the
     cold build. Cold CI and the main producer report the measured total
     uncompressed installed executable/manifest bytes against the shared
-    128 MiB bound. Bundles above this uncompressed limit still run the
-    complete native checks and are not published. The consumer independently
-    checks the actual raw archive size and digest before unpacking; a raw
-    archive above its bound remains a safe cold miss even if installed bytes
-    fit. Artifacts expire after 30 days; the
+    144 MiB bound, derived from the hosted 130.12 MiB measurement in CI
+    run 53153810876 with at least 10% headroom. Bundles above this limit still
+    run the complete native checks and are not published. The consumer independently
+    checks the unchanged 128 MiB raw archive size and digest before unpacking;
+    a raw archive above its bound remains a safe cold miss even if installed
+    bytes fit. Cold runs may report a temporary local deflated ZIP estimate;
+    this is not the actual provider archive and no PR artifact is uploaded.
+    Artifacts expire after 30 days; the
     next relevant main seed rebuilds after expiry, corruption or a new upstream
     LTS. No periodic
     cold build is scheduled for idle repositories. Other toolchain tuples

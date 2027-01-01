@@ -142,7 +142,7 @@ class ProvenanceContract(unittest.TestCase):
             ("name", KEY + "-a1"),
             ("digest", "sha256:garbage"),
             ("digest", None),
-            ("size_in_bytes", a.MAX_BUNDLE + 1),
+            ("size_in_bytes", a.MAX_RAW_ARCHIVE + 1),
             ("size_in_bytes", 0),
         ):
             with self.subTest(key=key):
@@ -384,13 +384,48 @@ class ArchiveContract(unittest.TestCase):
             mock.patch.object(c, "cache_directory", return_value=self.slot),
             mock.patch.object(a, "emit") as emit,
         ):
-            with mock.patch.object(a, "MAX_BUNDLE", total):
+            with mock.patch.object(a, "MAX_INSTALLED_BUNDLE", total):
                 a.measure("cache")
                 emit.assert_called_once_with(bundle_fits="true")
             emit.reset_mock()
-            with mock.patch.object(a, "MAX_BUNDLE", total - 1):
+            with mock.patch.object(a, "MAX_INSTALLED_BUNDLE", total - 1):
                 a.measure("fresh")
                 emit.assert_called_once_with(bundle_fits="false")
+
+    def test_measured_hosted_bundle_fits_new_installed_cap_not_raw_cap(self):
+        measured = 136_438_375  # actual native CI 53153810876
+        self.assertEqual(a.MAX_RAW_ARCHIVE, 128 * 1024 * 1024)
+        self.assertEqual(a.MAX_INSTALLED_BUNDLE, 144 * 1024 * 1024)
+        self.assertGreater(measured, a.MAX_RAW_ARCHIVE)
+        self.assertLessEqual(measured, a.MAX_INSTALLED_BUNDLE)
+        members = [zipfile.ZipInfo(name) for name in (*c.TOOLS, c.MANIFEST)]
+        for member in members:
+            member.file_size = 1
+        members[0].file_size = measured - 3
+        archive = mock.Mock()
+        archive.infolist.return_value = members
+        self.assertEqual(a.zip_members(archive), members)
+        members[0].file_size = a.MAX_INSTALLED_BUNDLE - 3
+        self.assertEqual(a.zip_members(archive), members)
+        members[0].file_size += 1
+        with self.assertRaisesRegex(a.Unavailable, "contents too large"):
+            a.zip_members(archive)
+
+    def test_diagnostic_zip_is_bounded_local_only_and_optional(self):
+        a.unpack(self.write_zip(), self.raw, self.slot, self.ident)
+        before = set(self.root.iterdir())
+        estimate = a.diagnostic_zip_size(self.slot)
+        self.assertGreater(estimate, 0)
+        self.assertEqual(set(self.root.iterdir()), before)
+        with (
+            mock.patch.object(c, "cache_directory", return_value=self.slot),
+            mock.patch.object(
+                a, "diagnostic_zip_size", side_effect=OSError("diagnostic unavailable")
+            ),
+            mock.patch.object(a, "emit") as emit,
+        ):
+            a.measure("cache")
+            emit.assert_called_once_with(bundle_fits="true")
 
     def test_installed_measurement_rejects_link_and_does_not_qualify(self):
         a.unpack(self.write_zip(), self.raw, self.slot, self.ident)

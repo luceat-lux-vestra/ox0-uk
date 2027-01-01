@@ -22,10 +22,13 @@ from pathlib import Path
 
 import static_tool_cache_contract as contract
 import static_tool_provenance as provenance
-from static_tool_provenance import MAX_BUNDLE, Unavailable
+from static_tool_provenance import MAX_RAW_ARCHIVE, Unavailable
 
 PROOF_NAME = "ox0-static-tool-source.json"
 DOWNLOAD_NAME = "ox0-static-tool-download"
+# Native CI 53153810876 measured 136,438,375 installed bytes (130.12 MiB).
+# 144 MiB retains at least 10% headroom without widening the raw ZIP limit.
+MAX_INSTALLED_BUNDLE = 144 * 1024 * 1024
 
 
 def root_dir():
@@ -43,10 +46,10 @@ def raw_archive(directory, proof):
     info = archive.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_size != proof["size"]:
         raise Unavailable("raw artifact size/type mismatch")
-    if info.st_size > MAX_BUNDLE:
+    if info.st_size > MAX_RAW_ARCHIVE:
         raise Unavailable("raw artifact too large")
     with archive.open("rb") as stream:
-        raw = stream.read(MAX_BUNDLE + 1)
+        raw = stream.read(MAX_RAW_ARCHIVE + 1)
     if len(raw) != proof["size"]:
         raise Unavailable("raw artifact changed while reading")
     digest = "sha256:" + hashlib.sha256(raw).hexdigest()
@@ -63,7 +66,7 @@ def zip_members(archive):
         or {member.filename for member in members} != expected
     ):
         raise Unavailable("unexpected or duplicate artifact entries")
-    if sum(member.file_size for member in members) > MAX_BUNDLE:
+    if sum(member.file_size for member in members) > MAX_INSTALLED_BUNDLE:
         raise Unavailable("artifact contents too large")
     for member in members:
         mode = stat.S_IFMT(member.external_attr >> 16)
@@ -71,7 +74,9 @@ def zip_members(archive):
             raise Unavailable("artifact contains a link, directory, or encrypted entry")
         if member.orig_filename != member.filename:
             raise Unavailable("artifact entry contains a truncated name")
-        maximum = 32768 if member.filename == contract.MANIFEST else MAX_BUNDLE
+        maximum = (
+            32768 if member.filename == contract.MANIFEST else MAX_INSTALLED_BUNDLE
+        )
         if not 0 < member.file_size <= maximum:
             raise Unavailable("invalid artifact member size")
     return members
@@ -113,13 +118,37 @@ def installed_bundle_size(directory):
     return sum(sizes)
 
 
+def diagnostic_zip_size(directory):
+    """Measure a temporary deflated ZIP, not the provider's actual archive."""
+    with tempfile.TemporaryFile(dir=directory.parent) as raw:
+        with zipfile.ZipFile(
+            raw, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+        ) as archive:
+            for name in (*contract.TOOLS, contract.MANIFEST):
+                archive.write(directory / name, arcname=name)
+        return raw.tell()
+
+
 def measure(slot):
-    total = installed_bundle_size(contract.cache_directory(slot))
-    fits = total <= MAX_BUNDLE
+    directory = contract.cache_directory(slot)
+    total = installed_bundle_size(directory)
+    fits = total <= MAX_INSTALLED_BUNDLE
     print(
-        f"STATIC_TOOL_BUNDLE_BYTES={total}; MAX_BUNDLE_BYTES={MAX_BUNDLE}; FITS={str(fits).lower()}"
+        f"STATIC_TOOL_BUNDLE_BYTES={total}; MAX_INSTALLED_BYTES={MAX_INSTALLED_BUNDLE}; FITS={str(fits).lower()}"
     )
-    if not fits:
+    if fits:
+        # A cold local ZIP estimate provides evidence of transport size without
+        # uploading any PR bytes. The actual immutable ZIP is checked on restore.
+        try:
+            estimate = diagnostic_zip_size(directory)
+            print(
+                f"STATIC_TOOL_DIAGNOSTIC_ZIP_BYTES={estimate}; MAX_RAW_ARCHIVE_BYTES={MAX_RAW_ARCHIVE} (not provider archive)"
+            )
+        except (OSError, RuntimeError, zlib.error):
+            print(
+                "::notice::Diagnostic ZIP size unavailable; original native validation remains required."
+            )
+    else:
         print(
             "::notice::Qualified analyzer bundle exceeds reuse cap; retain native fresh validation."
         )
