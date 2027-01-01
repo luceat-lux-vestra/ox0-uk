@@ -1,12 +1,12 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import stat
 import tempfile
 import unittest
 import warnings
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 import ghc_bundle as g
@@ -252,6 +252,90 @@ class BundleTests(unittest.TestCase):
         with patch.object(g, "MAX_RAW", 1), self.assertRaises(g.BudgetExceeded):
             g.seal(self.src, extra, self.ident)
         self.assertFalse(extra.exists())
+
+    def test_compiler_proof_rejects_arbitrary_prefix_before_execution(self):
+        scratch = self.base / "scratch"
+        scratch.mkdir()
+        with patch.object(measure.subprocess, "run") as execute:
+            with self.assertRaises(g.Reject):
+                measure.compiler_proof(self.src, "9.12.5", scratch)
+            execute.assert_not_called()
+
+    def test_smoke_uses_only_fixed_argv_and_verified_output(self):
+        scratch = self.base / "scratch"
+        scratch.mkdir()
+        commands = []
+        def fake_run(argv, **kwargs):
+            self.assertEqual(kwargs["cwd"], scratch)
+            self.assertIs(kwargs["shell"], False)
+            commands.append(argv)
+            if argv[-1] == "--numeric-version":
+                output = "9.12.5"
+            elif argv[-1] == "--print-libdir":
+                output = str(self.src / "lib")
+            elif argv[-1] == "--simple-output":
+                output = "base-4.21.0.0"
+            elif argv[-1] == "probe":
+                probe = scratch / "probe"
+                probe.write_bytes(b"trusted synthetic executable")
+                probe.chmod(0o700)
+                output = ""
+            elif argv == ["./probe"]:
+                output = "ghc-bundle-ok"
+            else:
+                output = ""
+            return measure.subprocess.CompletedProcess(argv, 0, stdout=output)
+        with patch.object(measure, "MEASURED_PREFIX", self.src), patch.object(
+            measure.subprocess, "run", side_effect=fake_run
+        ):
+            result = measure.compiler_proof(self.src, "9.12.5", scratch)
+        self.assertEqual(result["libdir"], str(self.src / "lib"))
+        self.assertEqual(commands, [
+            [measure.GHC_BIN, "--numeric-version"],
+            [measure.GHC_BIN, "--print-libdir"],
+            [measure.GHC_PKG_BIN, "check"],
+            [measure.GHC_PKG_BIN, "list", "--simple-output"],
+            [measure.GHC_BIN, "-Wall", "-Werror", "Main.hs", "-o", "probe"],
+            ["./probe"],
+        ])
+
+    def test_smoke_rejects_linked_output_before_execution(self):
+        scratch = self.base / "scratch"
+        scratch.mkdir()
+        commands = []
+        def fake_run(argv, **kwargs):
+            commands.append(argv)
+            outputs = {"--numeric-version": "9.12.5",
+                       "--print-libdir": str(self.src / "lib")}
+            if argv[-1] == "probe":
+                (scratch / "probe").symlink_to(self.src / "lib/compiler")
+            return measure.subprocess.CompletedProcess(argv, 0, stdout=outputs.get(argv[-1], ""))
+        with patch.object(measure, "MEASURED_PREFIX", self.src), patch.object(
+            measure.subprocess, "run", side_effect=fake_run
+        ):
+            with self.assertRaises(g.Reject):
+                measure.compiler_proof(self.src, "9.12.5", scratch)
+        self.assertNotIn(["./probe"], commands)
+
+    def test_smoke_rejects_nonempty_scratch_before_execution(self):
+        scratch = self.base / "scratch"
+        scratch.mkdir()
+        (scratch / "probe").write_bytes(b"preexisting")
+        with patch.object(measure, "MEASURED_PREFIX", self.src), patch.object(
+            measure.subprocess, "run"
+        ) as execute:
+            with self.assertRaises(g.Reject):
+                measure.compiler_proof(self.src, "9.12.5", scratch)
+        execute.assert_not_called()
+
+    def test_measure_rejects_unqualified_version_before_identity(self):
+        with patch.dict(os.environ, {"GITHUB_SHA": "a" * 40}), patch.object(
+            measure, "require_native_context"
+        ), patch.object(
+            measure.bundle, "identity", side_effect=AssertionError("identity called")
+        ):
+            with self.assertRaises(g.Reject):
+                measure.measure("9.14.2")
 
     def test_measure_context_rejects_non_ci_before_work(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(g.Reject):

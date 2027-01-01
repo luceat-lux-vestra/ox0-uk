@@ -10,18 +10,23 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import zipfile
+from pathlib import Path
 
 import ghc_bundle as bundle
 
-
 WORKFLOW = ".github/workflows/ghc-bundle-measure.yml"
+# This is the observed fixed experimental tuple, not a managed release pin.
+# The workflow resolver still decides whether that tuple is eligible.
+MEASURED_GHC = "9.12.5"
+MEASURED_PREFIX = Path("/usr/local/.ghcup/ghc") / MEASURED_GHC
+GHC_BIN = str(MEASURED_PREFIX / "bin" / f"ghc-{MEASURED_GHC}")
+GHC_PKG_BIN = str(MEASURED_PREFIX / "bin" / f"ghc-pkg-{MEASURED_GHC}")
 
 
 def require_native_context():
@@ -54,37 +59,61 @@ def report(**values):
     print(json.dumps(values, sort_keys=True), flush=True)
 
 
-def run(command, cwd=None):
-    before = time.monotonic()
-    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True,
-                            check=True, timeout=120)
-    report(command=Path(command[0]).name, seconds=round(time.monotonic()-before, 3))
-    return result.stdout.strip()
-
-
 def compiler_proof(prefix, ghc, scratch):
-    bin_dir = prefix / "bin"
-    ghc_bin = str(bin_dir / f"ghc-{ghc}")
-    ghc_pkg = str(bin_dir / f"ghc-pkg-{ghc}")
-    if run([ghc_bin, "--numeric-version"]) != ghc:
+    if prefix != MEASURED_PREFIX or ghc != MEASURED_GHC:
+        raise bundle.Reject("compiler command outside measured tuple")
+    if scratch.resolve(strict=True) != scratch or not scratch.is_dir() or any(scratch.iterdir()):
+        raise bundle.Reject("compiler smoke requires an empty real scratch directory")
+
+    # All command shapes are literal argv lists. Compiler paths derive only
+    # from the fixed measured tuple; no input can choose an executable or flag.
+    before = time.monotonic()
+    version = subprocess.run(
+        [GHC_BIN, "--numeric-version"], cwd=scratch, capture_output=True,
+        text=True, check=True, timeout=120, shell=False,
+    ).stdout.strip()
+    if version != MEASURED_GHC:
         raise bundle.Reject("actual compiler version mismatch")
-    libdir = Path(run([ghc_bin, "--print-libdir"])).resolve(strict=True)
-    if not libdir.is_relative_to(prefix):
+    libdir = Path(subprocess.run(
+        [GHC_BIN, "--print-libdir"], cwd=scratch, capture_output=True,
+        text=True, check=True, timeout=120, shell=False,
+    ).stdout.strip()).resolve(strict=True)
+    if not libdir.is_relative_to(MEASURED_PREFIX):
         raise bundle.Reject("compiler uses a libdir outside selected prefix")
-    run([ghc_pkg, "check"])
-    packages = run([ghc_pkg, "list", "--simple-output"])
-    source = scratch / "Main.hs"
-    source.write_text('module Main where\nmain :: IO ()\nmain = putStrLn "ghc-bundle-ok"\n')
+    subprocess.run(
+        [GHC_PKG_BIN, "check"], cwd=scratch, capture_output=True,
+        text=True, check=True, timeout=120, shell=False,
+    )
+    packages = subprocess.run(
+        [GHC_PKG_BIN, "list", "--simple-output"], cwd=scratch,
+        capture_output=True, text=True, check=True, timeout=120, shell=False,
+    ).stdout.strip()
+    with (scratch / "Main.hs").open("x") as source:
+        source.write('module Main where\nmain :: IO ()\nmain = putStrLn "ghc-bundle-ok"\n')
+    subprocess.run(
+        [GHC_BIN, "-Wall", "-Werror", "Main.hs", "-o", "probe"],
+        cwd=scratch, capture_output=True, text=True, check=True,
+        timeout=120, shell=False,
+    )
     executable = scratch / "probe"
-    run([ghc_bin, "-Wall", "-Werror", str(source), "-o", str(executable)], cwd=scratch)
-    if run([str(executable)]) != "ghc-bundle-ok":
+    info = bundle.require_regular(executable)
+    if not info.st_mode & 0o100 or info.st_size == 0:
+        raise bundle.Reject("smoke output is not a regular executable")
+    output = subprocess.run(
+        ["./probe"], cwd=scratch, capture_output=True, text=True,
+        check=True, timeout=120, shell=False,
+    ).stdout.strip()
+    if output != "ghc-bundle-ok":
         raise bundle.Reject("native smoke binary returned unexpected output")
+    report(phase="compiler_smoke", seconds=round(time.monotonic()-before, 3))
     return {"libdir": str(libdir),
             "packages_sha256": hashlib.sha256(packages.encode()).hexdigest()}
 
 
 def measure(ghc):
     require_native_context()
+    if ghc != MEASURED_GHC:
+        raise bundle.Reject("unqualified measured compiler version")
     ident = bundle.identity(ghc, "X64", "ubuntu-26.04", os.environ["GITHUB_SHA"])
     prefix = Path(ident["prefix"])
     if prefix.resolve(strict=True) != prefix or not prefix.is_dir():

@@ -10,12 +10,12 @@ import ctypes
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import sys
 import tempfile
 import zipfile
+from pathlib import Path
 
 CHUNK = 1024 * 1024
 # Provisional prototype caps; actual hosted measurement must determine
