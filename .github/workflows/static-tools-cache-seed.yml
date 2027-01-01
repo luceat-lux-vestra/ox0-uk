@@ -53,8 +53,8 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          python3 .github/scripts/static_tool_cache_contract.py eligible "$RUNNER_TEMP/ox0-static-tools" \
-            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" curation/cabal.project.freeze || status=$?
+          python3 .github/scripts/static_tool_cache_contract.py eligible cache \
+            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" || status=$?
           case "$status" in
             0) echo "eligible=true" >> "$GITHUB_OUTPUT" ;;
             3) echo "eligible=false" >> "$GITHUB_OUTPUT"
@@ -80,8 +80,8 @@ jobs:
           set -euo pipefail
           # A hit cannot publish; native PR consumers verify the real compiler,
           # versions and analyzer outcomes. Fail on corrupt immutable cache bytes.
-          python3 .github/scripts/static_tool_cache_contract.py inspect "$RUNNER_TEMP/ox0-static-tools" \
-            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" curation/cabal.project.freeze
+          python3 .github/scripts/static_tool_cache_contract.py inspect cache \
+            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH"
 
       - name: Restore GHCup toolchain cache
         if: steps.static-cache-eligible.outputs.eligible == 'true' && steps.static-tools-cache.outputs.cache-hit != 'true'
@@ -133,15 +133,15 @@ jobs:
           cabal install --install-method=copy --overwrite-policy=always --installdir="$tools" \
             hlint-3.10 weeder-2.11.0 stan-0.2.1.0 -j
           # The trusted producer must validate the binaries before running them.
-          python3 ../.github/scripts/static_tool_cache_contract.py seal "$tools" \
-            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" cabal.project.freeze
+          python3 ../.github/scripts/static_tool_cache_contract.py seal cache \
+            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH"
           cabal build all --ghc-options="-fwrite-ide-info -Werror" -j
           source_dirs=(src-proof src app test)
           "$tools/hlint" "${source_dirs[@]}"
           "$tools/weeder" --hie-directory dist-newstyle
           python3 ../.github/scripts/check-stan.py "$tools/stan" "${source_dirs[@]}"
-          python3 ../.github/scripts/static_tool_cache_contract.py verify "$tools" \
-            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" cabal.project.freeze
+          python3 ../.github/scripts/static_tool_cache_contract.py verify cache \
+            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH"
           echo "qualified=true" >> "$GITHUB_OUTPUT"
 
       - name: Publish exact successful complete cache (trusted main only)

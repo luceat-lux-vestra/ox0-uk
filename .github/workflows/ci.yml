@@ -141,8 +141,8 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          python3 .github/scripts/static_tool_cache_contract.py eligible "$RUNNER_TEMP/ox0-static-tools" \
-            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" curation/cabal.project.freeze || status=$?
+          python3 .github/scripts/static_tool_cache_contract.py eligible cache \
+            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" || status=$?
           case "$status" in
             0) echo "eligible=true" >> "$GITHUB_OUTPUT" ;;
             3) echo "eligible=false" >> "$GITHUB_OUTPUT"
@@ -204,18 +204,19 @@ jobs:
           set -euo pipefail
           tools="$RUNNER_TEMP/ox0-static-tools"
           if [[ "$CACHE_ELIGIBLE" == true && "$CACHE_HIT" == true ]] &&
-            python3 ../.github/scripts/static_tool_cache_contract.py verify "$tools" \
-              "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" cabal.project.freeze; then
+            python3 ../.github/scripts/static_tool_cache_contract.py verify cache \
+              "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH"; then
             echo "Using complete exact trusted static-tool cache."
           else
             # Never execute unverified restored bytes or publish PR cache content.
-            tools="$(mktemp -d "$RUNNER_TEMP/ox0-static-tools-fresh.XXXXXX")"
+            tools="$RUNNER_TEMP/ox0-static-tools-fresh"
+            mkdir "$tools"
             if [[ "$CACHE_ELIGIBLE" == true ]]; then
               cabal install --install-method=copy --overwrite-policy=always --installdir="$tools" \
                 hlint-3.10 weeder-2.11.0 stan-0.2.1.0 -j
               # Fresh tools are checked too; this local-only manifest is not saved.
-              python3 ../.github/scripts/static_tool_cache_contract.py seal "$tools" \
-                "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" cabal.project.freeze
+              python3 ../.github/scripts/static_tool_cache_contract.py seal fresh \
+                "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH"
             else
               # Preserve existing fresh installation behavior for unqualified toolchains.
               cabal install --install-method=copy --overwrite-policy=always --installdir="$tools" \
