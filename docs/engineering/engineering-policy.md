@@ -11,7 +11,7 @@ Every managed dependency or toolchain in `ox0-uk` is explicitly classified:
 | :--- | :--- | :--- | :--- |
 | GitHub Actions (`uses:`) | `DEPENDABOT` | Native `.github/dependabot.yml` (`github-actions`, weekly, grouped minor/patch, `cooldown: 7d`) | Every Action pinned to an immutable 40-character commit SHA and exact upstream release tag. CI resolves each tag (including annotated tags) and rejects mismatches. Dependabot opens update PRs; release tags are never runtime references. Security updates bypass cooldown automatically. |
 | CI Runner OS | `CHANNEL` | `ubuntu-latest` | Standard GitHub-hosted Linux runner. |
-| GHC + LiquidHaskell + Haskell Packages | `CHANNEL` | Stackage latest LTS resolved via `.github/scripts/resolve-stackage-lts.sh` | Automatically tracks the latest Stackage LTS snapshot when it includes `liquidhaskell` and uses the verified GHC series (currently 9.12) in `ci.yml` when its path gate enables the Haskell build, and on every `pages.yml` run. Primary cache keys use the exact resolved GHC version, snapshot, and relevant inputs. Cabal cache restore prefixes may reuse existing store/index bytes across versions; Cabal still resolves and builds the actual compiler/lock plan. The static-tool cache matches the exact compiler, runner architecture, snapshot, and workflow/analyzer config with no fallback. If latest is unavailable or incompatible, the resolver switches to the last verified LTS snapshot (`lts-24.73`, GHC `9.10.3`); the fallback is explicitly reported and every proof and test remains required. LTS 25.0/GHC 9.12.5 passed the fresh proof, negative, native, and static gates after the Impact/Selection predicate and byte-array compatibility changes. A new GHC series requires a green baseline, negative controls, and native/static checks before admission. |
+| GHC + LiquidHaskell + Haskell Packages | `CHANNEL` | Stackage latest LTS resolved via `.github/scripts/resolve-stackage-lts.sh` | Automatically tracks the latest Stackage LTS snapshot when it includes `liquidhaskell` and uses the verified GHC series (currently 9.12) in `ci.yml` when its path gate enables the Haskell build, and on every `pages.yml` run. Primary cache keys use the exact resolved GHC version, snapshot, and relevant inputs. Cabal cache restore prefixes may reuse existing store/index bytes across versions; Cabal still resolves and builds the actual compiler/lock plan. The static-tool artifact matches the exact compiler, runner architecture, snapshot, and workflow/analyzer config with no fallback. If latest is unavailable or incompatible, the resolver switches to the last verified LTS snapshot (`lts-24.73`, GHC `9.10.3`); the fallback is explicitly reported and every proof and test remains required. LTS 25.0/GHC 9.12.5 passed the fresh proof, negative, native, and static gates after the Impact/Selection predicate and byte-array compatibility changes. A new GHC series requires a green baseline, negative controls, and native/static checks before admission. |
 | Cabal (`cabal-install`) | `CHANNEL` | `haskell-actions/setup` (`cabal-version: latest`) | Resolves the latest stable `cabal-install` release independently of the selected GHC; CI verifies the resolved pair. |
 | `actionlint` | `PINNED` | `.github/scripts/check-actions-security.sh` (`ACTIONLINT_VERSION` + SHA-256 digest) | Downloaded and SHA-256 verified on Linux `x86_64` CI runners (and version-checked locally); operators bump version and checksum explicitly via PR. |
 | Z3 SMT Solver | `CHANNEL` | Ubuntu `apt-get install -y z3` on `ubuntu-latest` | Used exclusively at proof/build time by LiquidHaskell. |
@@ -28,14 +28,46 @@ No Renovate configuration or bespoke auto-update bots are permitted.
     `cabal test`, `check-policy`, and `validate-site`).
   - Uses `cancel-in-progress: true`, `persist-credentials: false`, explicit
     least-privilege `permissions`, in-job path gating for non-code/non-site
-    PRs, and separate caches for the GHCup toolchain, Cabal store and
-    Hackage index, and static-analysis tools. CI builds project outputs
+    PRs, separate caches for GHCup and Cabal store/index, and a separate
+    immutable static-analysis tool artifact. CI builds project outputs
     locally on each fresh runner.
   - The proof harness builds the pristine and deliberately broken proof core
     in separate fresh build directories. The global dependency store stays
     cached; local proof objects are never reused as proof evidence. The job
     summary records the resolved snapshot, tool versions, and input hashes.
-    Compiler-bound static analysis executables use an exact compiler cache key.
+    Compiler-bound static analysis executables use an exact compiler,
+    resolved freeze, workflow and analyzer configuration artifact identity.
+    The protected-main seed is the sole producer; it qualifies real HLint,
+    Weeder and Stan (including test-component HIE files) before publishing.
+    PR-scoped cache archives are not a trust source for these executables.
+    Consumers select an exact immutable artifact from a successful same-repo
+    main-push seed run, download its raw bytes by exact artifact and run IDs,
+    and independently check GitHub metadata, SHA-256, exact member names and
+    local manifest/ELF identities before extracting to the execution slot.
+    The job token uses only `contents: read` and `actions: read`; public
+    metadata discovery is anonymous. No PAT or repository setting is needed.
+    Discovery examines at most four recent successful seed runs; misses,
+    rate limits, expired artifacts, inconsistent metadata or invalid bytes
+    fall back to fresh installation with every native check intact.
+    The main seed runs on relevant changes only. It may re-publish a verified
+    immutable bundle on a warm hit without re-running compiler setup or
+    analyzers; this keeps a recent source available without repeating the
+    cold build. Cold CI and the main producer report the measured total
+    uncompressed installed executable/manifest bytes against the shared
+    144 MiB bound, derived from the hosted 130.12 MiB measurement in CI
+    run 53153810876 with at least 10% headroom. Bundles above this limit still
+    run the complete native checks and are not published. The consumer independently
+    checks the unchanged 128 MiB raw archive size and digest before unpacking;
+    a raw archive above its bound remains a safe cold miss even if installed
+    bytes fit. Cold runs may report a temporary local deflated ZIP estimate;
+    this is not the actual provider archive and no PR artifact is uploaded.
+    Artifacts expire after 30 days; the
+    next relevant main seed rebuilds after expiry, corruption or a new upstream
+    LTS. No periodic
+    cold build is scheduled for idle repositories. Other toolchain tuples
+    remain fresh-only until qualified. Reassess seed cost from actual native
+    warm/miss observations. The artifact is not product proof, and the
+    existing dependency caches and Pages publication path are unchanged.
 - **Main & Scheduled Publication (`.github/workflows/pages.yml`)**:
   - Triggered on `main` push, scheduled refresh, `repository_dispatch`
     (`blog-publication`, `knowledge-publication`, `research-publication`), and

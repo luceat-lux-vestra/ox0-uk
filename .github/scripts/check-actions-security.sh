@@ -359,24 +359,61 @@ EXPECTED_SHA=0123456789abcdef0123456789abcdef01234567
 )
 
 # Check caching policy from the actual workflows, not the fixture.
-ruby -rpsych - "$WORKFLOW_DIR/ci.yml" "$WORKFLOW_DIR/pages.yml" <<'RUBY'
-ci, pages = ARGV.map { |path| Psych.safe_load_file(path) }
+ruby -rpsych - "$WORKFLOW_DIR/ci.yml" "$WORKFLOW_DIR/pages.yml" "$WORKFLOW_DIR/static-tools-cache-seed.yml" <<'RUBY'
+ci, pages, seed = ARGV.map { |path| Psych.safe_load_file(path) }
 step_named = ->(workflow, name) {
   workflow.fetch("jobs").fetch("prove-and-test").fetch("steps").find { |step| step["name"] == name }.fetch("with")
 }
-analyzer_restore = step_named.call(ci, "Restore static analysis tools cache (HLint, Weeder, Stan)")
-analyzer_save = step_named.call(ci, "Save static analysis tools cache (HLint, Weeder, Stan)")
-analyzer_key = analyzer_restore.fetch("key")
-inputs = %w[runner.os runner.arch steps.lts.outputs.ghc_version steps.lts.outputs.snapshot .github/workflows/ci.yml curation/.hlint.yaml curation/.stan.toml curation/weeder.toml]
-abort "FAIL: static analyzer cache lost exact input identity" unless
-  analyzer_key == analyzer_save.fetch("key") && !analyzer_restore.key?("restore-keys") &&
-    inputs.all? { |input| analyzer_key.include?(input) }
+# Executable bundles must never be restored from PR-scoped cache archives.
+static_jobs = [ci.fetch("jobs").fetch("prove-and-test"), seed.fetch("jobs").fetch("seed")]
+static_steps = ->(job, id) { job.fetch("steps").find { |step| step["id"] == id } }
+source_steps = static_jobs.map { |job| static_steps.call(job, "static-tools-source") }
+analyzer_key = source_steps.first.dig("env", "BUNDLE_KEY")
+inputs = %w[runner.os runner.arch steps.lts.outputs.ghc_version steps.lts.outputs.snapshot .github/workflows/ci.yml .github/workflows/static-tools-cache-seed.yml .github/scripts/static_tool_cache_contract.py .github/scripts/static_tool_artifact.py .github/scripts/static_tool_provenance.py .github/scripts/check-stan.py curation/cabal.project.freeze curation/cabal.project curation/ox0-curation.cabal curation/.hlint.yaml curation/.stan.toml curation/weeder.toml]
+abort "FAIL: static analyzer artifact lost exact input identity" unless
+  source_steps.all? { |step| step.dig("env", "BUNDLE_KEY") == analyzer_key } &&
+    analyzer_key.start_with?("static-tools-v7-") && inputs.all? { |input| analyzer_key.include?(input) }
+static_jobs.each do |job|
+  raw = static_steps.call(job, "static-tools-download")
+  verified = static_steps.call(job, "static-tools-bundle")
+  abort "FAIL: static analyzer must download exact qualified IDs as raw bytes before verification" unless
+    raw.fetch("uses").start_with?("actions/download-artifact@") &&
+      raw.fetch("with") == {"github-token" => '${{ github.token }}', "run-id" => '${{ steps.static-tools-source.outputs.run_id }}',
+        "artifact-ids" => '${{ steps.static-tools-source.outputs.artifact_id }}', "path" => '${{ runner.temp }}/ox0-static-tool-download',
+        "skip-decompress" => true, "digest-mismatch" => "error"} &&
+      raw["continue-on-error"] == true && raw.fetch("if") == "steps.static-tools-source.outputs.found == 'true'" &&
+      verified.fetch("if") == "steps.static-tools-download.outcome == 'success'" &&
+      verified.dig("env", "BUNDLE_KEY") == analyzer_key &&
+      verified.fetch("run").include?('static_tool_artifact.py restore "$BUNDLE_KEY"')
+  abort "FAIL: static analyzer executable cache restore/write is forbidden" if
+    job.fetch("steps").any? { |step| step.fetch("uses", "").start_with?("actions/cache") &&
+      (step.dig("with", "key").to_s.start_with?("static-tools-") || step.dig("with", "path").to_s.include?("ox0-static-tools")) }
+end
+seed_trigger = seed["on"] || seed[true]
+seed_uploads = static_jobs.last.fetch("steps").select { |step| step.fetch("uses", "").start_with?("actions/upload-artifact@") }
+publication = seed_uploads.first
+abort "FAIL: only qualified bytes from a successful reviewed main seed may be published" unless
+  seed_trigger.keys == ["push"] && seed_trigger.fetch("push").fetch("branches") == ["main"] &&
+    seed.fetch("permissions") == {"contents" => "read", "actions" => "read"} &&
+    static_jobs.first.fetch("permissions") == {"contents" => "read", "actions" => "read"} &&
+    static_jobs.last.fetch("if") == "github.event_name == 'push' && github.ref == 'refs/heads/main'" &&
+    seed_uploads.length == 1 && publication.fetch("if") == "success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.static-tools-source.outputs.publish_name != '' && ((steps.qualify.outputs.qualified == 'true' && steps.qualify.outputs.bundle_fits == 'true') || steps.static-tools-bundle.outputs.valid == 'true')" &&
+    publication.fetch("with") == {"name" => '${{ steps.static-tools-source.outputs.publish_name }}', "path" => '${{ runner.temp }}/ox0-static-tools',
+      "if-no-files-found" => "error", "overwrite" => false, "retention-days" => 30} && !publication["continue-on-error"] &&
+    static_jobs.first.fetch("steps").none? { |step| step.fetch("uses", "").start_with?("actions/upload-artifact@") }
+qualification = static_steps.call(static_jobs.last, "qualify").fetch("run")
+consumer = static_jobs.first.fetch("steps").find { |step| step["name"] == "Run static analysis (HLint, Weeder, Stan)" }.fetch("run")
+abort "FAIL: producer and cold consumer must report the complete installed bundle size" unless
+  qualification.index("static_tool_artifact.py measure cache") && qualification.index("verify cache") &&
+    qualification.index("static_tool_artifact.py measure cache") > qualification.index("verify cache") &&
+    consumer.index("static_tool_artifact.py measure fresh") && consumer.index("seal fresh") &&
+    consumer.index("static_tool_artifact.py measure fresh") > consumer.index("seal fresh")
 [ci, pages].each do |workflow|
   store = step_named.call(workflow, "Restore Cabal store and Hackage index cache")
   prefix = store.fetch("restore-keys").lines.map(&:strip).find { |entry| entry.include?("ghc_major") }
   abort "FAIL: GHC series store cache prefix must match its patch separator" unless prefix&.end_with?("}}.")
 end
-puts "PASS: workflow cache identities include tool inputs and valid GHC series prefixes"
+puts "PASS: workflow static-tool artifact provenance and cache series prefixes"
 RUBY
 
 # Run the same resolver used by CI and Pages against local snapshot fixtures.
