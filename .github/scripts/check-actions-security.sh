@@ -359,18 +359,36 @@ EXPECTED_SHA=0123456789abcdef0123456789abcdef01234567
 )
 
 # Check caching policy from the actual workflows, not the fixture.
-ruby -rpsych - "$WORKFLOW_DIR/ci.yml" "$WORKFLOW_DIR/pages.yml" <<'RUBY'
-ci, pages = ARGV.map { |path| Psych.safe_load_file(path) }
+ruby -rpsych - "$WORKFLOW_DIR/ci.yml" "$WORKFLOW_DIR/pages.yml" "$WORKFLOW_DIR/static-tools-cache-seed.yml" <<'RUBY'
+ci, pages, seed = ARGV.map { |path| Psych.safe_load_file(path) }
 step_named = ->(workflow, name) {
   workflow.fetch("jobs").fetch("prove-and-test").fetch("steps").find { |step| step["name"] == name }.fetch("with")
 }
-analyzer_restore = step_named.call(ci, "Restore static analysis tools cache (HLint, Weeder, Stan)")
-analyzer_save = step_named.call(ci, "Save static analysis tools cache (HLint, Weeder, Stan)")
-analyzer_key = analyzer_restore.fetch("key")
-inputs = %w[runner.os runner.arch steps.lts.outputs.ghc_version steps.lts.outputs.snapshot .github/workflows/ci.yml curation/.hlint.yaml curation/.stan.toml curation/weeder.toml]
+# PR consumers restore only; the reviewed main seed alone can write this cache.
+static_steps = ->(workflow, job) {
+  workflow.fetch("jobs").fetch(job).fetch("steps").select do |step|
+    step.dig("with", "key").to_s.start_with?("static-tools-")
+  end
+}
+pr_cache = static_steps.call(ci, "prove-and-test")
+seed_cache = static_steps.call(seed, "seed")
+abort "FAIL: static analyzer cache must have one PR reader, one main reader and one main writer" unless
+  pr_cache.length == 1 && seed_cache.length == 2 &&
+    pr_cache.first.fetch("uses").start_with?("actions/cache/restore@") &&
+    seed_cache.first.fetch("uses").start_with?("actions/cache/restore@") &&
+    seed_cache.last.fetch("uses").start_with?("actions/cache/save@")
+analyzer_key = pr_cache.first.fetch("with").fetch("key")
+inputs = %w[runner.os runner.arch steps.lts.outputs.ghc_version steps.lts.outputs.snapshot .github/workflows/ci.yml .github/workflows/static-tools-cache-seed.yml .github/scripts/static_tool_cache_contract.py curation/cabal.project.freeze curation/cabal.project curation/ox0-curation.cabal curation/.hlint.yaml curation/.stan.toml curation/weeder.toml]
 abort "FAIL: static analyzer cache lost exact input identity" unless
-  analyzer_key == analyzer_save.fetch("key") && !analyzer_restore.key?("restore-keys") &&
+  (pr_cache + seed_cache).all? { |step| step.fetch("with").fetch("key") == analyzer_key && !step.fetch("with").key?("restore-keys") } &&
     inputs.all? { |input| analyzer_key.include?(input) }
+seed_trigger = seed["on"] || seed[true]
+abort "FAIL: only a successful reviewed main seed may publish the static analyzer cache" unless
+  seed_trigger.keys == ["push"] && seed_trigger.fetch("push").fetch("branches") == ["main"] &&
+    seed.fetch("permissions") == {"contents" => "read"} &&
+    seed_cache.last.fetch("if").include?("success()") &&
+    seed_cache.last.fetch("if").include?("steps.qualify.outputs.qualified == 'true'") &&
+    !seed_cache.last["continue-on-error"]
 [ci, pages].each do |workflow|
   store = step_named.call(workflow, "Restore Cabal store and Hackage index cache")
   prefix = store.fetch("restore-keys").lines.map(&:strip).find { |entry| entry.include?("ghc_major") }

@@ -35,7 +35,15 @@ No Renovate configuration or bespoke auto-update bots are permitted.
     in separate fresh build directories. The global dependency store stays
     cached; local proof objects are never reused as proof evidence. The job
     summary records the resolved snapshot, tool versions, and input hashes.
-    Compiler-bound static analysis executables use an exact compiler cache key.
+    Compiler-bound static analysis executables use an exact compiler,
+    resolved freeze, workflow and analyzer configuration cache key. PR CI
+    restores only; the read-only, protected-main static-tool seed publishes a
+    complete verified bundle after actual analyzer success. A missing or
+    invalid cache falls back to a fresh install with all native checks intact;
+    other toolchain tuples stay fresh-only until qualified. The independent
+    seed runs on relevant main changes only; a warm hit inspects integrity
+    without repeating GHC setup or analyzer execution. This cache is not
+    product proof, and the Pages publication path is unchanged.
 - **Main & Scheduled Publication (`.github/workflows/pages.yml`)**:
   - Triggered on `main` push, scheduled refresh, `repository_dispatch`
     (`blog-publication`, `knowledge-publication`, `research-publication`), and

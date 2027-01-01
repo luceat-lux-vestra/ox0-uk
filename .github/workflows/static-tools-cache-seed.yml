@@ -1,0 +1,152 @@
+name: Trusted static analysis tool cache seed
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'curation/**'
+      - 'config/**'
+      - 'site/**'
+      - 'templates/**'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/pages.yml'
+      - '.github/workflows/static-tools-cache-seed.yml'
+      - '.github/scripts/resolve-stackage-lts.sh'
+      - '.github/scripts/record-build-inputs.sh'
+      - '.github/scripts/check-stan.py'
+      - '.github/scripts/static_tool_cache_contract.py'
+      - '.github/scripts/test_static_tool_cache_contract.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ox0-static-tools-seed-main
+  cancel-in-progress: true
+
+jobs:
+  seed:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout reviewed main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Test static tool cache integrity contract
+        working-directory: .github/scripts
+        run: python3 -m unittest -v test_static_tool_cache_contract.py
+
+      - name: Resolve latest Stackage LTS with LiquidHaskell
+        id: lts
+        run: bash .github/scripts/resolve-stackage-lts.sh
+
+      - name: Determine verified static tool cache eligibility
+        id: static-cache-eligible
+        env:
+          SNAPSHOT: ${{ steps.lts.outputs.snapshot }}
+          GHC_VERSION: ${{ steps.lts.outputs.ghc_version }}
+          RUNNER_CPU_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          status=0
+          python3 .github/scripts/static_tool_cache_contract.py eligible "$RUNNER_TEMP/ox0-static-tools" \
+            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" curation/cabal.project.freeze || status=$?
+          case "$status" in
+            0) echo "eligible=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "eligible=false" >> "$GITHUB_OUTPUT"
+               echo "::notice::Static tool cache intentionally unavailable for unqualified tuple." ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Restore exact static tool bundle
+        if: steps.static-cache-eligible.outputs.eligible == 'true'
+        id: static-tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ox0-static-tools
+          key: static-tools-v6-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/static-tools-cache-seed.yml', '.github/scripts/static_tool_cache_contract.py', 'curation/cabal.project.freeze', 'curation/cabal.project', 'curation/ox0-curation.cabal', 'curation/.hlint.yaml', 'curation/.stan.toml', 'curation/weeder.toml') }}
+
+      - name: Inspect exact cache hit without installing GHC or executing tools
+        if: steps.static-cache-eligible.outputs.eligible == 'true' && steps.static-tools-cache.outputs.cache-hit == 'true'
+        env:
+          SNAPSHOT: ${{ steps.lts.outputs.snapshot }}
+          GHC_VERSION: ${{ steps.lts.outputs.ghc_version }}
+          RUNNER_CPU_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          # A hit cannot publish; native PR consumers verify the real compiler,
+          # versions and analyzer outcomes. Fail on corrupt immutable cache bytes.
+          python3 .github/scripts/static_tool_cache_contract.py inspect "$RUNNER_TEMP/ox0-static-tools" \
+            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" curation/cabal.project.freeze
+
+      - name: Restore GHCup toolchain cache
+        if: steps.static-cache-eligible.outputs.eligible == 'true' && steps.static-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ghcup/ghc
+          key: ghcup-v2-${{ runner.os }}-${{ steps.lts.outputs.ghc_version }}
+
+      - name: Set up exact GHC and Cabal
+        if: steps.static-cache-eligible.outputs.eligible == 'true' && steps.static-tools-cache.outputs.cache-hit != 'true'
+        uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
+        with:
+          ghc-version: ${{ steps.lts.outputs.ghc_version }}
+          cabal-version: latest
+          cabal-update: false
+
+      - name: Install Z3 for real proof/HIE build
+        if: steps.static-cache-eligible.outputs.eligible == 'true' && steps.static-tools-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y z3
+          z3 --version
+
+      - name: Restore reviewed main Cabal dependency cache
+        if: steps.static-cache-eligible.outputs.eligible == 'true' && steps.static-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cabal/store
+            ~/.cabal/packages
+          key: cabal-store-v4-${{ runner.os }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('curation/ox0-curation.cabal', 'curation/cabal.project') }}
+
+      - name: Install exact tools and establish real analyzer parity
+        id: qualify
+        if: steps.static-cache-eligible.outputs.eligible == 'true' && steps.static-tools-cache.outputs.cache-hit != 'true'
+        working-directory: curation
+        env:
+          SNAPSHOT: ${{ steps.lts.outputs.snapshot }}
+          GHC_VERSION: ${{ steps.lts.outputs.ghc_version }}
+          RUNNER_CPU_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/ox0-static-tools"
+          # The miss path must be new and empty; never merge restored content into it.
+          mkdir "$tools"
+          if [[ ! -f "$HOME/.cabal/packages/hackage.haskell.org/01-index.tar" ]]; then
+            cabal update
+          fi
+          cabal install --install-method=copy --overwrite-policy=always --installdir="$tools" \
+            hlint-3.10 weeder-2.11.0 stan-0.2.1.0 -j
+          # The trusted producer must validate the binaries before running them.
+          python3 ../.github/scripts/static_tool_cache_contract.py seal "$tools" \
+            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" cabal.project.freeze
+          cabal build all --ghc-options="-fwrite-ide-info -Werror" -j
+          source_dirs=(src-proof src app test)
+          "$tools/hlint" "${source_dirs[@]}"
+          "$tools/weeder" --hie-directory dist-newstyle
+          python3 ../.github/scripts/check-stan.py "$tools/stan" "${source_dirs[@]}"
+          python3 ../.github/scripts/static_tool_cache_contract.py verify "$tools" \
+            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" cabal.project.freeze
+          echo "qualified=true" >> "$GITHUB_OUTPUT"
+
+      - name: Publish exact successful complete cache (trusted main only)
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.qualify.outputs.qualified == 'true' && steps.static-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ox0-static-tools
+          key: static-tools-v6-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/static-tools-cache-seed.yml', '.github/scripts/static_tool_cache_contract.py', 'curation/cabal.project.freeze', 'curation/cabal.project', 'curation/ox0-curation.cabal', 'curation/.hlint.yaml', 'curation/.stan.toml', 'curation/weeder.toml') }}

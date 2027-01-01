@@ -65,8 +65,8 @@ jobs:
           fi
           # Let Git match paths directly, including non-ASCII and newline names.
           if git diff --quiet --no-renames "${BASE_SHA}...HEAD" -- \
-            curation config site templates .github/workflows/{ci,pages}.yml \
-            .github/scripts/{resolve-stackage-lts.sh,record-build-inputs.sh,check-stan.py}; then
+            curation config site templates .github/workflows/{ci,pages,static-tools-cache-seed}.yml \
+            .github/scripts/{resolve-stackage-lts.sh,record-build-inputs.sh,check-stan.py,static_tool_cache_contract.py,test_static_tool_cache_contract.py}; then
             echo "No Haskell, policy, site, or CI-build files changed; skipping heavy proof/build steps."
             echo "run_haskell=false" >> "$GITHUB_OUTPUT"
           else
@@ -126,13 +126,37 @@ jobs:
             cabal-store-v3-${{ steps.lts.outputs.snapshot }}-${{ runner.os }}-
             cabal-store-v4-${{ runner.os }}-
 
-      - name: Restore static analysis tools cache (HLint, Weeder, Stan)
+      - name: Verify static tool cache contract fixtures
         if: steps.changes.outputs.run_haskell == 'true'
+        working-directory: .github/scripts
+        run: python3 -m unittest -v test_static_tool_cache_contract.py
+
+      - name: Determine verified static tool cache eligibility
+        if: steps.changes.outputs.run_haskell == 'true'
+        id: static-cache-eligible
+        env:
+          SNAPSHOT: ${{ steps.lts.outputs.snapshot }}
+          GHC_VERSION: ${{ steps.lts.outputs.ghc_version }}
+          RUNNER_CPU_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          status=0
+          python3 .github/scripts/static_tool_cache_contract.py eligible "$RUNNER_TEMP/ox0-static-tools" \
+            "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" curation/cabal.project.freeze || status=$?
+          case "$status" in
+            0) echo "eligible=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "eligible=false" >> "$GITHUB_OUTPUT"
+               echo "::notice::Static tool cache intentionally unavailable for unqualified tuple." ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Restore exact trusted static analysis tools cache
+        if: steps.static-cache-eligible.outputs.eligible == 'true'
         id: static-tools-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cabal/bin
-          key: static-tools-v5-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('.github/workflows/ci.yml', 'curation/.hlint.yaml', 'curation/.stan.toml', 'curation/weeder.toml') }}
+          path: ${{ runner.temp }}/ox0-static-tools
+          key: static-tools-v6-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('.github/workflows/ci.yml', '.github/workflows/static-tools-cache-seed.yml', '.github/scripts/static_tool_cache_contract.py', 'curation/cabal.project.freeze', 'curation/cabal.project', 'curation/ox0-curation.cabal', 'curation/.hlint.yaml', 'curation/.stan.toml', 'curation/weeder.toml') }}
 
       - name: Prepare package index for fresh proof builds
         if: steps.changes.outputs.run_haskell == 'true'
@@ -170,26 +194,41 @@ jobs:
       - name: Run static analysis (HLint, Weeder, Stan)
         if: steps.changes.outputs.run_haskell == 'true'
         working-directory: curation
+        env:
+          CACHE_ELIGIBLE: ${{ steps.static-cache-eligible.outputs.eligible }}
+          CACHE_HIT: ${{ steps.static-tools-cache.outputs.cache-hit }}
+          SNAPSHOT: ${{ steps.lts.outputs.snapshot }}
+          GHC_VERSION: ${{ steps.lts.outputs.ghc_version }}
+          RUNNER_CPU_ARCH: ${{ runner.arch }}
         run: |
           set -euo pipefail
-          mkdir -p "$HOME/.cabal/bin"
-          if [[ ! -x "$HOME/.cabal/bin/hlint" || ! -x "$HOME/.cabal/bin/weeder" || ! -x "$HOME/.cabal/bin/stan" ]]; then
-            cabal install --install-method=copy --overwrite-policy=always --installdir="$HOME/.cabal/bin" hlint weeder stan -j
+          tools="$RUNNER_TEMP/ox0-static-tools"
+          if [[ "$CACHE_ELIGIBLE" == true && "$CACHE_HIT" == true ]] &&
+            python3 ../.github/scripts/static_tool_cache_contract.py verify "$tools" \
+              "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" cabal.project.freeze; then
+            echo "Using complete exact trusted static-tool cache."
+          else
+            # Never execute unverified restored bytes or publish PR cache content.
+            tools="$(mktemp -d "$RUNNER_TEMP/ox0-static-tools-fresh.XXXXXX")"
+            if [[ "$CACHE_ELIGIBLE" == true ]]; then
+              cabal install --install-method=copy --overwrite-policy=always --installdir="$tools" \
+                hlint-3.10 weeder-2.11.0 stan-0.2.1.0 -j
+              # Fresh tools are checked too; this local-only manifest is not saved.
+              python3 ../.github/scripts/static_tool_cache_contract.py seal "$tools" \
+                "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH" cabal.project.freeze
+            else
+              # Preserve existing fresh installation behavior for unqualified toolchains.
+              cabal install --install-method=copy --overwrite-policy=always --installdir="$tools" \
+                hlint weeder stan -j
+            fi
           fi
-          "$HOME/.cabal/bin/hlint" --version
-          "$HOME/.cabal/bin/weeder" --version
-          "$HOME/.cabal/bin/stan" --version
+          "$tools/hlint" --version
+          "$tools/weeder" --version
+          "$tools/stan" --version
           source_dirs=(src-proof src app test)
-          "$HOME/.cabal/bin/hlint" "${source_dirs[@]}"
-          "$HOME/.cabal/bin/weeder" --hie-directory dist-newstyle
-          python3 ../.github/scripts/check-stan.py "$HOME/.cabal/bin/stan" "${source_dirs[@]}"
-
-      - name: Save static analysis tools cache (HLint, Weeder, Stan)
-        if: always() && steps.changes.outputs.run_haskell == 'true' && steps.lts.outputs.ghc_version != '' && steps.static-tools-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cabal/bin
-          key: static-tools-v5-${{ runner.os }}-${{ runner.arch }}-ghc-${{ steps.lts.outputs.ghc_version }}-${{ steps.lts.outputs.snapshot }}-${{ hashFiles('.github/workflows/ci.yml', 'curation/.hlint.yaml', 'curation/.stan.toml', 'curation/weeder.toml') }}
+          "$tools/hlint" "${source_dirs[@]}"
+          "$tools/weeder" --hie-directory dist-newstyle
+          python3 ../.github/scripts/check-stan.py "$tools/stan" "${source_dirs[@]}"
 
       - name: Save Cabal store and Hackage index cache
         if: always() && steps.changes.outputs.run_haskell == 'true' && steps.lts.outputs.snapshot != '' && steps.lts.outputs.ghc_version != '' && steps.cabal-store-cache.outputs.cache-hit != 'true'
