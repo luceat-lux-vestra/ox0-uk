@@ -159,10 +159,12 @@ jobs:
           python3 ../.github/scripts/check-stan.py "$tools/stan" "${source_dirs[@]}"
           python3 ../.github/scripts/static_tool_cache_contract.py verify cache \
             "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH"
+          # The consumer must be able to admit the same complete bundle.
+          python3 ../.github/scripts/static_tool_artifact.py measure cache
           echo "qualified=true" >> "$GITHUB_OUTPUT"
 
       - name: Publish a complete immutable artifact (trusted main only)
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.static-tools-source.outputs.publish_name != '' && (steps.qualify.outputs.qualified == 'true' || steps.static-tools-bundle.outputs.valid == 'true')
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.static-tools-source.outputs.publish_name != '' && ((steps.qualify.outputs.qualified == 'true' && steps.qualify.outputs.bundle_fits == 'true') || steps.static-tools-bundle.outputs.valid == 'true')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.static-tools-source.outputs.publish_name }}

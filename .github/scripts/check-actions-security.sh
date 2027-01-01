@@ -397,10 +397,17 @@ abort "FAIL: only qualified bytes from a successful reviewed main seed may be pu
     seed.fetch("permissions") == {"contents" => "read", "actions" => "read"} &&
     static_jobs.first.fetch("permissions") == {"contents" => "read", "actions" => "read"} &&
     static_jobs.last.fetch("if") == "github.event_name == 'push' && github.ref == 'refs/heads/main'" &&
-    seed_uploads.length == 1 && publication.fetch("if") == "success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.static-tools-source.outputs.publish_name != '' && (steps.qualify.outputs.qualified == 'true' || steps.static-tools-bundle.outputs.valid == 'true')" &&
+    seed_uploads.length == 1 && publication.fetch("if") == "success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.static-tools-source.outputs.publish_name != '' && ((steps.qualify.outputs.qualified == 'true' && steps.qualify.outputs.bundle_fits == 'true') || steps.static-tools-bundle.outputs.valid == 'true')" &&
     publication.fetch("with") == {"name" => '${{ steps.static-tools-source.outputs.publish_name }}', "path" => '${{ runner.temp }}/ox0-static-tools',
       "if-no-files-found" => "error", "overwrite" => false, "retention-days" => 30} && !publication["continue-on-error"] &&
     static_jobs.first.fetch("steps").none? { |step| step.fetch("uses", "").start_with?("actions/upload-artifact@") }
+qualification = static_steps.call(static_jobs.last, "qualify").fetch("run")
+consumer = static_jobs.first.fetch("steps").find { |step| step["name"] == "Run static analysis (HLint, Weeder, Stan)" }.fetch("run")
+abort "FAIL: producer and cold consumer must report the complete installed bundle size" unless
+  qualification.index("static_tool_artifact.py measure cache") && qualification.index("verify cache") &&
+    qualification.index("static_tool_artifact.py measure cache") > qualification.index("verify cache") &&
+    consumer.index("static_tool_artifact.py measure fresh") && consumer.index("seal fresh") &&
+    consumer.index("static_tool_artifact.py measure fresh") > consumer.index("seal fresh")
 [ci, pages].each do |workflow|
   store = step_named.call(workflow, "Restore Cabal store and Hackage index cache")
   prefix = store.fetch("restore-keys").lines.map(&:strip).find { |entry| entry.include?("ghc_major") }

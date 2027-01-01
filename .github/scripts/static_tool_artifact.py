@@ -100,6 +100,32 @@ def unpack(proof, raw_dir, directory, ident):
         staging.rename(directory)
 
 
+def installed_bundle_size(directory):
+    """Measure exactly the four files which the consumer can admit."""
+    expected = {*contract.TOOLS, contract.MANIFEST}
+    contract.check_directory(directory, expected)
+    sizes = []
+    for name in expected:
+        info = (directory / name).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
+            raise Unavailable("installed bundle member is not a nonempty regular file")
+        sizes.append(info.st_size)
+    return sum(sizes)
+
+
+def measure(slot):
+    total = installed_bundle_size(contract.cache_directory(slot))
+    fits = total <= MAX_BUNDLE
+    print(
+        f"STATIC_TOOL_BUNDLE_BYTES={total}; MAX_BUNDLE_BYTES={MAX_BUNDLE}; FITS={str(fits).lower()}"
+    )
+    if not fits:
+        print(
+            "::notice::Qualified analyzer bundle exceeds reuse cap; retain native fresh validation."
+        )
+    emit(bundle_fits=str(fits).lower())
+
+
 def emit(**outputs):
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as handle:
         handle.writelines(f"{key}={value}\n" for key, value in outputs.items())
@@ -155,7 +181,13 @@ def main():
     extract.add_argument("snapshot")
     extract.add_argument("ghc")
     extract.add_argument("arch", choices=contract.ELF_MACHINE)
+    measurement = modes.add_parser("measure")
+    measurement.add_argument("slot", choices=contract.CACHE_SLOTS)
     args = parser.parse_args()
+    if args.mode == "measure":
+        # A malformed producer bundle is a real failure, not an artifact miss.
+        measure(args.slot)
+        return
     try:
         if args.mode == "discover":
             select(args.key)

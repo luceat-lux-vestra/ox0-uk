@@ -242,6 +242,7 @@ jobs:
               # Fresh tools are checked too; this local-only manifest is not saved.
               python3 ../.github/scripts/static_tool_cache_contract.py seal fresh \
                 "$SNAPSHOT" "$GHC_VERSION" "$RUNNER_CPU_ARCH"
+              python3 ../.github/scripts/static_tool_artifact.py measure fresh
             else
               # Preserve existing fresh installation behavior for unqualified toolchains.
               cabal install --install-method=copy --overwrite-policy=always --installdir="$tools" \

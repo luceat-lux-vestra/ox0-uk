@@ -376,6 +376,34 @@ class ArchiveContract(unittest.TestCase):
         with self.assertRaises(a.Unavailable):
             a.unpack(proof, self.raw, self.slot, self.ident)
 
+    def test_installed_bundle_size_shares_consumer_cap_and_reports_boundary(self):
+        a.unpack(self.write_zip(), self.raw, self.slot, self.ident)
+        total = sum(len(content) for content in self.files.values())
+        self.assertEqual(a.installed_bundle_size(self.slot), total)
+        with (
+            mock.patch.object(c, "cache_directory", return_value=self.slot),
+            mock.patch.object(a, "emit") as emit,
+        ):
+            with mock.patch.object(a, "MAX_BUNDLE", total):
+                a.measure("cache")
+                emit.assert_called_once_with(bundle_fits="true")
+            emit.reset_mock()
+            with mock.patch.object(a, "MAX_BUNDLE", total - 1):
+                a.measure("fresh")
+                emit.assert_called_once_with(bundle_fits="false")
+
+    def test_installed_measurement_rejects_link_and_does_not_qualify(self):
+        a.unpack(self.write_zip(), self.raw, self.slot, self.ident)
+        (self.slot / "stan").unlink()
+        (self.slot / "stan").symlink_to("hlint")
+        with (
+            mock.patch.object(c, "cache_directory", return_value=self.slot),
+            mock.patch.object(a, "emit") as emit,
+        ):
+            with self.assertRaises(a.Unavailable):
+                a.measure("cache")
+            emit.assert_not_called()
+
     def test_existing_execution_slot_is_never_overwritten(self):
         proof = self.write_zip()
         self.slot.mkdir()

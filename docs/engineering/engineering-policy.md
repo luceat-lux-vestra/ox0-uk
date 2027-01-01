@@ -52,8 +52,15 @@ No Renovate configuration or bespoke auto-update bots are permitted.
     The main seed runs on relevant changes only. It may re-publish a verified
     immutable bundle on a warm hit without re-running compiler setup or
     analyzers; this keeps a recent source available without repeating the
-    cold build. Artifacts expire after 30 days; the next relevant main seed
-    rebuilds after expiry, corruption or a new upstream LTS. No periodic
+    cold build. Cold CI and the main producer report the measured total
+    uncompressed installed executable/manifest bytes against the shared
+    128 MiB bound. Bundles above this uncompressed limit still run the
+    complete native checks and are not published. The consumer independently
+    checks the actual raw archive size and digest before unpacking; a raw
+    archive above its bound remains a safe cold miss even if installed bytes
+    fit. Artifacts expire after 30 days; the
+    next relevant main seed rebuilds after expiry, corruption or a new upstream
+    LTS. No periodic
     cold build is scheduled for idle repositories. Other toolchain tuples
     remain fresh-only until qualified. Reassess seed cost from actual native
     warm/miss observations. The artifact is not product proof, and the
