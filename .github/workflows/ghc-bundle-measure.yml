@@ -46,16 +46,21 @@ jobs:
           # Deliberately bounded to the observed current runner/compiler.
           # No cache restore, no full qualification claim for other tuples.
           if [[ "$GHC_VERSION" != 9.12.5 || "$RUNNER_CPU_ARCH" != X64 ]]; then
+            echo "::notice::MEASUREMENT_STATUS=SKIPPED_UNQUALIFIED_COMPILER_OR_ARCH"
+            echo "MEASUREMENT_STATUS=SKIPPED_UNQUALIFIED_COMPILER_OR_ARCH" >> "$GITHUB_STEP_SUMMARY"
             echo "qualified=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           . /etc/os-release
           if [[ "$ID" != ubuntu || "$VERSION_ID" != 26.04 ]]; then
+            echo "::notice::MEASUREMENT_STATUS=SKIPPED_UNQUALIFIED_RUNNER_IMAGE"
+            echo "MEASUREMENT_STATUS=SKIPPED_UNQUALIFIED_RUNNER_IMAGE" >> "$GITHUB_STEP_SUMMARY"
             echo "qualified=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ -e "/usr/local/.ghcup/ghc/$GHC_VERSION" || -L "/usr/local/.ghcup/ghc/$GHC_VERSION" ]]; then
-            echo "::notice::Runner already supplies selected compiler; no archive needed."
+            echo "::notice::MEASUREMENT_STATUS=SKIPPED_NATIVE_COMPILER_PRESENT; no archive needed."
+            echo "MEASUREMENT_STATUS=SKIPPED_NATIVE_COMPILER_PRESENT" >> "$GITHUB_STEP_SUMMARY"
             echo "qualified=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi

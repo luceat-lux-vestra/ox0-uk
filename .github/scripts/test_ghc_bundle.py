@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import warnings
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -75,6 +76,9 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(os.readlink(self.dst / "bin/ghc-9.12.5"), "../lib/compiler")
         self.assertTrue((self.dst / "bin/ghc-9.12.5").stat().st_mode & stat.S_IXUSR)
         self.assertFalse((self.dst / "lib/package").stat().st_mode & 0o111)
+        self.assertEqual(stat.S_IMODE((self.dst / "lib/compiler").stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((self.dst / "lib/package").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.dst / "lib").stat().st_mode), 0o700)
         self.assertFalse(list(self.base.glob(".ghc-verify-*")))
         self.assertEqual((self.dst / "lib/compiler").stat().st_mtime_ns,
                          (self.src / "lib/compiler").stat().st_mtime_ns)
@@ -262,6 +266,9 @@ class BundleTests(unittest.TestCase):
             execute.assert_not_called()
 
     def test_smoke_uses_only_fixed_argv_and_verified_output(self):
+        self.assertEqual(measure.MEASURED_PREFIX, Path("/usr/local/.ghcup/ghc") / measure.MEASURED_GHC)
+        self.assertEqual(measure.GHC_BIN, str(measure.MEASURED_PREFIX / "bin" / f"ghc-{measure.MEASURED_GHC}"))
+        self.assertEqual(measure.GHC_PKG_BIN, str(measure.MEASURED_PREFIX / "bin" / f"ghc-pkg-{measure.MEASURED_GHC}"))
         scratch = self.base / "scratch"
         scratch.mkdir()
         commands = []
@@ -333,6 +340,173 @@ class BundleTests(unittest.TestCase):
             measure.bundle, "identity", side_effect=AssertionError("identity called")
         ), self.assertRaises(g.Reject):
             measure.measure("9.14.2")
+
+    def run_measurement_fixture(self, smoke, restore=None):
+        ident = {**self.ident, "prefix": str(self.src)}
+        env = {"GITHUB_SHA": "a" * 40, "RUNNER_TEMP": str(self.base)}
+        def restore_at_old_prefix(raw, supplied_ident, proof):
+            g.restore_outer(raw, self.src, supplied_ident, proof)
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, env))
+            stack.enter_context(patch.object(measure, "require_native_context"))
+            stack.enter_context(patch.object(g, "identity", return_value=ident))
+            stack.enter_context(patch.object(measure, "compiler_proof", side_effect=smoke))
+            stack.enter_context(patch.object(measure, "report"))
+            stack.enter_context(patch.object(g, "restore_compiler", side_effect=restore_at_old_prefix))
+            if restore is not None:
+                stack.enter_context(patch.object(g, "restore_outer", side_effect=restore))
+            measure.measure("9.12.5")
+
+    def assert_original_compiler(self, inode, content):
+        self.assertFalse(self.src.is_symlink())
+        self.assertEqual(self.src.stat().st_ino, inode)
+        self.assertEqual((self.src / "lib/compiler").read_bytes(), content)
+
+    def test_walk_error_rejected_instead_of_silent_omission(self):
+        def failed_walk(*args, **kwargs):
+            if callback := kwargs.get("onerror"):
+                callback(PermissionError("unreadable compiler subtree"))
+            return iter(())
+        with patch.object(g.os, "walk", side_effect=failed_walk), self.assertRaises(g.Reject):
+            g.sorted_records(self.src)
+
+    def test_measurement_roundtrip_restores_original(self):
+        inode = self.src.stat().st_ino
+        content = (self.src / "lib/compiler").read_bytes()
+        self.run_measurement_fixture([{"proof": "exact"}, {"proof": "exact"}])
+        self.assert_original_compiler(inode, content)
+        self.assertFalse(list(self.base.glob(".ghc-measure-*")))
+
+    def test_measurement_failed_smoke_restores_original(self):
+        inode = self.src.stat().st_ino
+        content = (self.src / "lib/compiler").read_bytes()
+        with self.assertRaisesRegex(RuntimeError, "smoke failure"):
+            self.run_measurement_fixture([{"proof": "exact"}, RuntimeError("smoke failure")])
+        self.assert_original_compiler(inode, content)
+        self.assertFalse(list(self.base.glob(".ghc-measure-*")))
+
+    def test_measurement_unexpected_destination_recovers_without_deleting(self):
+        inode = self.src.stat().st_ino
+        content = (self.src / "lib/compiler").read_bytes()
+        foreign = self.base / "foreign"
+        foreign.mkdir()
+        sentinel = foreign / "untouched"
+        sentinel.write_text("must preserve")
+        displaced = self.base / "displaced"
+        def smoke(prefix, ghc, scratch):
+            if scratch.name == "original-smoke":
+                return {"proof": "exact"}
+            prefix.rename(displaced)
+            prefix.symlink_to(foreign)
+            raise RuntimeError("unexpected destination")
+        with self.assertRaises(g.Reject):
+            self.run_measurement_fixture(smoke)
+        self.assert_original_compiler(inode, content)
+        self.assertEqual(sentinel.read_text(), "must preserve")
+        self.assertTrue(displaced.is_dir())
+        preserved = list(self.base.glob(".ghc-measure-*/*"))
+        self.assertEqual(len(preserved), 1)
+        self.assertTrue(preserved[0].is_symlink())
+        self.assertEqual(preserved[0].resolve(), foreign)
+
+    def test_measurement_restore_late_failure_never_displaces_original(self):
+        inode = self.src.stat().st_ino
+        content = (self.src / "lib/compiler").read_bytes()
+        actual_restore = g.restore_outer
+        def publish_then_fail(raw, dest, ident, proof):
+            actual_restore(raw, dest, ident, proof)
+            raise OSError("late restore cleanup")
+        with self.assertRaises((g.Reject, OSError)):
+            self.run_measurement_fixture(
+                [{"proof": "exact"}], restore=publish_then_fail
+            )
+        self.assert_original_compiler(inode, content)
+
+    def test_measurement_exchange_uncertain_completion_recovers_original(self):
+        inode = self.src.stat().st_ino
+        content = (self.src / "lib/compiler").read_bytes()
+        actual_exchange = g.exchange_paths
+        calls = []
+        def exchange_then_raise(left, right):
+            actual_exchange(left, right)
+            calls.append((left, right))
+            if len(calls) == 1:
+                raise OSError("exchange result uncertain")
+        with patch.object(g, "exchange_paths", side_effect=exchange_then_raise), self.assertRaisesRegex(
+            OSError, "exchange result uncertain"
+        ):
+            self.run_measurement_fixture([{"proof": "exact"}])
+        self.assert_original_compiler(inode, content)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(list(self.base.glob(".ghc-measure-*")))
+
+    def test_measurement_missing_destination_restores_original(self):
+        inode = self.src.stat().st_ino
+        content = (self.src / "lib/compiler").read_bytes()
+        displaced = self.base / "displaced"
+        def smoke(prefix, ghc, scratch):
+            if scratch.name == "original-smoke":
+                return {"proof": "exact"}
+            prefix.rename(displaced)
+            raise RuntimeError("missing destination")
+        with self.assertRaisesRegex(g.Reject, "original restored"):
+            self.run_measurement_fixture(smoke)
+        self.assert_original_compiler(inode, content)
+        self.assertTrue(displaced.is_dir())
+        self.assertFalse(list(self.base.glob(".ghc-measure-*")))
+
+    def test_measurement_smoke_identity_change_prevents_false_pass(self):
+        inode = self.src.stat().st_ino
+        content = (self.src / "lib/compiler").read_bytes()
+        def smoke(prefix, ghc, scratch):
+            if scratch.name != "original-smoke":
+                candidate, = self.base.glob(".ghc-measure-*/candidate")
+                g.exchange_paths(prefix, candidate)
+            return {"proof": "exact"}
+        with self.assertRaisesRegex(g.Reject, "identity changed during smoke"):
+            self.run_measurement_fixture(smoke)
+        self.assert_original_compiler(inode, content)
+        self.assertFalse(list(self.base.glob(".ghc-measure-*")))
+
+    def test_measurement_restore_exchange_race_preserves_unknown_entry(self):
+        inode = self.src.stat().st_ino
+        content = (self.src / "lib/compiler").read_bytes()
+        actual_exchange = g.exchange_paths
+        calls = []
+        displaced = self.base / "displaced"
+        foreign = self.base / "foreign"
+        foreign.mkdir()
+        (foreign / "untouched").write_text("must preserve")
+        def unexpected_exchange(left, right):
+            calls.append((left, right))
+            if len(calls) == 2:
+                self.src.rename(displaced)
+                self.src.symlink_to(foreign)
+            actual_exchange(left, right)
+        with patch.object(g, "exchange_paths", side_effect=unexpected_exchange), self.assertRaisesRegex(
+            g.Reject, "original restored"
+        ):
+            self.run_measurement_fixture([{"proof": "exact"}, {"proof": "exact"}])
+        self.assert_original_compiler(inode, content)
+        preserved, = self.base.glob(".ghc-measure-*/candidate")
+        self.assertTrue(preserved.is_symlink())
+        self.assertEqual(preserved.resolve(), foreign)
+        self.assertEqual((foreign / "untouched").read_text(), "must preserve")
+
+    def test_measurement_cleanup_failure_does_not_block_original_restore(self):
+        inode = self.src.stat().st_ino
+        content = (self.src / "lib/compiler").read_bytes()
+        actual_rmtree = measure.shutil.rmtree
+        def fail_candidate_cleanup(path, *args, **kwargs):
+            if Path(path).name == "candidate":
+                raise OSError("cleanup blocked")
+            return actual_rmtree(path, *args, **kwargs)
+        with patch.object(measure.shutil, "rmtree", side_effect=fail_candidate_cleanup), self.assertRaisesRegex(
+            OSError, "cleanup blocked"
+        ):
+            self.run_measurement_fixture([{"proof": "exact"}, {"proof": "exact"}])
+        self.assert_original_compiler(inode, content)
+        self.assertEqual(len(list(self.base.glob(".ghc-measure-*/candidate"))), 1)
 
     def test_measure_context_rejects_non_ci_before_work(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(g.Reject):

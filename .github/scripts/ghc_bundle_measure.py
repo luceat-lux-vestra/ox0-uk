@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,85 @@ def compiler_proof(prefix, ghc, scratch):
             "packages_sha256": hashlib.sha256(packages.encode()).hexdigest()}
 
 
+def path_identity(path):
+    """Identify a directory entry itself, including an unexpected symlink."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode)
+
+
+def restore_original(prefix, candidate, original_identity, measured_identity):
+    """Restore the original by identity; never delete an unknown entry."""
+    current = path_identity(prefix)
+    if current == original_identity:
+        return
+    if path_identity(candidate) != original_identity:
+        raise bundle.Reject("original compiler identity unavailable; preserve recovery paths")
+    if current is None:
+        bundle.install_no_replace(candidate, prefix)
+    else:
+        # Preserve even an unexpected directory/link in the private recovery
+        # slot. No unlink, traversal or overwrite of the unexpected object.
+        bundle.exchange_paths(candidate, prefix)
+    if path_identity(prefix) != original_identity:
+        raise bundle.Reject("original compiler restoration could not be verified")
+    report(phase="original_compiler_restored", result="PASS")
+    if current != measured_identity or path_identity(candidate) != current:
+        raise bundle.Reject("unexpected destination; original restored, recovery paths preserved")
+
+
+def measure_staged_roundtrip(prefix, root, outer, ident, proof, original):
+    # Fully verify and stage while the original compiler remains untouched.
+    original_identity = path_identity(prefix)
+    if original_identity is None or original_identity[2] != stat.S_IFDIR:
+        raise bundle.Reject("original compiler is not a real directory")
+    recovery = Path(tempfile.mkdtemp(prefix=".ghc-measure-", dir=prefix.parent))
+    candidate = recovery / "candidate"
+    measured_identity = None
+    before = time.monotonic()
+    try:
+        bundle.restore_outer(outer, candidate, ident, proof)
+        measured_identity = path_identity(candidate)
+        if measured_identity is None or measured_identity[2] != stat.S_IFDIR:
+            raise bundle.Reject("verified candidate directory unavailable")
+        if path_identity(prefix) != original_identity:
+            raise bundle.Reject("original compiler identity changed before measurement")
+        try:
+            # Both full trees exist before swapping. No missing prefix
+            # window; the original becomes the private recovery entry.
+            bundle.exchange_paths(prefix, candidate)
+            if (path_identity(prefix) != measured_identity
+                    or path_identity(candidate) != original_identity):
+                raise bundle.Reject("atomic exchange identity mismatch")
+            report(phase="local_restore", seconds=round(time.monotonic()-before, 3))
+            restored_smoke = root / "restored-smoke"
+            restored_smoke.mkdir()
+            recovered = compiler_proof(prefix, ident["ghc"], restored_smoke)
+            if (path_identity(prefix) != measured_identity
+                    or path_identity(candidate) != original_identity):
+                raise bundle.Reject("compiler exchange identity changed during smoke")
+            if original != recovered:
+                raise bundle.Reject("compiler proof differs after round-trip")
+            report(phase="native_same_prefix_smoke", result="PASS", **recovered)
+        finally:
+            # Reconcile even if the exchange itself raised after completion.
+            restore_original(prefix, candidate, original_identity, measured_identity)
+    finally:
+        # Cleanup only after original restoration, and only the exact measured
+        # directory. If verification/restoration failed ambiguously or another
+        # object was moved to recovery, leave it intact for diagnostics.
+        if (measured_identity is not None
+                and path_identity(prefix) == original_identity
+                and path_identity(candidate) == measured_identity):
+            shutil.rmtree(candidate)
+        if not any(recovery.iterdir()):
+            recovery.rmdir()
+        else:
+            report(phase="recovery_preserved", result="FAIL")
+
+
 def measure(ghc):
     require_native_context()
     if ghc != MEASURED_GHC:
@@ -152,35 +232,7 @@ def measure(ghc):
         proof = {"size": size, "digest": f"sha256:{digest}"}
         report(phase="local_raw_zip", bytes=size, provider_artifact=False)
 
-        backup_root = Path(tempfile.mkdtemp(prefix=".ghc-measure-", dir=prefix.parent))
-        backup = backup_root / "original"
-        bundle.install_no_replace(prefix, backup)
-        restored = False
-        try:
-            t0 = time.monotonic()
-            bundle.restore_compiler(outer, ident, proof)
-            restored = True
-            report(phase="local_restore", seconds=round(time.monotonic()-t0, 3))
-            recovered_smoke = root / "restored-smoke"
-            recovered_smoke.mkdir()
-            recovered = compiler_proof(prefix, ghc, recovered_smoke)
-            if original != recovered:
-                raise bundle.Reject("compiler proof differs after round-trip")
-            report(phase="native_same_prefix_smoke", result="PASS", **recovered)
-        finally:
-            # Only delete our known new directory. If an unexpected destination
-            # appeared despite the atomic fence, refuse to touch it and retain
-            # the original under its unique backup on this disposable runner.
-            if restored:
-                if prefix.resolve(strict=True) != prefix or prefix.is_symlink():
-                    raise bundle.Reject("refuse unexpected restore destination")
-                shutil.rmtree(prefix)
-            if os.path.lexists(prefix):
-                raise bundle.Reject("unexpected destination; original preserved")
-            bundle.install_no_replace(backup, prefix)
-            backup_root.rmdir()
-            report(phase="original_compiler_restored", result="PASS")
-
+        measure_staged_roundtrip(prefix, root, outer, ident, proof, original)
 
 def main():
     args = argparse.ArgumentParser()

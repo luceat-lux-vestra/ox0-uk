@@ -3,6 +3,10 @@
 Not wired to any workflow. A real consumer must first authenticate a
 successful protected-main producer and raw outer ZIP digest. Only then
 can it call restore_outer(). No compiler or archive code is executed.
+For this same-owner diagnostic, file content, timestamps and relative
+symlinks are preserved; permissions are intentionally normalized to owner-only
+read/write and executable state. No group/other permissions, ownership or
+special mode bits are restored; full metadata/other-user parity is unverified.
 """
 from __future__ import annotations
 
@@ -153,11 +157,15 @@ def unique_members(archive):
     return result
 
 
+def reject_walk_error(error):
+    raise Reject("compiler tree enumeration failed") from error
+
+
 def sorted_records(root):
     result = []
     if root.is_symlink() or not root.is_dir():
         raise Reject("source root must be real directory")
-    for parent, dirs, files in os.walk(root, followlinks=False):
+    for parent, dirs, files in os.walk(root, followlinks=False, onerror=reject_walk_error):
         for name in sorted(dirs + files):
             item = Path(parent) / name
             path = item.relative_to(root).as_posix()
@@ -358,19 +366,19 @@ def restore_payload(payload, staging, ident):
         check_links_and_binaries(staging, records, ident)
 
 
-def install_no_replace(source, destination):
-    """Pin both parent directories and atomically refuse existing names."""
+def atomic_rename(source, destination, *, exchange):
+    """Pin both parent directories and use only an atomic rename primitive."""
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform.startswith("linux"):
         syscall = getattr(libc, "renameat2", None)
-        flags = 1  # RENAME_NOREPLACE from Linux UAPI
+        flags = 2 if exchange else 1  # RENAME_EXCHANGE / RENAME_NOREPLACE
     elif sys.platform == "darwin":
         syscall = getattr(libc, "renameatx_np", None)
-        flags = 4  # RENAME_EXCL from macOS stdio.h
+        flags = 2 if exchange else 4  # RENAME_SWAP / RENAME_EXCL
     else:
         syscall = None
     if syscall is None:
-        raise Reject("atomic no-replace unavailable")
+        raise Reject("required atomic rename unavailable")
     syscall.argtypes = [
         ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
         ctypes.c_char_p, ctypes.c_uint,
@@ -391,6 +399,15 @@ def install_no_replace(source, destination):
             os.close(dest_fd)
     finally:
         os.close(source_fd)
+
+
+def install_no_replace(source, destination):
+    atomic_rename(source, destination, exchange=False)
+
+
+def exchange_paths(left, right):
+    """Atomically swap two existing path entries without following links."""
+    atomic_rename(left, right, exchange=True)
 
 
 def restore_outer(raw_zip, destination, ident, proof, *, publish=True):
