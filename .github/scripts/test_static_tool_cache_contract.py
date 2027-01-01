@@ -146,11 +146,13 @@ class CacheContract(unittest.TestCase):
             c.cache_directory("cache")
 
     def test_command_version_rejects_wrong_executable_before_process(self):
-        with mock.patch.object(
-            c.subprocess, "run", side_effect=AssertionError("unexpected executable")
+        with (
+            mock.patch.object(
+                c.subprocess, "run", side_effect=AssertionError("unexpected executable")
+            ),
+            self.assertRaisesRegex(c.Invalid, "unexpected static tool executable"),
         ):
-            with self.assertRaisesRegex(c.Invalid, "unexpected static tool executable"):
-                c.command_version("hlint", self.d / "weeder")
+            c.command_version("hlint", self.d / "weeder")
 
     def test_command_version_uses_absolute_executable_and_literal_flag(self):
         result = mock.Mock(stdout="HLint v3.10")
