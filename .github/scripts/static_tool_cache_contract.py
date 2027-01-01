@@ -1,8 +1,9 @@
-"""Exact static-tool cache integrity; main is the trusted producer.
+"""Exact static-tool bundle integrity; main is the trusted producer.
 
-A manifest/hash detects corruption, not an adversarial signature. Inspecting
-bytes alone is not runtime qualification; consumers must verify actual compiler
-and tool versions and execute the native analyzers.
+A manifest/hash detects corruption, not an adversarial signature. The separate
+artifact contract verifies successful main provenance and raw archive bytes
+before extraction. Inspecting alone is not runtime qualification; consumers
+must verify actual compiler/tool versions and execute the native analyzers.
 """
 
 from __future__ import annotations
@@ -68,6 +69,37 @@ def cache_directory(slot: str) -> Path:
     return directory
 
 
+def freeze_constraint_entries(freeze: str) -> list[str]:
+    """Read the comma-separated Stackage constraints field, excluding comments."""
+    uncommented = "\n".join(
+        filter(str.strip, (raw.partition("--")[0] for raw in freeze.splitlines()))
+    )
+    fields = re.findall(r"(?m)^constraints:([^\n]*(?:\n[ \t]+[^\n]*)*)", uncommented)
+    return [
+        entry.strip() for field in fields for entry in field.split(",") if entry.strip()
+    ]
+
+
+def validate_pinned_constraints(freeze: str) -> None:
+    """Reject incompatible explicit pins; Stackage may omit external tools."""
+    entries = freeze_constraint_entries(freeze)
+    for tool, version in PINNED.items():
+        # Match complete package names, including Cabal's any. qualifier.
+        pattern = re.compile(rf"(?:any\.)?{re.escape(tool)}(?=[ \t<>=])[ \t]*(.+)")
+        explicit = [
+            match.group(1) for entry in entries if (match := pattern.fullmatch(entry))
+        ]
+        if not explicit:
+            if tool == "hlint":
+                raise Unsupported("HLint pin is missing from the resolved freeze")
+            # Weeder and Stan are not in the verified Stackage LTS; their
+            # explicit installation pins are independently qualified by CI.
+            continue
+        exact = rf"==\s*{re.escape(version)}"
+        if any(not re.fullmatch(exact, item.strip()) for item in explicit):
+            raise Unsupported(f"Conflicting {tool} constraint; keep fresh-install path")
+
+
 def identity(snapshot: str, ghc: str, arch: str, freeze: Path) -> dict:
     if (
         ghc != "9.12.5"
@@ -76,12 +108,7 @@ def identity(snapshot: str, ghc: str, arch: str, freeze: Path) -> dict:
     ):
         raise Unsupported("unsupported cache tuple; keep fresh-install path")
     raw = freeze.read_bytes()
-    if not re.search(
-        r"(?:^|[\s,])hlint\s*==\s*3\.10\s*(?:,|$)", raw.decode("utf-8"), re.MULTILINE
-    ):
-        raise Unsupported(
-            "HLint pin is not present in resolved freeze; keep fresh-install path"
-        )
+    validate_pinned_constraints(raw.decode("utf-8"))
     return {
         "schema": 1,
         "snapshot": snapshot,

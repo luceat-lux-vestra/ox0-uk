@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import struct
@@ -228,8 +229,15 @@ class CacheContract(unittest.TestCase):
 
     def test_freeze_changed_rejected(self):
         self.sealed()
+        self.assertEqual(
+            self.i["freeze_sha256"], hashlib.sha256(self.f.read_bytes()).hexdigest()
+        )
         self.f.write_text(self.f.read_text() + "foo ==2\n")
         wrong = c.identity("lts-25.3", "9.12.5", "X64", self.f)
+        self.assertEqual(
+            wrong["freeze_sha256"], hashlib.sha256(self.f.read_bytes()).hexdigest()
+        )
+        self.assertNotEqual(wrong["freeze_sha256"], self.i["freeze_sha256"])
         with self.assertRaises(c.Invalid):
             c.verify(self.d, wrong, version=self.ver)
         self.assertEqual(self.calls, [])
@@ -254,6 +262,41 @@ class CacheContract(unittest.TestCase):
             c.assert_version("hlint", "HLint v３.１０, test")
         with self.assertRaises(c.Unsupported):
             c.identity("lts-25.３", "9.12.5", "X64", self.f)
+
+    def test_absent_or_matching_external_constraints_are_eligible(self):
+        c.identity("lts-25.3", "9.12.5", "X64", self.f)
+        pins = ", ".join(
+            f"any.{tool} == {version}" for tool, version in c.PINNED.items()
+        )
+        self.f.write_text(f"constraints: {pins}\n")
+        c.identity("lts-25.3", "9.12.5", "X64", self.f)
+
+    def test_comments_and_unrelated_names_are_not_analyzer_constraints(self):
+        self.f.write_text(
+            "-- constraints: stan ==99.0\n"
+            "constraints: hlint ==3.10, stan-core ==99.0,\n"
+            "             weeder ==2.11.0 -- stan ==99.0\n"
+            "index-state: 2026-12-30T00:00:00Z\n"
+        )
+        c.identity("lts-25.3", "9.12.5", "X64", self.f)
+
+    def test_each_explicit_analyzer_pin_drift_is_fresh_only(self):
+        for drift in c.PINNED:
+            with self.subTest(tool=drift):
+                pins = ",\n             ".join(
+                    f"{tool} =={'99.0' if tool == drift else version}"
+                    for tool, version in c.PINNED.items()
+                )
+                self.f.write_text(f"constraints: {pins}\n")
+                with self.assertRaisesRegex(c.Unsupported, f"Conflicting {drift}"):
+                    c.identity("lts-25.3", "9.12.5", "X64", self.f)
+
+    def test_ambiguous_external_constraint_is_fresh_only(self):
+        for constraint in ("stan >= 1.0", "weeder ==2.11.0, weeder ==99.0"):
+            with self.subTest(constraint=constraint):
+                self.f.write_text(f"constraints: hlint ==3.10, {constraint}\n")
+                with self.assertRaises(c.Unsupported):
+                    c.identity("lts-25.3", "9.12.5", "X64", self.f)
 
     def test_unqualified_fallback_and_pin_drift_are_fresh_only(self):
         with self.assertRaises(c.Unsupported):
