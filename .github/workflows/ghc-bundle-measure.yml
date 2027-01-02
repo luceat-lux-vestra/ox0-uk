@@ -1,0 +1,81 @@
+name: Protected main GHC compiler artifact feasibility measurement
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ghc-bundle-measure.yml'
+      - '.github/scripts/ghc_bundle.py'
+      - '.github/scripts/ghc_bundle_measure.py'
+      - '.github/scripts/test_ghc_bundle.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ox0-ghc-bundle-measure-main
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'luceat-lux-vestra/ox0-uk' && github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact reviewed main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify archive boundary fixtures on Linux
+        working-directory: .github/scripts
+        run: python3 -m unittest -v test_ghc_bundle.py
+
+      - name: Resolve latest Stackage LTS with LiquidHaskell
+        id: lts
+        run: bash .github/scripts/resolve-stackage-lts.sh
+
+      - name: Qualify a fresh official install for this measured tuple
+        id: qualify
+        env:
+          GHC_VERSION: ${{ steps.lts.outputs.ghc_version }}
+          RUNNER_CPU_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          # Deliberately bounded to the observed current runner/compiler.
+          # No cache restore, no full qualification claim for other tuples.
+          if [[ "$GHC_VERSION" != 9.12.5 || "$RUNNER_CPU_ARCH" != X64 ]]; then
+            echo "::notice::MEASUREMENT_STATUS=SKIPPED_UNQUALIFIED_COMPILER_OR_ARCH"
+            echo "MEASUREMENT_STATUS=SKIPPED_UNQUALIFIED_COMPILER_OR_ARCH" >> "$GITHUB_STEP_SUMMARY"
+            echo "qualified=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          . /etc/os-release
+          if [[ "$ID" != ubuntu || "$VERSION_ID" != 26.04 ]]; then
+            echo "::notice::MEASUREMENT_STATUS=SKIPPED_UNQUALIFIED_RUNNER_IMAGE"
+            echo "MEASUREMENT_STATUS=SKIPPED_UNQUALIFIED_RUNNER_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+            echo "qualified=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -e "/usr/local/.ghcup/ghc/$GHC_VERSION" || -L "/usr/local/.ghcup/ghc/$GHC_VERSION" ]]; then
+            echo "::notice::MEASUREMENT_STATUS=SKIPPED_NATIVE_COMPILER_PRESENT; no archive needed."
+            echo "MEASUREMENT_STATUS=SKIPPED_NATIVE_COMPILER_PRESENT" >> "$GITHUB_STEP_SUMMARY"
+            echo "qualified=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "qualified=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install selected compiler with pinned official setup
+        if: steps.qualify.outputs.qualified == 'true'
+        uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
+        with:
+          ghc-version: ${{ steps.lts.outputs.ghc_version }}
+          cabal-version: latest
+          cabal-update: false
+
+      - name: Measure local-only compiler archive and native round-trip
+        if: steps.qualify.outputs.qualified == 'true'
+        env:
+          GHC_VERSION: ${{ steps.lts.outputs.ghc_version }}
+        run: python3 .github/scripts/ghc_bundle_measure.py "$GHC_VERSION"
